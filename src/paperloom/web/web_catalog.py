@@ -22,8 +22,8 @@ from ..versions.version_catalog import tracking_snapshot
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 REPORT_SORT_OPTIONS = (
     ("opened_desc", "最近打开"),
-    ("added_desc", "添加时间：从新到旧"),
-    ("added_asc", "添加时间：从旧到新"),
+    ("added_desc", "报告生成时间：从新到旧"),
+    ("added_asc", "报告生成时间：从旧到新"),
     ("published_desc", "论文发表时间：从新到旧"),
     ("published_asc", "论文发表时间：从旧到新"),
 )
@@ -40,13 +40,13 @@ def _catalog_datetime(value: Any) -> datetime | None:
 def sort_report_library(reports: list[dict[str, Any]], order: str) -> list[dict[str, Any]]:
     """Keep unknown dates last in both directions, with deterministic ties."""
     if order == "opened_desc":
-        # Stable sorting preserves addition order for unopened reports and ties.
-        added = sort_report_library(reports, "added_desc")
-        dated = [(item, _catalog_datetime(item.get("last_opened_at"))) for item in added]
+        # Use the latest report generation for unopened papers and tied visits.
+        by_generation = sort_report_library(reports, "added_desc")
+        dated = [(item, _catalog_datetime(item.get("last_opened_at"))) for item in by_generation]
         opened = [(item, date) for item, date in dated if date is not None]
         opened.sort(key=lambda pair: pair[1], reverse=True)
         return [item for item, _ in opened] + [item for item, date in dated if date is None]
-    field = "published_at" if order.startswith("published_") else "added_at"
+    field = "published_at" if order.startswith("published_") else "latest_generated_at"
     dated = [(item, _catalog_datetime(item.get(field))) for item in reports]
     known = [(item, date) for item, date in dated if date is not None]
     known.sort(key=lambda pair: (pair[1], pair[0]["report_id"]), reverse=not order.endswith("_asc"))
@@ -125,7 +125,6 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
         paper = record.paper
         verified = payload.get("verified") or {}
         report_path = record.html_path
-        added_at = _catalog_datetime(payload.get("generated_at")) or _catalog_datetime(record.date)
         published_at = _catalog_datetime(paper.get("published"))
         pdf_url = artifact_url(record.pdf_path, output_root) if record.pdf_path.is_file() else None
         if not pdf_url and paper.get("arxiv_id"):
@@ -146,7 +145,6 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 "errors": payload.get("errors") or [],
                 "parsed_pages": payload.get("parsed_pages"),
                 "generated_at": payload.get("generated_at", ""),
-                "added_at": added_at.isoformat() if added_at else "",
                 "published_at": published_at.isoformat() if published_at else "",
                 "last_opened_at": visits.get(report_visit_key(
                     str(paper.get("arxiv_id") or ""), record.report_id), ""),
@@ -214,9 +212,12 @@ def grouped_report_library(reports: list[dict[str, Any]],
             chosen["attempt_ids"].extend(incomplete_attempts.get(arxiv_id, ()))
         chosen["delete_token"] = deletion_token(chosen["attempt_ids"])
         chosen["report_count"] = len(attempts)
-        added_dates = [date for attempt in attempts
-                       if (date := _catalog_datetime(attempt.get("added_at"))) is not None]
-        chosen["added_at"] = min(added_dates).isoformat() if added_dates else ""
+        generation_times = (
+            _catalog_datetime(attempt.get("generated_at")) or _catalog_datetime(attempt["date"])
+            for attempt in attempts
+        )
+        latest = max((date for date in generation_times if date is not None), default=None)
+        chosen["latest_generated_at"] = latest.isoformat() if latest else ""
         if not chosen.get("published_at"):
             chosen["published_at"] = next((attempt["published_at"] for attempt in attempts
                                            if attempt.get("published_at")), "")

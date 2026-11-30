@@ -1,4 +1,4 @@
-"""Report ordering uses original addition and publication dates, never repair mtimes."""
+"""Report ordering uses latest generation and publication dates, never repair mtimes."""
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -27,15 +27,16 @@ def seed(root: Path, name: str, aid: str, day: int, published: str, *,
 def catalog(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text("output_dir: run\n", encoding="utf-8")
-    # A regenerated report must keep its original place in the addition order.
+    # The newest generation can belong to an older paper version than the displayed report.
     oldest = seed(tmp_path, "a-old", "2407.00001", 1, "2024-07-03T00:30:00+08:00")
-    seed(tmp_path, "a-new", "2407.00001", 20, "", version=2, profile="beta")
+    seed(tmp_path, "a-new", "2407.00001", 3, "", version=2, profile="beta")
+    seed(tmp_path, "a-regenerated", "2407.00001", 19, "", generated="2026-10-20T08:00:00+08:00")
     second = seed(tmp_path, "b", "2407.00002", 2, "2024-07-02T23:30:00Z",
                   generated="2026-10-02T22:00:00+08:00")
     seed(tmp_path, "c", "2407.00003", 2, "2024-07-01",
          generated="2026-10-02T15:00:00Z")
     seed(tmp_path, "d", "2407.00004", 4, "invalid-date", generated="invalid-date")
-    # Simulate later repairs or copying old files; addition dates still come from metadata.
+    # Simulate later repairs or copying old files; generation dates still come from metadata.
     for path in (oldest, second):
         os.utime(path / "report.html", (1900000000, 1900000000))
     with TestClient(create_app(config)) as client:
@@ -43,12 +44,12 @@ def catalog(tmp_path):
 
 
 @pytest.mark.parametrize(("order", "expected"), [
-    ("added_asc", [1, 2, 3, 4]),
-    ("added_desc", [4, 3, 2, 1]),
+    ("added_asc", [2, 3, 4, 1]),
+    ("added_desc", [1, 4, 3, 2]),
     ("published_asc", [3, 1, 2, 4]),
     ("published_desc", [2, 1, 3, 4]),
-    ("opened_desc", [4, 3, 2, 1]),
-    ("invalid", [4, 3, 2, 1]),
+    ("opened_desc", [1, 4, 3, 2]),
+    ("invalid", [1, 4, 3, 2]),
 ])
 def test_ordering_keeps_directory_and_cards_in_sync(catalog, order, expected):
     response = catalog.get("/reports", params={"sort": order})
@@ -65,7 +66,7 @@ def test_ordering_keeps_directory_and_cards_in_sync(catalog, order, expected):
         assert link["href"] == f"#{card['id']}"
     regenerated = next(card for card in cards if "2407.00001" in card.select_one(".report-id").get_text())
     assert "a-new" in regenerated.select_one("h2 a")["href"]
-    assert "添加：2026-10-01" in regenerated.get_text()
+    assert regenerated.select_one("time").get_text() == "2026-10-20"
     assert "发表：2024-07-03" in regenerated.get_text()
 
 
@@ -121,7 +122,7 @@ def test_recent_opens_reorder_papers_and_survive_new_versions(catalog, tmp_path)
     assert paper_order(catalog, "") == [1, 2, 4, 3]
     assert paper_order(catalog, "sort=invalid") == [1, 2, 4, 3]
     assert paper_order(catalog, "sort=") == [1, 2, 4, 3]
-    assert paper_order(catalog, "sort=added_desc") == [4, 3, 2, 1]
+    assert paper_order(catalog, "sort=added_desc") == [1, 4, 3, 2]
     assert paper_order(catalog, "sort=opened_desc&direction=beta") == [1]
     seed(tmp_path, "a-newest", "2407.00001v3", 21, "", version=3, profile="gamma")
     assert paper_order(catalog) == [1, 2, 4, 3]
@@ -160,7 +161,7 @@ def test_only_successful_report_body_gets_are_recorded(catalog, tmp_path, monkey
     assert catalog.get(url.replace("report.html", "figure.png")).status_code == 200
     assert catalog.get(url.replace("report.html", "metadata.json")).status_code == 200
     assert catalog.get("/api/reports").status_code == 200
-    assert paper_order(catalog) == [4, 3, 2, 1]
+    assert paper_order(catalog) == [1, 4, 3, 2]
     assert store.snapshot() == {}
 
     def fail_render(self, path):
@@ -188,17 +189,17 @@ def test_rendered_markdown_body_opens_are_recorded(catalog, tmp_path):
     response = catalog.get(url)
     assert response.status_code == 200
     assert "A report." in response.text
-    assert paper_order(catalog) == [2, 4, 3, 1]
+    assert paper_order(catalog) == [2, 1, 4, 3]
 
 
-def test_recent_sort_uses_addition_order_for_equal_or_missing_open_times():
+def test_recent_sort_uses_generation_order_for_equal_or_missing_open_times():
     from paperloom.web.web_catalog import sort_report_library
 
     reports = [
-        {"report_id": "a", "added_at": "2026-10-01", "last_opened_at": "2026-11-14T08:00:00+08:00"},
-        {"report_id": "b", "added_at": "2026-10-02", "last_opened_at": "2026-11-14T00:00:00Z"},
-        {"report_id": "c", "added_at": "2026-10-03", "last_opened_at": "invalid"},
-        {"report_id": "d", "added_at": "2026-10-04"},
-        {"report_id": "e", "added_at": "invalid"},
+        {"report_id": "a", "latest_generated_at": "2026-10-01", "last_opened_at": "2026-11-14T08:00:00+08:00"},
+        {"report_id": "b", "latest_generated_at": "2026-10-02", "last_opened_at": "2026-11-14T00:00:00Z"},
+        {"report_id": "c", "latest_generated_at": "2026-10-03", "last_opened_at": "invalid"},
+        {"report_id": "d", "latest_generated_at": "2026-10-04"},
+        {"report_id": "e", "latest_generated_at": "invalid"},
     ]
     assert [item["report_id"] for item in sort_report_library(reports, "opened_desc")] == ["b", "a", "d", "c", "e"]

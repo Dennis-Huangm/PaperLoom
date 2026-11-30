@@ -262,6 +262,58 @@ def test_reading_transport_recovery_at_http_boundary(config_path, monkeypatch, f
             if failure == 'midstream':assert answer['text']=='保留这段已输出的回答'
 
 
+@pytest.mark.parametrize('last_response, expected', [
+    ('answer', 'completed'), ('length', '输出上限'), ('stop', '只返回了思考内容'),
+    (None, '结束标记'), ('content_filter', '内容过滤'),
+])
+def test_empty_response_after_lookup_uses_reserved_answer_once(config_path, monkeypatch, last_response, expected):
+    from types import SimpleNamespace as NS
+    from openai.resources.chat.completions import Completions
+
+    monkeypatch.setenv('LLM_API_KEY', 'fixture')
+    requests = []
+
+    def complete(_self, **kwargs):
+        requests.append(kwargs)
+        text = thought = calls = None
+        if len(requests) == 1:
+            calls = [NS(index=0, id='lookup', function=NS(name='metadata', arguments='{}'))]
+            text = '先查阅。'
+            reason = 'tool_calls'
+        elif len(requests) == 2 and last_response != 'content_filter':
+            thought, reason = '正在整理材料', 'length'
+        elif last_response == 'answer' and kwargs['max_tokens'] >= 8000:
+            text, reason = '根据已读材料回答。', 'stop'
+        else:
+            thought, reason = '正在整理材料', 'length' if last_response == 'answer' else last_response
+        yield NS(choices=[NS(delta=NS(content=text, reasoning_content=thought, tool_calls=calls),
+                             finish_reason=reason)])
+        if len(requests) == 1:
+            yield NS(choices=[], usage=NS(completion_tokens=3500))
+
+    monkeypatch.setattr(Completions, 'create', complete)
+    with TestClient(create_app(config_path)) as client:
+        settings = {'max_tokens': 16000, 'reasoning_effort': 'high'}
+        assert client.put('/api/reading/settings', json=settings).status_code == 200
+        sid = new_chat(client)['id']
+        client.post(f'/api/reading/sessions/{sid}/messages', json={'text': '解释论文', 'request_id': 'empty'})
+        answer = wait_answer(client, sid)['messages'][-1]
+        if expected == 'completed':
+            assert answer['status'] == 'completed' and answer['text'] == '先查阅。根据已读材料回答。'
+            assert not answer['limited']
+        else:
+            assert answer['status'] == 'failed' and expected in answer['detail']
+        assert len(answer['steps']) == 1
+        assert requests[1]['max_tokens'] == 4500
+        if last_response == 'content_filter':
+            assert len(requests) == 2
+        else:
+            assert len(requests) == 3
+            assert requests[-1]['tool_choice'] == 'none' and requests[-1]['max_tokens'] == 8000
+            assert all(request['reasoning_effort'] == 'high' for request in requests)
+            assert any(m.get('tool_call_id') == 'lookup' for m in requests[-1]['messages'])
+
+
 def test_tool_budget_never_reports_empty_answer_as_completed(config_path, monkeypatch):
     from types import SimpleNamespace as NS
     from openai.resources.chat.completions import Completions
@@ -617,6 +669,79 @@ def test_image_page_reference_and_image_followup(config_path, monkeypatch):
         wait_answer(client,sid)
         assert any(isinstance(m['content'],list) and any(p['type']=='image_url' for p in m['content']) for m in captured)
     image_doc.close()
+
+
+def test_visual_question_keeps_rendered_pdf_pixels_until_final_answer(config_path, monkeypatch):
+    import base64
+    import json
+    from types import SimpleNamespace as NS
+
+    import fitz
+    from openai.resources.chat.completions import Completions
+
+    monkeypatch.setenv('LLM_API_KEY', 'fixture')
+
+    def download(_self, paper, destination):
+        with fitz.open() as doc:
+            page = doc.new_page(width=400, height=600)
+            page.draw_rect(page.rect, fill=(0, 0, 1))
+            page.draw_rect((0, 0, 200, 300), fill=(1, 0, 0))
+            page.set_rotation(90)  # The red quadrant appears at top right.
+            doc.save(destination)
+        with destination.open('ab') as handle:
+            handle.write(b'\n%' + b' ' * 11000)
+
+    calls = [('page_image', {'page': 1}), ('page_image', {'page': 1, 'region': 'top_right'}),
+             ('metadata', {}), ('read_pages', {'start': 1, 'end': 1})]
+
+    def complete(_self, **kwargs):
+        results = [json.loads(m['content']) for m in kwargs['messages'] if m['role'] == 'tool']
+        if len(results) < len(calls):
+            name, args = calls[len(results)]
+            call = NS(index=0, id=f'call-{len(results)}', function=NS(name=name, arguments=json.dumps(args)))
+            yield NS(choices=[NS(delta=NS(content=None, tool_calls=[call]), finish_reason='tool_calls')])
+            return
+        assert kwargs['tool_choice'] == 'none'
+        images = [part['image_url']['url'] for m in kwargs['messages'] if isinstance(m['content'], list)
+                  for part in m['content'] if part['type'] == 'image_url']
+        full, crop = [fitz.Pixmap(base64.b64decode(url.split(',')[1])) for url in images]
+        assert full.pixel(full.width // 4, full.height // 4) == (0, 0, 255)
+        assert full.pixel(3 * full.width // 4, full.height // 4) == (255, 0, 0)
+        assert crop.pixel(crop.width // 4, crop.height // 4) == (255, 0, 0)
+        assert crop.width > full.width // 2
+        assert results[0]['citation_id'] == results[1]['citation_id']
+        text = f"右上方是红色。[[来源:{results[1]['citation_id']}]]"
+        yield NS(choices=[NS(delta=NS(content=text, tool_calls=None), finish_reason='stop')])
+
+    monkeypatch.setattr(ArxivClient, 'download_pdf', download)
+    monkeypatch.setattr(Completions, 'create', complete)
+    with TestClient(create_app(config_path)) as client:
+        assert client.put('/api/reading/settings', json={'max_tools': len(calls)}).status_code == 200
+        sid = new_chat(client)['id']
+        client.post(f'/api/reading/sessions/{sid}/messages', json={'text': '图右上角是什么颜色？', 'request_id': 'zoom'})
+        answer = wait_answer(client, sid)['messages'][-1]
+        assert answer['status'] == 'completed', answer['detail']
+        assert answer['context']['images'] == 2
+        assert answer['citations'][0]['kind'] == 'page_image'
+        assert 'base64,' not in json.dumps(answer)
+
+
+def test_large_tool_context_keeps_question_and_latest_page_images():
+    from paperloom.reading.reading_model import prepare_request_context
+
+    def image(label):
+        return {'role': 'user', 'content': [{'type': 'text', 'text': label},
+                                            {'type': 'image_url', 'image_url': {'url': label}}]}
+
+    messages = [image('history'), image('question'), {'role': 'tool', 'content': 'a' * 110000}]
+    messages.extend(image(str(page)) for page in range(1, 6))
+    messages.extend([{'role': 'assistant', 'content': None}, {'role': 'tool', 'content': '{}'}])
+    for _ in range(2):
+        characters, count = prepare_request_context(messages, 1)
+        assert characters < 2000 and count == 5
+        kept = [p['image_url']['url'] for m in messages if isinstance(m['content'], list)
+                for p in m['content'] if p['type'] == 'image_url']
+        assert kept == ['question', '2', '3', '4', '5']
 
 
 def test_process_exit_preserves_partial_answer_without_replay(config_path, monkeypatch):

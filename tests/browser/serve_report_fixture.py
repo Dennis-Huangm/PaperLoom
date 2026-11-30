@@ -36,6 +36,7 @@ for number, title in enumerate([
             f'<rect width="{width}" height="{height}" fill="#fff3e7"/>'
             f'<text x="20" y="55" font-size="32" fill="#c7650e">{name}</text></svg>', encoding="utf-8")
         text += f"![{name}]({name}.svg)\n*图片说明 {name}*\n\n"
+    text += "[查看论文原文](paper.pdf)\n\n[3](paper.pdf#page=2)\n\n"
     text += "## 公式示例\n\n$$\nx^2 + y^2 = z^2\n$$\n\n"
     matrix = (
         '<table class="comparison-matrix"><tr><th>模型</th>'

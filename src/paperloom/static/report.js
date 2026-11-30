@@ -1,6 +1,13 @@
 if('scrollRestoration' in history){history.scrollRestoration='manual';}if(!location.hash){requestAnimationFrame(function(){window.scrollTo(0,0);});}
 // Exported older reports load this shared script without the enhancement module.
 if(!window.PaperLoomMath){const script=document.createElement('script');script.src=new URL('math.js',document.currentScript.src);document.head.append(script);}
+// Apply to saved HTML reports as well as freshly rendered report bodies.
+for (const link of document.querySelectorAll('.report-article a[href]')) {
+  const href = link.getAttribute('href').trim();
+  if (!href || href.startsWith('#') || !['http:', 'https:', 'file:'].includes(link.protocol)) continue;
+  link.target = '_blank';
+  link.relList.add('noopener', 'noreferrer');
+}
 // Load through the shared reader so previously exported reports benefit too.
 (() => {
   const images = [...document.querySelectorAll('.report-article img')];

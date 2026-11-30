@@ -32,7 +32,7 @@
         </select>
       </div>
     </div>
-    <p id="report-sort-help">添加时间按首次生成报告计算。发表时间为 arXiv 首次公开时间，未知日期排在最后。最近打开优先显示有打开记录的报告，其余按添加时间从新到旧排列。</p>
+    <p id="report-sort-help">同一篇论文按最新一份报告的生成时间排序。发表时间为 arXiv 首次公开时间，未知日期排在最后。最近打开优先显示有打开记录的报告，其余按报告生成时间从新到旧排列。</p>
     {% endif %}
   </form>
 
@@ -69,7 +69,7 @@
   </form>
   {% endif %}
   <section class="report-table" aria-label="本地报告列表">
-    <header><span>论文</span><span>出版与依据</span><span>生成日期</span><span>操作</span></header>
+    <header><span>论文</span><span>出版与依据</span><span>最近生成日期</span><span>操作</span></header>
     {% for report in reports %}
     <article class="report-row" id="report-entry-{{ loop.index }}" data-report-id="{{ report.report_id }}" tabindex="-1" aria-labelledby="report-title-{{ loop.index }}">
       <div class="report-paper">
@@ -78,7 +78,7 @@
         <h2 id="report-title-{{ loop.index }}"><a href="{{ report.report_url }}" target="_blank" rel="noopener noreferrer">{{ report.title }}</a></h2>
         {% if catalog_ready %}<div class="report-directions"><span>所属方向</span>{% for item in report.directions %}<span class="report-direction">{{ item.name }}</span>{% endfor %}</div>{% endif %}
         <p>{{ report.authors[:5]|join(', ') }}{% if report.authors|length > 5 %} et al.{% endif %}</p>
-        <p class="report-dates"><span>添加：{{ report.added_at[:10] if report.added_at else '未知' }}</span><span title="arXiv 首次公开日期">发表：{{ report.published_at[:10] if report.published_at else '未知' }}</span></p>
+        <p class="report-dates"><span title="arXiv 首次公开日期">发表：{{ report.published_at[:10] if report.published_at else '未知' }}</span></p>
         <p class="report-quality">{% if report.report_quality == 'full' %}全文分析{% elif report.report_quality == 'abstract' %}摘要级回退 · 可补生成{% else %}历史报告 · 质量未记录{% endif %}{% if report.model %} · {{ report.model }}{% endif %}{% if report.parsed_pages is not none %} · 提取 {{ report.parsed_pages }} 页{% endif %}</p>
         {% if report.errors %}<details class="report-notes"><summary>运行提示 <span>{{ report.errors|length }} 条</span></summary><ul>{% for error in report.errors %}<li>{{ error }}</li>{% endfor %}</ul></details>{% endif %}
       </div>
@@ -89,7 +89,7 @@
           <span>原文摘录 <b>{{ report.evidence.validated_citations }}</b> 条 · <b>{{ report.evidence.cited_pages|length }}</b> 页</span>
         </div>{% endif %}
       </div>
-      <time>{{ report.date }}</time>
+      <time datetime="{{ report.latest_generated_at }}">{{ report.latest_generated_at[:10] if report.latest_generated_at else '未知' }}</time>
       <div class="report-actions">
         <div class="report-action-column">
           <a class="report-action-open" href="{{ report.report_url }}" target="_blank" rel="noopener noreferrer"><i class="far fa-file-alt" aria-hidden="true"></i>打开报告</a>

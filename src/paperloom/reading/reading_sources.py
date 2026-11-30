@@ -18,12 +18,21 @@ def tool(name, description, properties, required=()):
 
 INTEGER = {'type': 'integer', 'minimum': 1}
 STRING = {'type': 'string'}
+# Fractions of the displayed page, measured from its top-left corner.
+PAGE_REGIONS = {
+    'full': (0, 0, 1, 1),
+    'top': (0, 0, 1, .5), 'bottom': (0, .5, 1, 1),
+    'left': (0, 0, .5, 1), 'right': (.5, 0, 1, 1),
+    'top_left': (0, 0, .5, .5), 'top_right': (.5, 0, 1, .5),
+    'bottom_left': (0, .5, .5, 1), 'bottom_right': (.5, .5, 1, 1),
+}
 TOOLS = [
     tool('metadata', '当前论文题录和材料范围', {}),
     tool('read_report', '读取本轮用户明确带入的报告段落；不是原文证据', {'offset': {'type': 'integer', 'minimum': 0}}),
     tool('search', '在当前 PDF 搜索文字，返回带 citation_id 的原文短片段，可直接引用，无需 cite', {'query': STRING}, ['query']),
     tool('read_pages', '按物理页读取当前 PDF，每次最多五页；返回带 citation_id 的连续短片段，可直接引用', {'start': INTEGER, 'end': INTEGER}, ['start', 'end']),
-    tool('page_image', '读取当前 PDF 单页图像；用于图表和扫描页', {'page': INTEGER}, ['page']),
+    tool('page_image', '查看当前 PDF 物理页的实际图像。默认整页，可按 region 放大半页或一个象限以辨认小字和连线。',
+         {'page': INTEGER, 'region': {'type': 'string', 'enum': list(PAGE_REGIONS)}}, ['page']),
     tool('cite', '仅在已有片段不适用时核实额外的短原文摘录；已有 citation_id 不需再次核实',
          {'page': INTEGER, 'quote': STRING}, ['page', 'quote']),
 ]
@@ -157,9 +166,17 @@ class ReadingSources:
                     citation = self._citation(start, quote)
                     self.update(citations=self.citations)
                     return {'citation_id': citation['id'], **citation}
-                self.read.update(range(start, end + 1))
                 if name == 'page_image':
-                    data = doc[start - 1].get_pixmap(matrix=fitz.Matrix(1.3, 1.3)).tobytes('png')
+                    region = args.get('region', 'full')
+                    if region not in PAGE_REGIONS:
+                        raise ValueError('图像区域无效，请使用 region 列表中的位置')
+                    page = doc[start - 1]
+                    clip = fitz.Rect(PAGE_REGIONS[region]) * fitz.Rect(0, 0, 1, 1).torect(page.rect)
+                    scale = min(6, 1800 / max(clip.width, clip.height))
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip)
+                    mime, data = 'image/png', pixmap.tobytes('png')
+                    if len(data) > 4 * 1024 * 1024:
+                        mime, data = 'image/jpeg', pixmap.tobytes('jpeg', jpg_quality=90)
                     cid = hashlib.sha256(f'{self.paper.arxiv_id}v{self.paper.version}:{self.source_id}:{start}:image'.encode()).hexdigest()[:16]
                     citation = {'id': cid, 'page': start, 'quote': '已读取的原文页面图像（不是逐字文字摘录）',
                                 'kind': 'page_image', 'source_id': self.source_id, 'source_note': self.source_note,
@@ -167,13 +184,14 @@ class ReadingSources:
                     if not any(c['id'] == cid for c in self.citations):
                         self.citations.append(citation)
                     self.update(citations=self.citations)
-                    result = {'page': start, 'citation_id': cid, 'source_note': self.source_note,
-                              '_image': 'data:image/png;base64,' + base64.b64encode(data).decode()}
+                    result = {'page': start, 'region': region, 'citation_id': cid, 'source_note': self.source_note,
+                              '_image': f'data:{mime};base64,' + base64.b64encode(data).decode()}
                 else:
                     result = {'pages': [piece for p in range(start, end + 1)
                                         for piece in self._excerpts(p, doc[p - 1].get_text()[:18000])],
                               'read_pages': list(range(start, end + 1)),
                               'note': '页面文字可能截断；不可辨认的图表可读取页面图像'}
+                self.read.update(range(start, end + 1))
             if name in {'search', 'read_pages'}:
                 self.update(citations=self.citations)
             self.update(material={'status': 'partial', 'total_pages': len(doc),

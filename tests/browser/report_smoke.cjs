@@ -23,12 +23,21 @@ const fs = require('node:fs');
     const popup = await popupPromise;
     try {
       await popup.waitForLoadState();
-      assert.equal(popup.url(), new URL(destination, base).href);
+      assert.equal(popup.url(), new URL(destination, original).href);
       assert.equal(page.url(), original, 'opening another report preserves the current report');
       assert.equal(await popup.evaluate(() => window.opener === null), true);
     } finally { await popup.close(); }
   }
   await openReportInNewTab(page.locator('.report-paper-link').filter({hasText: 'Visual Agents'}));
+  // Exercise native link navigation independently of the browser's PDF viewer.
+  await page.context().route('**/paper.pdf', route => route.fulfill({contentType: 'text/plain', body: 'PDF fixture'}));
+  for (const href of ['paper.pdf', 'paper.pdf#page=2']) {
+    const link = page.locator(`.report-article a[href="${href}"]`);
+    await link.scrollIntoViewIfNeeded();
+    const position = await page.evaluate(() => scrollY);
+    await openReportInNewTab(link);
+    assert.equal(await page.evaluate(() => scrollY), position);
+  }
   assert.equal(Math.round((await page.locator('#report-papers').boundingBox()).width), 320);
   const sharedAppearance = await page.evaluate(() => {
     function appearance(node, borderSide) {

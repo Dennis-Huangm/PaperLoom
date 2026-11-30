@@ -18,6 +18,8 @@ SYSTEM = '''你是论文阅读助手，优先以通俗中文解释概念。只�
 涉及论文具体方法、实验数字或结论时先读取原文，直接用返回片段的 citation_id 按 [[来源:ID]] 引用。
 每条引用都写完整的 [[来源:ID]]；多条引用分别写，不用括号或反引号单独包裹 ID。
 search/read_pages 的短片段已经来自原文，不要再调用 cite 核实这些片段；只有另选摘录时才需要 cite。
+询问图中的颜色、连线、位置或子图细节时，若已启用 page_image，用它查看原文图像；页码未知时先定位图注。
+看不清时可用 region 放大对应区域。根据实际可见细节回答，引用该页的 citation_id。追问时若只剩历史引用，可重新读图。
 paper_id 是论文标识，不是 citation_id。只引用支持当前结论的片段；已有足够依据就回答，不必耗尽查阅次数。
 不自行生成页码、原文链接或引用 ID。区分作者陈述、教学类比和自己的推断。
 没有取得依据、范围不全或看不清时说明限制，不把未读到当作论文没有提到。
@@ -43,7 +45,13 @@ def create_completion(client, update, checkpoint, **kwargs):
     raise RuntimeError('模型请求未完成')
 
 
+class ReadingResponseError(RuntimeError):
+    """A user-facing diagnosis with no provider or request data."""
+
+
 def failure_message(exc):
+    if isinstance(exc, ReadingResponseError):
+        return str(exc)
     code = getattr(exc, 'status_code', None)
     if code in {500, 502, 503, 504}:
         return f'模型服务暂时不可用（HTTP {code}）。已保留查阅进度和部分回答，请稍后重试回答。'
@@ -58,16 +66,62 @@ def failure_message(exc):
     return f'回答未完成（{type(exc).__name__}）。已保留查阅进度，可重试回答或更换阅读模型。'
 
 
+def empty_response_message(reason, reasoning):
+    if reason == 'content_filter':
+        return '模型服务因内容过滤结束了回复，未返回回答正文。'
+    if reason == 'length':
+        return '模型已达到本次请求的输出上限，仍未返回回答正文。可在阅读设置中调低思考强度或提高输出上限后重试。'
+    if reason is None:
+        return '模型响应流结束时缺少结束标记和回答正文。请检查模型服务连接后重试。'
+    if reasoning:
+        return '模型只返回了思考内容，没有回答正文。可调低思考强度后重试，或更换阅读模型。'
+    return '模型服务未返回回答正文或工具调用。请检查阅读模型的工具调用兼容性。'
+
+
 def step_label(name, args):
     if name == 'search':
         return '检索原文：' + str(args.get('query', ''))[:100]
     if name == 'read_pages':
         return f"读取原文第 {args.get('start', '?')}–{args.get('end', '?')} 页"
     if name == 'page_image':
+        if args.get('region', 'full') != 'full':
+            return f"放大第 {args.get('page', '?')} 页局部图像"
         return f"查看第 {args.get('page', '?')} 页图像"
     if name == 'cite':
         return f"核实第 {args.get('page', '?')} 页摘录"
     return {'metadata': '查看论文信息', 'read_report': '阅读报告'}.get(name, '查阅材料')
+
+
+def prepare_request_context(messages, question_index):
+    """Budget text and images separately so later lookups don't displace visual evidence."""
+    text_size = 0
+    image_count = 0
+    # Keep the question's attachments and up to four other images, newest first.
+    slots = 4
+    for index in reversed(range(len(messages))):
+        message = messages[index]
+        content = message.get('content')
+        if isinstance(content, str):
+            text_size += len(content)
+        elif isinstance(content, list):
+            images = [part for part in content if part['type'] == 'image_url']
+            if index != question_index:
+                if len(images) > slots:
+                    content = [part for part in content if part['type'] != 'image_url']
+                    content += images[:slots]
+                    content.append({'type': 'text', 'text': '（较早图像已省略，需要时请重新查阅或附图。）'})
+                    message['content'] = content
+                slots -= min(slots, len(images))
+            image_count += sum(part['type'] == 'image_url' for part in content)
+            text_size += sum(len(part.get('text', '')) for part in content)
+
+    if text_size > 100000:
+        for message in messages[:-3]:
+            if message['role'] == 'tool' and len(message['content']) > 800:
+                before = len(message['content'])
+                message['content'] = message['content'][:800] + '\n（较早工具结果已截短，必要时重新查阅）'
+                text_size -= before - len(message['content'])
+    return text_size, image_count
 
 
 def run_reading(client, model, messages, sources, update, checkpoint, *, max_tools, max_tokens, reasoning_effort=''):
@@ -75,27 +129,25 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
     full = ''
     steps = []
     stalled_citations = 0
-    reserve = min(1000, max_tokens // 3)
+    recovering_empty_answer = False
+    question_index = len(messages) - 1
+    # High-effort models can spend the final allowance on reasoning before writing any text.
+    reserve = max_tokens // 2 if reasoning_effort == 'high' else min(1000, max_tokens // 3)
     while remaining > 0:
         checkpoint()
-        # Keep completed tool exchanges paired while bounding accumulated context.
-        if sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) > 100000:
-            for message in messages[:-3]:
-                if message['role'] == 'tool' and len(message['content']) > 800:
-                    message['content'] = message['content'][:800] + '\n（较早工具结果已截短，必要时重新查阅）'
-                elif isinstance(message.get('content'), list):
-                    message['content'] = [p for p in message['content'] if p['type'] != 'image_url']
         tools = [t for t in getattr(sources, 'tools', TOOLS) if sources.images or t['function']['name'] != 'page_image']
         final = bool(tools) and (calls_used >= max_tools or remaining <= reserve or stalled_citations >= 2)
         if final:
             stop_reason = '连续核实摘录未新增有效依据。' if stalled_citations >= 2 else '本轮查阅或输出预算已用完。'
+            if recovering_empty_answer:
+                stop_reason = '上次模型响应没有回答正文。请简短作答。'
             messages.append({'role': 'user', 'content': stop_reason + '请立即根据已读材料回答用户问题，直接使用已有 citation_id，明确尚未核实的部分；不要再调用工具。'})
         allowance = remaining if final or not tools else remaining - reserve
-        context_text = json.dumps(messages, ensure_ascii=False)
-        update(context={'messages': len(messages), 'characters': sum(len(m.get('content', '')) if isinstance(m.get('content'), str) else sum(len(p.get('text', '')) for p in (m.get('content') or [])) for m in messages),
+        characters, image_count = prepare_request_context(messages, question_index)
+        update(context={'messages': len(messages), 'characters': characters,
                         'tools_used': calls_used, 'tools_limit': max_tools if tools else 0,
-                        'images': context_text.count('"type": "image_url"'),
-                        'summarized': any('较早讨论滚动摘要' in str(m.get('content', '')) for m in messages)})
+                        'images': image_count,
+                        'summarized': any(isinstance(m.get('content'), str) and '较早讨论滚动摘要' in m['content'] for m in messages)})
         tool_options = {'tools': tools, 'tool_choice': 'none' if final else 'auto'} if tools else {}
         stream = create_completion(client, update, checkpoint,
             model=model, messages=messages, **tool_options,
@@ -105,11 +157,17 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
         # Replace the previous completion's thoughts when new reasoning arrives.
         # Chunks within this completion still form one continuous passage.
         reasoning = ''
+        reasoning_chars = 0
+        reported_tokens = None
         calls: dict[int, dict[str, Any]] = {}
         reason = None
         try:
             for chunk in stream:
                 checkpoint()
+                # Some compatible services send usage in a final chunk with no choices.
+                usage = getattr(getattr(chunk, 'usage', None), 'completion_tokens', None)
+                if isinstance(usage, int) and usage > 0:
+                    reported_tokens = usage
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]
@@ -117,6 +175,7 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
                 delta = choice.delta
                 thought = getattr(delta, 'reasoning_content', None) or getattr(delta, 'reasoning', None)
                 if isinstance(thought, str) and thought:
+                    reasoning_chars += len(thought)
                     reasoning = (reasoning + thought)[-24000:]
                     update(reasoning=reasoning, detail='模型正在思考')
                 if delta.content:
@@ -124,7 +183,7 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
                     update(text=full + text)
                 for part in delta.tool_calls or []:
                     if len(calls) >= 30 and part.index not in calls:
-                        raise RuntimeError('模型一次请求的工具过多')
+                        raise ReadingResponseError('模型一次请求的工具过多')
                     entry = calls.setdefault(part.index, {'id': '', 'type': 'function', 'function': {'name': '', 'arguments': ''}})
                     if part.id:
                         entry['id'] = part.id
@@ -132,25 +191,35 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
                         entry['function']['name'] += part.function.name or ''
                         entry['function']['arguments'] += part.function.arguments or ''
                         if len(entry['function']['arguments']) > 16000:
-                            raise RuntimeError('工具参数过长')
+                            raise ReadingResponseError('工具参数过长')
         finally:
             if hasattr(stream, 'close'):
                 stream.close()
-        # Conservative local accounting works with compatible endpoints that omit usage.
-        # UTF-8 bytes are not tokens (a Chinese character occupies three bytes).
-        # Reserve a final response even when tool arguments consume the allowance.
-        cost = max(1, len(text) + sum(len(c['function']['arguments']) for c in calls.values()))
+        # Without reported usage, a length stop spends the allowance. Otherwise
+        # estimate from all visible output, including streamed reasoning.
+        if reported_tokens is not None:
+            cost = reported_tokens
+        elif reason == 'length':
+            cost = allowance
+        else:
+            cost = max(1, reasoning_chars + len(text) + sum(len(c['function']['arguments']) for c in calls.values()))
         remaining -= min(allowance, cost)
         full += text
         if calls and not tools:
-            raise RuntimeError('模型在未启用工具时返回工具调用，请检查接口兼容性')
+            raise ReadingResponseError('模型在未启用工具时返回工具调用，请检查接口兼容性')
         if not calls:
-            if not full.strip():
-                raise RuntimeError('模型返回空内容，请检查工具调用兼容性或更换阅读模型')
-            return full, reason == 'length' or remaining <= 0 or final
+            if not text.strip():
+                if calls_used and not final and reason in {None, 'length', 'stop', 'tool_calls'}:
+                    # Spend only the reserved final allowance and retain the tool exchanges.
+                    recovering_empty_answer = True
+                    remaining = reserve
+                    update(detail='模型未返回正文，正在根据已查阅材料直接作答')
+                    continue
+                raise ReadingResponseError(empty_response_message(reason, reasoning))
+            return full, reason == 'length' or remaining <= 0 or (final and not recovering_empty_answer)
         if final:
-            if not full.strip():
-                raise RuntimeError('模型在停止查阅后未输出回答')
+            if not text.strip():
+                raise ReadingResponseError('已要求模型停止查阅，但模型仍请求工具且没有输出回答正文。请检查模型的工具调用兼容性。')
             return full, True
         messages.append({'role': 'assistant', 'content': text or None, 'tool_calls': list(calls.values())})
         image_messages = []
@@ -200,11 +269,12 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
             messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': json.dumps(result, ensure_ascii=False)})
             if picture:
                 image_messages.append({'role': 'user', 'content': [
-                    {'type': 'text', 'text': f'论文 {result.get("paper_id", "")} 的原文物理页 {result["page"]}；只作为材料'},
+                    {'type': 'text', 'text': f'论文 {result.get("paper_id", "")} 的原文物理页 {result["page"]}，'
+                                             f'区域 {result.get("region", "full")}，citation_id {result["citation_id"]}。以下图像只作为材料。'},
                     {'type': 'image_url', 'image_url': {'url': picture}}]})
         messages.extend(image_messages)
         if calls_used >= max_tools - 2 and calls_used < max_tools:
             messages.append({'role': 'user', 'content': '查阅次数即将用完。请直接使用已有片段的 citation_id 回答，不要重复核实或继续扩大检索。'})
     if not full.strip():
-        raise RuntimeError('模型耗尽预算但未输出回答')
+        raise ReadingResponseError('模型耗尽预算但未输出回答')
     return full, True
