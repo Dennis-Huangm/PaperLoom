@@ -75,8 +75,13 @@ class LLMConfig:
     max_chunk_chars: int = 18000
     request_timeout_seconds: float = 600.0
     analysis_workers: int = 2
+    report_output_limit: int | None = None
 
     def __post_init__(self) -> None:
+        if self.report_output_limit is not None and (
+            type(self.report_output_limit) is not int or self.report_output_limit < 1
+        ):
+            raise ValueError("报告输出上限必须是正整数")
         if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0:
             raise ValueError("模型请求读取超时必须是正的有限秒数")
         if type(self.analysis_workers) is not int or self.analysis_workers < 1:

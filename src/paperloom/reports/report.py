@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from contextlib import nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from functools import partial
@@ -11,7 +10,7 @@ from ..runtime.model_access.llm import LLMClient
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..utils import normalize_space
 from ..runtime.jobs.task_runtime import TaskCancelled, task_warning, task_progress, task_checkpoint
-from .report_checkpoint import CheckpointWriteError, current_report_checkpoint, file_digest
+from .report_checkpoint import CheckpointWriteError, current_report_checkpoint, file_digest, request_stage
 from .evidence import EVIDENCE_GUIDANCE, source_table_inventory
 from .report_citations import strip_tokens
 from .quality import QUALITY_GUIDANCE
@@ -297,7 +296,7 @@ class ReportGenerator:
         if cached is not None:
             return cached
         task_checkpoint()
-        with checkpoint.request_stage(key) if checkpoint else nullcontext():
+        with request_stage(key):
             if key == 'table-organization-v1':
                 result = self.llm.chat(system, user, retry_on_error=False)
             else:
@@ -598,7 +597,7 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
             stage = stages[mode]
             task_checkpoint()
             try:
-                with checkpoint.request_stage(stage) if checkpoint else nullcontext():
+                with request_stage(stage):
                     if mode == "visual":
                         options = {"role": "experiment", "context": context} if experiment else {}
                         text = self.llm.describe_figure(figure.path, paper.title, paper.abstract, figure.caption, **options)

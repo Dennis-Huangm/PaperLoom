@@ -176,6 +176,23 @@ def test_request_timeout_change_reuses_completed_model_responses(tmp_path):
     clients.llm.chat.assert_not_called()
 
 
+def test_higher_report_limit_keeps_confirmed_steps_and_rebuilds_legacy_notes(tmp_path):
+    config, clients, checkpoint, parsed = prepared(tmp_path)
+    generate(clients, checkpoint, parsed)
+    clients.llm.chat.reset_mock()
+    config.llm.report_output_limit = 32768
+    for name in ("chunk-1", "report"):
+        path = checkpoint.root / f"{name}.json"
+        record = read_json(path)
+        del record["finish_reason"]  # Simulate the legacy on-disk format.
+        write_json(path, record)
+    restored = ReportCheckpoint(config.output_dir, config, paper(), {"id": checkpoint.root.name})
+    parsed = restored.restore_parsed(tmp_path / "restored")
+    generate(clients, restored, parsed)
+    assert clients.llm.chat.call_count == 2
+    assert read_json(restored.root / "chunk-1.json")["finish_reason"] == "stop"
+
+
 @pytest.mark.parametrize("change", ["model", "endpoint", "temperature", "chunks", "prompt", "source", "parser"])
 def test_incompatible_processing_inputs_are_not_reused(tmp_path, monkeypatch, change):
     config, clients, checkpoint, parsed = prepared(tmp_path)

@@ -8,6 +8,17 @@ from urllib.parse import urlparse
 from openai import OpenAI, APIConnectionError, APIStatusError, APITimeoutError
 
 
+def report_output_limit(form, config):
+    if "report_output_limit" not in form:
+        return config.report_output_limit
+    raw = str(form["report_output_limit"]).strip()
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or int(raw) < 1:
+        raise ValueError("报告输出上限必须是正整数，或留空使用服务默认值。")
+    return int(raw)
+
+
 def connection_values(form, config):
     model = str(form.get("llm_model", config.model)).strip()
     if not model:

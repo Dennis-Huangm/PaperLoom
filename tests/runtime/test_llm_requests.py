@@ -60,6 +60,23 @@ def test_read_timeout_has_two_attempts_without_changing_generation_parameters(of
     assert json.loads(requests[0].content) == json.loads(requests[1].content)
 
 
+@pytest.mark.parametrize("content", ["", "partial notes"])
+def test_truncated_report_chunk_never_becomes_a_completed_note(offline_llm, tmp_path, content):
+    data = completion().json()
+    data["choices"][0].update(finish_reason="length", message={"role": "assistant", "content": content})
+    config = AppConfig(output_dir=str(tmp_path))
+    config.llm.report_output_limit = 32768
+    llm, requests, _ = offline_llm(lambda _: httpx.Response(200, json=data), config.llm)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    with bind_report_checkpoint(checkpoint), pytest.raises(RuntimeError, match="第 1 个正文分片.*输出上限"):
+        ReportGenerator(llm, config.llm).generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+    assert [json.loads(req.content)["max_tokens"] for req in requests] == [32768]
+    assert not (checkpoint.root / "chunk-1.json").exists()
+    event = json.loads((checkpoint.root / "model-requests.jsonl").read_text().splitlines()[-1])
+    assert event["finish_reason"] == "length" and event["outcome"] != "success"
+
+
 @pytest.mark.parametrize("parameter", ["temperature", "response_format"])
 def test_only_explicitly_unsupported_parameter_is_removed(offline_llm, parameter):
     def respond(request):
@@ -82,6 +99,22 @@ def test_long_generation_keeps_explicit_read_timeout(offline_llm):
     assert llm.chat("system", "paper") == "complete report"
     assert requests[0].extensions["timeout"] == {
         "connect": 5.0, "read": 720.0, "write": 60.0, "pool": 5.0}
+
+
+def test_report_limit_preserved_when_service_requires_completion_token_parameter(offline_llm):
+    def respond(request):
+        if "max_tokens" in json.loads(request.content):
+            return httpx.Response(400, json={"error": {"param": "max_tokens", "code": "unsupported_parameter",
+                                  "message": "Use max_completion_tokens instead."}})
+        return completion()
+    config = LLMConfig(report_output_limit=8192)
+    llm, requests, _ = offline_llm(respond, config)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    ReportGenerator(llm, config).generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+    llm.chat("system", "short request")
+    payloads = [json.loads(req.content) for req in requests]
+    assert [(p.get("max_tokens"), p.get("max_completion_tokens")) for p in payloads] == [
+        (8192, None), (None, 8192), (8192, None), (None, 8192), (None, None)]
 
 
 @pytest.mark.parametrize("retry_after", ["3", "120"])

@@ -4,7 +4,10 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict, fields, is_dataclass
 from datetime import datetime
+from hashlib import sha256
+import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ...config import AppConfig
 
@@ -12,9 +15,40 @@ from ...config import AppConfig
 RECOVERABLE = {"report", "digest", "weekly", "compare", "version-batch", "direction-overview"}
 
 
+def full_report(request):
+    return request["kind"] == "report" and request["parameters"].get("stage", "full") == "full"
+
+
+def connection_address(llm):
+    return os.getenv(llm.base_url_env) or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+
+
+def connection_id(model, address):
+    return sha256(f"{model}\n{address.rstrip('/')}".encode()).hexdigest()
+
+
+def report_retry_plan(request, llm):
+    address = connection_address(llm)
+    identity = connection_id(llm.model, address)
+    limit = llm.report_output_limit
+    budget = f"{limit:,} tokens" if limit else "服务默认值"
+    message = f"本次使用 {llm.model}（{urlsplit(address).hostname}），报告输出上限为{budget}。"
+    if request.get("report_connection") == identity:
+        message += "复用已正常结束且输入兼容的分片，继续未完成步骤。"
+    elif not request.get("report_connection") and request["config"]["llm"]["model"] == llm.model:
+        message += "旧任务缺少连接记录，将校验已保存材料，重新生成缺少结束记录的分片和整合。连接变化时也会重做模型图解。"
+    else:
+        message += "模型或服务已切换，将校验原文解析，重新生成模型图解、正文分片和最终整合。"
+    return {"message": message, "connection": identity,
+            "token": sha256(f"{identity}:{limit}".encode()).hexdigest()}
+
+
 def capture_request(kind, config, project_root, **parameters):
-    return {"version": 1, "kind": kind, "config": asdict(config),
-            "project_root": str(project_root.resolve()), "parameters": deepcopy(parameters)}
+    request = {"version": 1, "kind": kind, "config": asdict(config),
+               "project_root": str(project_root.resolve()), "parameters": deepcopy(parameters)}
+    if full_report(request):
+        request["report_connection"] = connection_id(config.llm.model, connection_address(config.llm))
+    return request
 
 
 def restore_config(request, output_root):
@@ -85,6 +119,10 @@ def request_runner(request, output_root, checkpoint=None):
             from ...discovery.pipeline import DailyPipeline
             snapshot = checkpoint.get("paper") or params.get("snapshot")
             with DailyPipeline(config, root) as service:
+                if request.get("confirmed_report_connection"):
+                    client = service.clients.llm.client
+                    if not client or connection_id(config.llm.model, str(client.base_url)) != request["report_connection"]:
+                        raise ValueError("排队期间模型连接已变化，请重新查看连接后继续全文分析。")
                 if params.get("stage", "full") != "full":
                     from ...reports.report_revision import revise_report
                     return revise_report(output_root, config, service.clients, params["arxiv_id"],

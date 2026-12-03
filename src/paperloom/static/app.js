@@ -27,6 +27,34 @@ const activeJobStatuses = ['queued', 'running', 'cancelling'];
 const jobPollTimers = new Map();
 const jobWarningCounts = new Map();
 
+async function showReportRetryPlan(button, note) {
+  button.disabled = true;
+  delete button.dataset.previewToken;
+  try {
+    const response = await scopedFetch(`/api/jobs/${button.dataset.retryJob}/retry-preview`, {cache: 'no-store'});
+    const plan = await response.json();
+    if (!response.ok) throw new Error(plan.detail || '读取恢复设置失败');
+    if (plan.message) {
+      let details = note.querySelector('.retry-plan');
+      if (!details) {
+        details = document.createElement('span');
+        details.className = 'retry-plan';
+        note.append(details);
+      }
+      details.textContent = ` ${plan.message}`;
+    }
+    button.dataset.previewToken = plan.token || '';
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.querySelectorAll('[data-report-retry]').forEach(button => {
+  showReportRetryPlan(button, button.closest('article').querySelector('.job-recovery-note'));
+});
+
 const updateJobElapsed = (time) => {
   const start = Date.parse(time.dataset.createdAt);
   const end = activeJobStatuses.includes(time.dataset.status)
@@ -135,6 +163,10 @@ const renderJob = (job) => {
       retry.dataset.retryJob = job.id;
       retry.textContent = job.kind === 'report' ? '继续全文分析' : '重新执行';
       actions.append(retry);
+      if (job.kind === 'report') {
+        retry.dataset.reportRetry = '';
+        showReportRetryPlan(retry, note);
+      }
     } else if (job.recoverable) {
       const label = document.createElement('span');
       label.textContent = `切换到 ${job.profile_id} 后恢复`;
@@ -229,9 +261,15 @@ document.querySelector('#job-list')?.addEventListener('click', async (event) => 
   }
   const retry = event.target.closest('[data-retry-job]');
   if (retry) {
+    if (retry.hasAttribute('data-report-retry') && retry.dataset.previewToken === undefined) {
+      await showReportRetryPlan(retry, retry.closest('article').querySelector('.job-recovery-note'));
+      return;
+    }
     retry.disabled = true;
     try {
-      const response = await scopedFetch(`/api/jobs/${retry.dataset.retryJob}/retry`, {method: 'POST'});
+      const response = await scopedFetch(`/api/jobs/${retry.dataset.retryJob}/retry`, {
+        method: 'POST', body: new URLSearchParams({preview_token: retry.dataset.previewToken || ''}),
+      });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail || '无法重新执行任务');
       const previousId = retry.dataset.retryJob;
@@ -244,6 +282,9 @@ document.querySelector('#job-list')?.addEventListener('click', async (event) => 
       toast('已打开恢复任务');
     } catch (error) {
       retry.disabled = false;
+      if (retry.hasAttribute('data-report-retry')) {
+        await showReportRetryPlan(retry, retry.closest('article').querySelector('.job-recovery-note'));
+      }
       toast(error.message);
     }
     return;

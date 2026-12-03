@@ -39,6 +39,23 @@ _CURRENT: ContextVar[ReportCheckpoint | None] = ContextVar("report_checkpoint", 
 _REQUEST_STAGE: ContextVar[str] = ContextVar("report_request_stage", default="model")
 
 
+def report_text_stage(key: str) -> bool:
+    return key == "report" or key.startswith("chunk-")
+
+
+def current_request_stage() -> str:
+    return _REQUEST_STAGE.get()
+
+
+@contextmanager
+def request_stage(key):
+    token = _REQUEST_STAGE.set(key)
+    try:
+        yield
+    finally:
+        _REQUEST_STAGE.reset(token)
+
+
 def current_report_checkpoint():
     return _CURRENT.get()
 
@@ -214,6 +231,7 @@ class ReportCheckpoint:
         # Omitting the new field also preserves identities from older versions.
         model_config.pop("request_timeout_seconds", None)
         model_config.pop("analysis_workers", None)
+        model_config.pop("report_output_limit", None)
         identity = fingerprint([model_config, str(getattr(getattr(llm, "client", None), "base_url", "")), self.source])
         try:
             previous = read_json(self.root / "model.json", {})
@@ -233,6 +251,8 @@ class ReportCheckpoint:
             data = read_json(self.root / f"{key}.json", {})
             if not data:
                 return None
+            if report_text_stage(key) and data.get("finish_reason") != "stop":
+                return None
             if data["signature"] != self.signature(inputs):
                 task_progress("部分模型输入或提示词已变化，对应步骤将重新生成。")
                 return None
@@ -248,16 +268,10 @@ class ReportCheckpoint:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("模型返回空内容，未保存为已完成步骤")
         # Preserve a completed response even if cancellation arrived in flight.
-        self._write(self.root / f"{key}.json", {"signature": self.signature(inputs),
-                    "text": text, "hash": fingerprint(text)})
-
-    @contextmanager
-    def request_stage(self, key):
-        token = _REQUEST_STAGE.set(key)
-        try:
-            yield
-        finally:
-            _REQUEST_STAGE.reset(token)
+        record = {"signature": self.signature(inputs), "text": text, "hash": fingerprint(text)}
+        if report_text_stage(key):
+            record["finish_reason"] = "stop"
+        self._write(self.root / f"{key}.json", record)
 
     def record_request(self, event):
         # Diagnostics must not discard a completed model response or mask errors.

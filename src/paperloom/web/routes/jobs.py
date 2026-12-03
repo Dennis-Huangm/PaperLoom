@@ -127,10 +127,20 @@ def register_routes(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return JSONResponse({"deleted": job_id})
 
-    @app.post("/api/jobs/{job_id}/retry", response_class=JSONResponse)
-    def retry_job(job_id: str) -> JSONResponse:
+    @app.get("/api/jobs/{job_id}/retry-preview")
+    def retry_preview(job_id: str) -> dict:
         try:
-            job = jobs.retry(job_id, current_config().profile_id)
+            return jobs.report_retry_preview(job_id, current_config())
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="任务不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/{job_id}/retry", response_class=JSONResponse)
+    def retry_job(job_id: str, preview_token: str = Form("")) -> JSONResponse:
+        try:
+            current = current_config()
+            job = jobs.retry(job_id, current.profile_id, llm=current.llm, preview_token=preview_token)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="任务不存在") from exc
         except ValueError as exc:

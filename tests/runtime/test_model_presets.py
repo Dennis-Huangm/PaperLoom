@@ -34,6 +34,28 @@ def saved_entries(path):
     return yaml.safe_load(path.read_text(encoding='utf-8')).get('model_presets', [])
 
 
+def test_report_limit_follows_named_connection_and_can_be_updated(connection):
+    path, client = connection
+    client.post('/settings/model-presets', data={'model_preset_name': 'CPA'})
+    cpa = saved_entries(path)[0]['id']
+    client.post('/settings/model-presets', data={
+        'model_preset_name': 'Relay', 'llm_model': 'relay-model', 'report_output_limit': '32768',
+    })
+    relay = saved_entries(path)[1]['id']
+    assert load_config(path).llm.report_output_limit == 32768
+    assert client.post('/settings/credentials', data={
+        'llm_model': 'relay-model', 'report_output_limit': '40000',
+    }).is_success
+    client.post('/settings/model-presets/activate', data={'model_preset_id': cpa})
+    assert load_config(path).llm.report_output_limit is None
+    client.post('/settings/model-presets/activate', data={'model_preset_id': relay})
+    assert load_config(path).llm.report_output_limit == 40000
+    assert client.post('/settings/credentials', data={
+        'llm_model': 'relay-model', 'report_output_limit': '-1',
+    }).status_code == 400
+    assert load_config(path).llm.report_output_limit == 40000
+
+
 def test_named_connections_roundtrip_and_preserve_snapshots(connection):
     path, client = connection
     assert not saved_entries(path)

@@ -65,6 +65,7 @@
     <form id="model-connection-form" method="post" action="/settings/credentials" autocomplete="off"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
       <div class="connection-editor-heading"><h3>当前连接</h3><span>编辑后保存生效</span></div>
       <label class="model-name-field" for="llm-model">模型名称<input id="llm-model" name="llm_model" value="{{ config.llm.model }}" required placeholder="例如：gpt-5-mini"><small>填写服务商提供的准确模型 ID。</small></label>
+      <label class="model-name-field" for="report-output-limit">报告输出上限（tokens）<input id="report-output-limit" name="report_output_limit" type="number" min="1" step="1" value="{{ config.llm.report_output_limit or '' }}" placeholder="服务默认值"><small>用于正文分片和最终整合。保存当前连接时同步到匹配的已启用预设。</small></label>
       <div class="credential-grid model-credential-grid">
         {% for item in credentials if item.field in ["llm_api_key", "llm_base_url"] %}
 {{ credential_card(item) }}

@@ -37,6 +37,33 @@ def request(root, kind="report", **parameters):
     return capture_request(kind, AppConfig(output_dir=str(root), profile_id="alpha"), root, **parameters)
 
 
+def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path)
+    current = AppConfig(profile_id="alpha")
+    monkeypatch.setenv(current.llm.base_url_env, "https://first.example/v1")
+    recipe = capture_request("report", current, tmp_path, arxiv_id="2407.05600")
+    def fail():
+        raise RuntimeError("failed")
+    try:
+        first = wait_job(manager, manager.submit("report", "paper", fail, request=recipe, profile_id="alpha"))
+        current.llm.report_output_limit = 32768
+        preview = manager.report_retry_preview(first.id, current)
+        assert "32,768" in preview["message"] and "first.example" in preview["message"]
+        monkeypatch.setenv(current.llm.base_url_env, "https://second.example/v1")
+        with pytest.raises(ValueError, match="连接或输出上限已变化"):
+            manager.retry(first.id, "alpha", llm=current.llm, preview_token=preview["token"])
+        current.llm.model = "another-model"
+        preview = manager.report_retry_preview(first.id, current)
+        assert "重新生成" in preview["message"] and "another-model" in preview["message"]
+        monkeypatch.setattr("paperloom.runtime.jobs.manager.recovery_runner", lambda *args: fail)
+        child = manager.retry(first.id, "alpha", llm=current.llm, preview_token=preview["token"])
+        snapshot = manager.requests[child.id]["config"]["llm"]
+        assert snapshot["model"] == "another-model" and snapshot["report_output_limit"] == 32768
+        assert recipe["config"]["llm"]["model"] != snapshot["model"]
+    finally:
+        stop(manager)
+
+
 def test_process_loss_preserves_running_and_queued_requests_without_auto_replay(tmp_path):
     # Exit without finally/shutdown, after real OS locks and atomic writes.
     code = '''

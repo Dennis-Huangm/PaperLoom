@@ -33,14 +33,29 @@ class ModelPresets:
 
     def list(self, config: LLMConfig) -> list[dict]:
         current = (config.model, os.getenv(config.api_key_env, ""), os.getenv(config.base_url_env, ""))
+        settings = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+        selected = settings.get("active_model_preset_id")
         result = []
-        for entry in self._entries():
+        for entry in settings.get("model_presets", []):
             available = all(name in os.environ for name in self._env_names(entry["id"]))
             result.append({**entry, "available": available,
-                           "active": available and self._values(entry) == current})
+                           "active": available and self._values(entry) == current
+                                     and (selected is None or selected == entry["id"])})
         return result
 
-    def save(self, name: str, values: tuple[str, str, str]) -> str:
+    def connection_settings(self, config, values, limit):
+        """Update the active preset's limit only when saving that same connection."""
+        changes = {"llm": {"model": values[0], "report_output_limit": limit}}
+        active = [entry for entry in self.list(config) if entry["active"]]
+        if len(active) == 1 and self._values(active[0]) == values:
+            entries = self._entries()
+            for entry in entries:
+                if entry["id"] == active[0]["id"]:
+                    entry["report_output_limit"] = limit
+            changes["model_presets"] = entries
+        return changes
+
+    def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None) -> str:
         name = name.strip()
         if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
             raise ValueError("请填写 1–80 个字符的配置名称，不包含控制字符。")
@@ -54,7 +69,7 @@ class ModelPresets:
         # must never inherit the credentials of the previously active service.
         update_dotenv(self.env_path, {key_env: key, url_env: url})
         save_config_settings(self.config_path, {"model_presets": [*entries, {
-            "id": preset_id, "name": name, "model": model,
+            "id": preset_id, "name": name, "model": model, "report_output_limit": report_output_limit,
         }]})
         return preset_id
 
@@ -70,7 +85,8 @@ class ModelPresets:
         live_values = {config.api_key_env: key, config.base_url_env: url}
         update_dotenv(self.env_path, {name: value for name, value in live_values.items() if value},
                       {name for name, value in live_values.items() if not value})
-        save_config_settings(self.config_path, {"llm": {"model": model}})
+        save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit")},
+                                                "active_model_preset_id": preset_id})
 
     def _find(self, preset_id: str) -> dict[str, str]:
         entry = next((entry for entry in self._entries() if entry["id"] == preset_id), None)

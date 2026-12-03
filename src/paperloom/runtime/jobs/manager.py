@@ -20,6 +20,8 @@ from .task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from .job_store import JobStore
 from .job_requests import (
     RECOVERABLE,
+    full_report,
+    report_retry_plan,
     recovery_note,
     recovery_request,
     recovery_runner,
@@ -574,7 +576,17 @@ class JobManager:
                                          or job.status == "succeeded_with_warnings" and job.report_progress.get("resumable"))))
             return {"items": [asdict(job) for job in selected], "page": page, "pages": pages}
 
-    def retry(self, job_id: str, profile_id: str) -> BackgroundJob:
+    def report_retry_preview(self, job_id: str, config: AppConfig) -> dict:
+        with self.lock:
+            job = self.jobs[job_id]
+            if job.profile_id != config.profile_id:
+                raise ValueError("请切换到该任务原来的研究方向后再恢复")
+            request = self.requests.get(job_id)
+            if not request or not full_report(request):
+                return {}
+            return report_retry_plan(request, config.llm)
+
+    def retry(self, job_id: str, profile_id: str, *, llm=None, preview_token: str = "") -> BackgroundJob:
         with self.lock:
             previous = self.jobs.get(job_id)
             # Keep repeated recovery requests idempotent after removing the parent.
@@ -599,6 +611,14 @@ class JobManager:
             if not previous.recoverable or (previous.status not in {"interrupted", "failed", "cancelled"} and not fallback_report):
                 raise ValueError("该任务当前不可重新执行")
             request = recovery_request(self.requests[job_id])
+            if llm is not None and full_report(request):
+                plan = report_retry_plan(request, llm)
+                if preview_token and preview_token != plan["token"]:
+                    raise ValueError("模型连接或输出上限已变化，请刷新任务后继续。")
+                request["config"]["llm"].update(model=llm.model, base_url_env=llm.base_url_env,
+                    api_key_env=llm.api_key_env, report_output_limit=llm.report_output_limit)
+                request["report_connection"] = plan["connection"]
+                request["confirmed_report_connection"] = True
             checkpoint = copy.deepcopy(self.checkpoints[job_id])
             runner = recovery_runner(request, self.output_root, checkpoint)
             job = self.submit(previous.kind, previous.submitted_detail or previous.label, runner,

@@ -13,7 +13,7 @@ from urllib.parse import quote
 from fastapi import Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
-from ...runtime.model_access.model_connection import connection_values, probe_connection
+from ...runtime.model_access.model_connection import connection_values, probe_connection, report_output_limit
 from ...runtime.model_access.model_presets import ModelPresets
 from ...integrations.obsidian import ObsidianExporter, discover_obsidian_vaults
 from ...discovery.conference_scope import scope_from_form
@@ -128,13 +128,15 @@ def register_routes(
         clear.difference_update(updates)
         try:
             if "llm_model" in form:
-                model, key, url = connection_values(form, current.llm)
+                values = connection_values(form, current.llm)
+                model, key, url = values
+                changes = ModelPresets(config_path).connection_settings(current.llm, values, report_output_limit(form, current.llm))
                 for env_name, value in ((current.llm.api_key_env, key), (current.llm.base_url_env, url)):
                     if env_name in updates:
                         updates[env_name] = value
             update_dotenv(project_root / ".env", updates, clear)
             if "llm_model" in form:
-                save_config_settings(config_path, {"llm": {"model": model}})
+                save_config_settings(config_path, changes)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RedirectResponse("/settings?saved=credentials", status_code=status.HTTP_303_SEE_OTHER)
@@ -146,7 +148,7 @@ def register_routes(
         presets = ModelPresets(config_path)
         try:
             values = connection_values(form, current.llm)
-            preset_id = presets.save(str(form.get("model_preset_name", "")), values)
+            preset_id = presets.save(str(form.get("model_preset_name", "")), values, report_output_limit(form, current.llm))
             presets.activate(preset_id, current.llm)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc

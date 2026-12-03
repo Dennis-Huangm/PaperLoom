@@ -31,6 +31,7 @@ from .ranker import matched_concept_groups, rank_papers, finish_explanation
 from .plan_selection import evaluate_plan, selectable
 from ..reports.render import render_recommendations
 from ..reports.report import finalize_report_structure
+from ..runtime.model_access.llm import ReportOutputError
 from ..reports.report_figures import merge_report_figures
 from ..reports.report_publication import assemble_report, figure_record, save_report_files
 from ..reports.reviewed_material import apply_figure_review, apply_publication_review, reviewed_material
@@ -603,8 +604,8 @@ class DailyPipeline:
             errors.append(f"LLM 深度报告失败，已生成摘要级回退报告：{type(exc).__name__}: {exc}")
             task_warning(
                 "LLM 深度报告",
-                "模型调用失败，已生成摘要级回退报告。"
-                f"请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
+                f"{exc} 已生成摘要级回退报告。" if isinstance(exc, ReportOutputError) else
+                f"模型调用失败，已生成摘要级回退报告。请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
             )
             report = self.clients.reporter._extractive_report(paper, metadata, report_figures)
         table_catalogue = getattr(report, 'tables', None)

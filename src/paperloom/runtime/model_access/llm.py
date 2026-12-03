@@ -18,10 +18,14 @@ from ...papers.models import Paper
 from .model_budget import current_model_budget
 from ...utils import env, extract_json_object
 from ..jobs.task_runtime import task_checkpoint
-from ...reports.report_checkpoint import current_report_checkpoint
+from ...reports.report_checkpoint import current_report_checkpoint, current_request_stage, report_text_stage
 
 
 logger = logging.getLogger(__name__)
+
+
+class ReportOutputError(RuntimeError):
+    """The report step did not receive a complete answer."""
 
 
 def _unsupported_parameter(exc: APIStatusError, kwargs: dict) -> str | None:
@@ -34,7 +38,7 @@ def _unsupported_parameter(exc: APIStatusError, kwargs: dict) -> str | None:
     unsupported = body.get("code") in {"unsupported_parameter", "unsupported_value", "unknown_parameter"} or re.search(
         r"unsupported|not supported|does not support|not support|not allowed|unknown parameter|unrecognized request argument", message)
     if unsupported:
-        for parameter in ("temperature", "response_format"):
+        for parameter in ("temperature", "response_format", "max_tokens"):
             matches = body.get("param") == parameter if body.get("param") else re.search(rf"\b{parameter}\b", message)
             if parameter in kwargs and matches:
                 return parameter
@@ -71,6 +75,10 @@ class LLMClient:
         budget = current_model_budget()
         # One policy owns all outbound attempts, including budget accounting.
         client = self.client.with_options(max_retries=0)
+        stage = current_request_stage()
+        report_text = report_text_stage(stage)
+        if report_text and self.config.report_output_limit is not None:
+            kwargs["max_tokens"] = self.config.report_output_limit
         for attempt in range(1, (1 if single_attempt else 2) + 1):
             task_checkpoint()
             if budget is not None:
@@ -84,8 +92,19 @@ class LLMClient:
             outcome = "interrupted"
             status = None
             delay = 0.0
+            diagnostics = {}
             try:
                 response = client.chat.completions.create(**kwargs)
+                if report_text:
+                    choice = response.choices[0] if response.choices else None
+                    reason = choice.finish_reason if choice else None
+                    diagnostics = {"finish_reason": reason, "output_limit": self.config.report_output_limit,
+                                   "completion_tokens": response.usage.completion_tokens if response.usage else None}
+                    label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+                    if reason == "length":
+                        raise ReportOutputError(f"{label}达到输出上限，请调整报告输出上限后继续全文分析。")
+                    if reason != "stop" or not (choice.message.content or "").strip():
+                        raise ReportOutputError(f"{label}未收到完整正文（结束原因 {reason or '未知'}）。")
                 outcome = "success"
                 return response
             except (APIConnectionError, APIStatusError) as exc:
@@ -95,7 +114,9 @@ class LLMClient:
                 transient = isinstance(exc, APIConnectionError) or exc.status_code in {408, 409, 429} or exc.status_code >= 500
                 if single_attempt or attempt == 2 or not (transient or parameter):
                     raise
-                if parameter:
+                if parameter == "max_tokens":
+                    kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+                elif parameter:
                     kwargs.pop(parameter)
                 else:
                     delay = _retry_delay(exc)
@@ -110,7 +131,7 @@ class LLMClient:
                             kind, attempt, outcome, status, elapsed)
                 if checkpoint:
                     checkpoint.record_request({"event": "finished", "kind": kind, "attempt": attempt, "outcome": outcome,
-                                               "status": status, "elapsed_seconds": round(elapsed, 3)})
+                                               "status": status, "elapsed_seconds": round(elapsed, 3), **diagnostics})
             while delay > 0:
                 task_checkpoint()
                 interval = min(delay, 0.25)
