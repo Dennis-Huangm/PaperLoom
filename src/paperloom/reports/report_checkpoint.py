@@ -202,8 +202,6 @@ class ReportCheckpoint:
             data = read_json(self.root / "selection.json", {})
             if not data:
                 return None
-            if not isinstance(data, dict):
-                raise ValueError("invalid checkpoint record")
             items = data["figures"]
             if data["version"] != _SELECTION_VERSION or data["source"] != self.source or data["digest"] != fingerprint(items):
                 return None
@@ -253,6 +251,8 @@ class ReportCheckpoint:
             data = read_json(self.root / f"{key}.json", {})
             if not data:
                 return None
+            if not isinstance(data, dict):
+                raise ValueError("invalid checkpoint record")
             if report_text_stage(key) and data.get("finish_reason") != "stop":
                 return None
             if data["signature"] != self.signature(inputs):
