@@ -186,10 +186,11 @@ def test_higher_report_limit_keeps_confirmed_steps_and_rebuilds_legacy_notes(tmp
         record = read_json(path)
         del record["finish_reason"]  # Simulate the legacy on-disk format.
         write_json(path, record)
+    write_json(checkpoint.root / "chunk-2.json", ["malformed checkpoint"])
     restored = ReportCheckpoint(config.output_dir, config, paper(), {"id": checkpoint.root.name})
     parsed = restored.restore_parsed(tmp_path / "restored")
     generate(clients, restored, parsed)
-    assert clients.llm.chat.call_count == 2
+    assert clients.llm.chat.call_count == 3
     assert read_json(restored.root / "chunk-1.json")["finish_reason"] == "stop"
 
 

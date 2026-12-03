@@ -16,6 +16,7 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 from ...config import LLMConfig
 from ...papers.models import Paper
 from .model_budget import current_model_budget
+from .model_connection import connection_address, verify_report_connection
 from ...utils import env, extract_json_object
 from ..jobs.task_runtime import task_checkpoint
 from ...reports.report_checkpoint import current_report_checkpoint, current_request_stage, report_text_stage
@@ -26,6 +27,26 @@ logger = logging.getLogger(__name__)
 
 class ReportOutputError(RuntimeError):
     """The report step did not receive a complete answer."""
+
+
+def _read_completion(client, kwargs, *, stream):
+    if not stream:
+        response = client.chat.completions.create(**kwargs)
+        choice = response.choices[0] if response.choices else None
+        if choice is None:
+            return "", None, response.usage
+        return choice.message.content or "", choice.finish_reason, response.usage
+    parts = []
+    reason = usage = None
+    with client.chat.completions.create(**kwargs, stream=True) as events:
+        for event in events:
+            task_checkpoint()
+            usage = event.usage or usage
+            for choice in event.choices:
+                if choice.index == 0:
+                    parts.append(choice.delta.content or "")
+                    reason = choice.finish_reason or reason
+    return "".join(parts), reason, usage
 
 
 def _unsupported_parameter(exc: APIStatusError, kwargs: dict) -> str | None:
@@ -79,6 +100,7 @@ class LLMClient:
         report_text = report_text_stage(stage)
         if report_text and self.config.report_output_limit is not None:
             kwargs["max_tokens"] = self.config.report_output_limit
+        stream = False
         for attempt in range(1, (1 if single_attempt else 2) + 1):
             task_checkpoint()
             if budget is not None:
@@ -94,22 +116,21 @@ class LLMClient:
             delay = 0.0
             diagnostics = {}
             try:
-                response = client.chat.completions.create(**kwargs)
+                content, reason, usage = _read_completion(client, kwargs, stream=stream)
                 if report_text:
-                    choice = response.choices[0] if response.choices else None
-                    reason = choice.finish_reason if choice else None
                     diagnostics = {"finish_reason": reason, "output_limit": self.config.report_output_limit,
-                                   "completion_tokens": response.usage.completion_tokens if response.usage else None}
+                                   "stream": stream, "completion_tokens": usage.completion_tokens if usage else None}
                     label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
                     if reason == "length":
                         raise ReportOutputError(f"{label}达到输出上限，请调整报告输出上限后继续全文分析。")
-                    if reason != "stop" or not (choice.message.content or "").strip():
+                    if reason != "stop" or not content.strip():
                         raise ReportOutputError(f"{label}未收到完整正文（结束原因 {reason or '未知'}）。")
                 outcome = "success"
-                return response
+                return content
             except (APIConnectionError, APIStatusError) as exc:
                 outcome = type(exc).__name__
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
+                stream = report_text and status == 524
                 parameter = _unsupported_parameter(exc, kwargs) if isinstance(exc, APIStatusError) else None
                 transient = isinstance(exc, APIConnectionError) or exc.status_code in {408, 409, 429} or exc.status_code >= 500
                 if single_attempt or attempt == 2 or not (transient or parameter):
@@ -143,8 +164,10 @@ class LLMClient:
         api_key = env(config.api_key_env)
         base_url = env(config.base_url_env)
         self.enabled = bool(api_key or base_url)
+        address = base_url or connection_address(config)
+        verify_report_connection(config.model, address)
         self.client = OpenAI(
-            api_key=api_key or "ollama", base_url=base_url, max_retries=0,
+            api_key=api_key or "ollama", base_url=address, max_retries=0,
             timeout=httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0),
         ) if self.enabled else None
 
@@ -160,8 +183,7 @@ class LLMClient:
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
-        response = self._completion(single_attempt=not retry_on_error, **kwargs)
-        content = response.choices[0].message.content or ""
+        content = self._completion(single_attempt=not retry_on_error, **kwargs)
         if not content.strip():
             raise RuntimeError("LLM 返回空内容")
         return content
@@ -249,5 +271,4 @@ class LLMClient:
             ],
             "temperature": self.config.temperature,
         }
-        response = self._completion(kind="figure", **kwargs)
-        return (response.choices[0].message.content or "").strip()
+        return self._completion(kind="figure", **kwargs).strip()

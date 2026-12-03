@@ -3,9 +3,40 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 from urllib.parse import urlparse
 
+import httpx
 from openai import OpenAI, APIConnectionError, APIStatusError, APITimeoutError
+
+
+def connection_address(config):
+    return os.getenv(config.base_url_env) or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+
+
+def connection_id(model, address):
+    normalized = str(httpx.URL(address)).rstrip("/")
+    return sha256(f"{model}\n{normalized}".encode()).hexdigest()
+
+
+_EXPECTED_CONNECTION: ContextVar[str | None] = ContextVar("expected_report_connection", default=None)
+
+
+@contextmanager
+def bind_report_connection(identity):
+    token = _EXPECTED_CONNECTION.set(identity)
+    try:
+        yield
+    finally:
+        _EXPECTED_CONNECTION.reset(token)
+
+
+def verify_report_connection(model, address):
+    expected = _EXPECTED_CONNECTION.get()
+    if expected and expected != connection_id(model, address):
+        raise ValueError("排队期间模型连接已变化，请重新查看连接后继续全文分析。")
 
 
 def report_output_limit(form, config):

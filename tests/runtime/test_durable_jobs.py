@@ -50,6 +50,8 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
         preview = manager.report_retry_preview(first.id, current)
         assert "32,768" in preview["message"] and "first.example" in preview["message"]
         monkeypatch.setenv(current.llm.base_url_env, "https://second.example/v1")
+        with pytest.raises(ValueError, match="先查看"):
+            manager.retry(first.id, "alpha", llm=current.llm)
         with pytest.raises(ValueError, match="连接或输出上限已变化"):
             manager.retry(first.id, "alpha", llm=current.llm, preview_token=preview["token"])
         current.llm.model = "another-model"
@@ -62,6 +64,25 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
         assert recipe["config"]["llm"]["model"] != snapshot["model"]
     finally:
         stop(manager)
+
+
+def test_queued_report_uses_the_previewed_endpoint_even_after_normalization(tmp_path, monkeypatch):
+    from paperloom.runtime.jobs.job_requests import request_runner
+    config = AppConfig()
+    monkeypatch.setenv(config.llm.base_url_env, "https://Relay.Example:443/v1")
+    recipe = capture_request("report", config, tmp_path, arxiv_id="2407.05600")
+    def report(pipeline, *args, **kwargs):
+        return pipeline.clients.llm.enabled
+    monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline.report_arxiv_id", report)
+    run = request_runner(recipe, tmp_path)
+    monkeypatch.setenv(config.llm.base_url_env, "https://relay.example/v1/")
+    assert run() is True
+    monkeypatch.setenv(config.llm.base_url_env, "https://different.example/v1")
+    with pytest.raises(ValueError, match="排队期间"):
+        run()
+    monkeypatch.delenv(config.llm.api_key_env, raising=False)
+    monkeypatch.delenv(config.llm.base_url_env)
+    assert not request_runner(capture_request("report", config, tmp_path, arxiv_id="2407.05600"), tmp_path)()
 
 
 def test_process_loss_preserves_running_and_queued_requests_without_auto_replay(tmp_path):

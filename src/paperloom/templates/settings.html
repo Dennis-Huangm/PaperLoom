@@ -81,7 +81,7 @@
         <div class="model-preset-save-copy"><strong><i class="far fa-bookmark" aria-hidden="true"></i>保留这套连接</strong><small>独立保存，方便下次切换。</small></div>
         <label class="sr-only" for="model-preset-name">配置名称</label><input id="model-preset-name" name="model_preset_name" maxlength="80" placeholder="起个名字，例如：日常阅读">
         <button class="button secondary" type="submit" formaction="/settings/model-presets">另存为配置并启用</button>
-        <small class="model-preset-save-note">留空的凭据沿用当前值；普通保存不覆盖已另存的配置。高级参数仍使用全局设置。</small>
+        <small class="model-preset-save-note">留空的凭据沿用当前值。报告输出上限随预设保存，其他模型高级参数使用全局设置。</small>
       </div>
       <details class="settings-advanced"><summary>其他服务凭据（按需配置）</summary>
         <div class="credential-grid">{% for item in credentials if item.field not in ["llm_api_key", "llm_base_url"] %}{{ credential_card(item) }}{% endfor %}</div>

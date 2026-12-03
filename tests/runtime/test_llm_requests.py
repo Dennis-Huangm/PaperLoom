@@ -101,6 +101,41 @@ def test_long_generation_keeps_explicit_read_timeout(offline_llm):
         "connect": 5.0, "read": 720.0, "write": 60.0, "pool": 5.0}
 
 
+@pytest.mark.parametrize("finish", ["stop", "length", None])
+def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm, tmp_path, finish):
+    replies = 0
+    def respond(request):
+        nonlocal replies
+        replies += 1
+        if replies == 1:
+            return httpx.Response(524)
+        if replies > 2:
+            return completion()
+        assert json.loads(request.content).get("stream") is True
+        events = []
+        for delta, reason in [({"role": "assistant", "content": "streamed answer"}, None), ({}, finish)]:
+            events.append("data: " + json.dumps({"id": "reply", "created": 0, "model": "test",
+                "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text="\n\n".join([*events, "data: [DONE]", ""]))
+    config = AppConfig(output_dir=str(tmp_path))
+    config.llm.report_output_limit = 32768
+    llm, requests, _ = offline_llm(respond, config.llm)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    with bind_report_checkpoint(checkpoint):
+        reporter = ReportGenerator(llm, config.llm)
+        if finish == "stop":
+            reporter.generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+            assert json.loads((checkpoint.root / "chunk-1.json").read_text())["text"] == "streamed answer"
+        else:
+            with pytest.raises(RuntimeError, match="第 1 个正文分片"):
+                reporter.generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+            assert not (checkpoint.root / "chunk-1.json").exists()
+    assert len(requests) == (3 if finish == "stop" else 2)
+    assert all(json.loads(r.content)["max_tokens"] == 32768 for r in requests)
+
+
 def test_report_limit_preserved_when_service_requires_completion_token_parameter(offline_llm):
     def respond(request):
         if "max_tokens" in json.loads(request.content):
