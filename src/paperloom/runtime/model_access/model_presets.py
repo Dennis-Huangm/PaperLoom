@@ -17,8 +17,11 @@ class ModelPresets:
         self.config_path = config_path
         self.env_path = config_path.parent / ".env"
 
-    def _entries(self) -> list[dict[str, str]]:
-        return (yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}).get("model_presets", [])
+    def _settings(self) -> dict:
+        return yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+
+    def _entries(self) -> list[dict]:
+        return self._settings().get("model_presets", [])
 
     @staticmethod
     def _env_names(preset_id: str) -> tuple[str, str]:
@@ -32,38 +35,63 @@ class ModelPresets:
         return entry["model"], os.environ[key_env], os.environ[url_env]
 
     def list(self, config: LLMConfig) -> list[dict]:
+        settings = self._settings()
         current = (config.model, os.getenv(config.api_key_env, ""), os.getenv(config.base_url_env, ""))
-        settings = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
-        selected = settings.get("active_model_preset_id")
         result = []
+        matches = []
         for entry in settings.get("model_presets", []):
             available = all(name in os.environ for name in self._env_names(entry["id"]))
-            result.append({**entry, "available": available,
-                           "active": available and self._values(entry) == current
-                                     and (selected is None or selected == entry["id"])})
+            item = {**entry, "available": available, "active": False}
+            result.append(item)
+            if available and self._values(entry) == current:
+                matches.append(item)
+        # Older configs only recorded connection values. Infer the selected
+        # preset only when those values identify a single saved connection.
+        if "active_model_preset_id" not in settings and len(matches) == 1:
+            matches[0]["active"] = True
+        else:
+            for item in matches:
+                item["active"] = item["id"] == settings.get("active_model_preset_id")
         return result
 
-    def connection_settings(self, config, values, limit):
-        """Update the active preset's limit only when saving that same connection."""
-        changes = {"llm": {"model": values[0], "report_output_limit": limit}}
-        active = [entry for entry in self.list(config) if entry["active"]]
-        if len(active) == 1 and self._values(active[0]) == values:
-            entries = self._entries()
-            for entry in entries:
-                if entry["id"] == active[0]["id"]:
-                    entry["report_output_limit"] = limit
-            changes["model_presets"] = entries
-        return changes
-
-    def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None) -> str:
+    @staticmethod
+    def _validated_name(name: str, model: str, entries: list[dict], preset_id: str | None = None) -> str:
         name = name.strip()
         if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
             raise ValueError("请填写 1–80 个字符的配置名称，不包含控制字符。")
-        entries = self._entries()
-        if any(entry["name"].casefold() == name.casefold() for entry in entries):
-            raise ValueError("已存在同名模型配置，请使用其他名称。")
-        preset_id = uuid.uuid4().hex
+        if any(
+            entry["id"] != preset_id and entry["model"] == model and entry["name"].casefold() == name.casefold()
+            for entry in entries
+        ):
+            raise ValueError("此模型已有同名配置，请使用其他名称。")
+        return name
+
+    def save_connection(self, config: LLMConfig, values: tuple[str, str, str], limit: int | None,
+                        updates: dict[str, str], clear: set[str], expected_id: str | None) -> None:
         model, key, url = values
+        active_id = next((item["id"] for item in self.list(config) if item["active"]), "")
+        if expected_id is not None and expected_id != active_id:
+            raise ValueError("当前配置已切换或删除，请刷新页面后再保存。")
+        changes = {"llm": {"model": model, "report_output_limit": limit}}
+        if active_id:
+            entries = self._entries()
+            entry = self._find(entries, active_id)
+            self._validated_name(entry["name"], model, entries, active_id)
+            entry.update(model=model, report_output_limit=limit)
+            changes.update(model_presets=entries, active_model_preset_id=active_id)
+            key_env, url_env = self._env_names(active_id)
+            updates.update({key_env: key, url_env: url})
+        for env_name, value in ((config.api_key_env, key), (config.base_url_env, url)):
+            if env_name in updates:
+                updates[env_name] = value
+        update_dotenv(self.env_path, updates, clear)
+        save_config_settings(self.config_path, changes)
+
+    def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None) -> str:
+        entries = self._settings().get("model_presets", [])
+        model, key, url = values
+        name = self._validated_name(name, model, entries)
+        preset_id = uuid.uuid4().hex
         key_env, url_env = self._env_names(preset_id)
         # Persist empty values too: an official endpoint or keyless local model
         # must never inherit the credentials of the previously active service.
@@ -74,7 +102,7 @@ class ModelPresets:
         return preset_id
 
     def activate(self, preset_id: str, config: LLMConfig) -> None:
-        entry = self._find(preset_id)
+        entry = self._find(self._settings().get("model_presets", []), preset_id)
         model, key, url = self._values(entry)
         # Reuse the connection form's validation before changing any live values.
         connection_values({"llm_model": model, "llm_api_key": key, "llm_base_url": url,
@@ -88,15 +116,26 @@ class ModelPresets:
         save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit")},
                                                 "active_model_preset_id": preset_id})
 
-    def _find(self, preset_id: str) -> dict[str, str]:
-        entry = next((entry for entry in self._entries() if entry["id"] == preset_id), None)
+    @staticmethod
+    def _find(entries: list[dict], preset_id: str) -> dict[str, str]:
+        entry = next((entry for entry in entries if entry["id"] == preset_id), None)
         if entry is None:
             raise ValueError("模型配置不存在，请刷新页面后重试。")
         return entry
 
+    def rename(self, preset_id: str, name: str) -> str:
+        entries = self._settings().get("model_presets", [])
+        entry = self._find(entries, preset_id)
+        entry["name"] = self._validated_name(name, entry["model"], entries, preset_id)
+        save_config_settings(self.config_path, {"model_presets": entries})
+        return entry["name"]
+
     def delete(self, preset_id: str) -> None:
-        self._find(preset_id)
-        save_config_settings(self.config_path, {"model_presets": [
-            entry for entry in self._entries() if entry["id"] != preset_id
-        ]})
+        settings = self._settings()
+        entries = settings.get("model_presets", [])
+        entries.remove(self._find(entries, preset_id))
+        changes = {"model_presets": entries}
+        if settings.get("active_model_preset_id") == preset_id:
+            changes["active_model_preset_id"] = None
+        save_config_settings(self.config_path, changes)
         update_dotenv(self.env_path, {}, set(self._env_names(preset_id)))

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import unicodedata
 import threading
+from urllib.parse import quote, urlsplit
 import uuid
 import base64
 import os
@@ -16,6 +17,7 @@ from ..runtime.research_clients import ResearchClients
 from ..utils import read_json, write_json
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
 from .reading_sources import ReferencedSources
+from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
 from .reading_model import run_reading, create_completion, failure_message
 from .reading_citations import (
@@ -151,6 +153,7 @@ class ReadingService:
                 self.listeners.pop(sid, None)
 
     def present(self, sid):
+        from ..reports.markdown_rendering import ReportRenderError
         from ..reports.render import markdown_with_math
         value = self.get(sid)
         records = self.materials.index()
@@ -175,21 +178,39 @@ class ReadingService:
             # The full registry is durable server state, not the visible list of
             # excerpts actually referenced by this answer.
             message.pop('evidence', None)
+            citation_urls = set()
             def citation(match):
                 item = citations.get(match[1])
                 if not item:
                     return '（引用未核实）'
+                if item.get('kind') == 'external':
+                    target = urlsplit(item['url'])
+                    if target.scheme not in ('http', 'https') or not target.hostname:
+                        return '（外部来源地址无效）'
+                    url = quote(item['url'], safe=":/?#@!$&*+,;=%-._~")
+                    citation_urls.add(url)
+                    return f'[来源 · {target.hostname}]({url})'
                 exists = (self.folder / 'sources' / f"{item['source_id']}.pdf").exists()
                 item['available'] = exists
                 label = f"第{item['page']}页"
                 title = (item.get('paper_title') or item.get('paper_id') or '原文').replace('"', '&quot;').replace('\n', ' ')
+                if exists:
+                    citation_urls.add(item['url'])
                 return f'[{label}]({item["url"]} "{title}")' if exists else f"（{label}，文件已缺失）"
             text = SOURCE_MARKER.sub(citation, text)
             for item in citations.values():
+                if item.get('kind') == 'external':
+                    continue
                 item['available'] = (self.folder / 'sources' / f"{item['source_id']}.pdf").exists()
             # Treat tag examples as literal text, including inside code spans.
             # Deleting angle-bracket content loses SVG names and comparisons.
-            message['html'] = markdown_with_math(text, allow_html=False)[0]
+            try:
+                message['html'] = markdown_with_math(
+                    text, allow_html=False, prepare_inline=mark_reading_formulas, allowed_links=citation_urls)[0]
+            except ReportRenderError:
+                # An incomplete table in a stream must not hide the rest of the conversation.
+                # The client displays the original answer using textContent until it parses.
+                message['html'] = ''
         return value
 
     def list(self, aid='', q='', *, include_empty=True, mode=''):
@@ -319,7 +340,7 @@ class ReadingService:
         settings['effective_model'] = settings['model'] if settings['independent'] else config.llm.model
         return settings
 
-    def submit(self, sid, config, *, text, request_id, selection='', report_id='', images=None, retry_of=''):
+    def submit(self, sid, config, *, text, request_id, selection='', report_id='', images=None, retry_of='', web_enabled=True):
         settings = self.settings(config)
         model = settings['effective_model']
         key_name = 'PAPERLOOM_READING_API_KEY' if settings['independent'] else config.llm.api_key_env
@@ -355,6 +376,7 @@ class ReadingService:
                 if not original:
                     raise ValueError('找不到需要重试的问题')
                 # Retry the original question; report eligibility is rechecked below.
+                web_enabled = original.get('web_enabled', False)
                 text, selection, validated = original['text'], original['selection'], original['images']
             if any(m['status'] in {'queued', 'running'} for m in value['messages']):
                 raise RuntimeError('当前会话正在回答，请等待或停止后发送')
@@ -380,7 +402,7 @@ class ReadingService:
                 raise ValueError('提问选区需要指定来源报告')
             user = {'id': uuid.uuid4().hex, 'role': 'user', 'text': text, 'selection': selection,
                     'report': report, 'references': materials, 'images': validated, 'status': 'completed',
-                    'request_id': request_id, 'created_at': timestamp(), 'retry_of': retry_of}
+                    'request_id': request_id, 'created_at': timestamp(), 'retry_of': retry_of, 'web_enabled': web_enabled}
             answer = {'id': uuid.uuid4().hex, 'role': 'assistant', 'text': '', 'status': 'queued',
                       'model': model, 'citations': [], 'created_at': timestamp(), 'detail': '排队中'}
             if not value['messages'] and value['title'] in {value['paper'].get('title'), '新阅读对话'}:
@@ -483,7 +505,10 @@ class ReadingService:
                        detail='本轮查阅或输出已停止，可发送“继续”' if limited else '回答完成')
         except TaskCancelled:
             try:
-                update(status='stopped', detail='回答已停止，保留部分内容')
+                if self.jobs.closed:
+                    update(status='interrupted', detail='服务已关闭，保留部分回答')
+                else:
+                    update(status='stopped', detail='回答已停止，保留部分内容')
             except TaskCancelled:
                 pass
             raise

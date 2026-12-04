@@ -52,6 +52,7 @@ paperloom = [
   "static/vendor/fontawesome/LICENSE.txt",
   "static/vendor/fontawesome/css/*.css",
   "static/vendor/fontawesome/webfonts/*.woff2",
+  "static/vendor/highlightjs/*",
   "static/vendor/katex/LICENSE.txt",
   "static/vendor/katex/*.css",
   "static/vendor/katex/*.js",

@@ -18,8 +18,9 @@ from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_checkpoint_data, task_warning, task_progress
 from ..utils import read_json, write_json
 
-_PARSED_VERSION = 5
+_PARSED_VERSION = 6
 _SELECTION_VERSION = 2
+TABLE_ORGANIZATION_STAGE = "table-organization-v2"
 
 
 class CheckpointWriteError(RuntimeError):
@@ -40,7 +41,7 @@ _REQUEST_STAGE: ContextVar[str] = ContextVar("report_request_stage", default="mo
 
 
 def report_text_stage(key: str) -> bool:
-    return key == "report" or key.startswith("chunk-")
+    return key in {"report", TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
 
 
 def current_request_stage() -> str:

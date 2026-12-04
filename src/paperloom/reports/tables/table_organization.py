@@ -5,7 +5,8 @@ import json
 import re
 
 from ..evidence import TOKEN
-from ..report_checkpoint import CheckpointWriteError
+from ..report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint
+from ...runtime.model_access.llm import ReportOutputError
 from ...runtime.jobs.task_runtime import task_warning
 from .table_extraction import section_headings as _headings
 from .report_tables import ReportTables, SourceTable, TableRow, TableVariant
@@ -111,14 +112,33 @@ def organize_tables(notes, inventory, parsed, chat):
         material = {'extractions': extractions, 'notes': notes, 'source_pages': [
             {'page': p, 'text': parsed.page_texts[p - 1]} for p in pages
             if parsed and 1 <= p <= len(parsed.page_texts)]}
-        raw = chat('table-organization-v1', SYSTEM, PROMPT + json.dumps(material, ensure_ascii=False))
-        result = _assemble(extract_json_object(raw), extractions, inventory)
+        prompt = PROMPT + json.dumps(material, ensure_ascii=False)
+        checkpoint = current_report_checkpoint()
+        inputs = [SYSTEM, prompt]
+        cached = checkpoint.get(TABLE_ORGANIZATION_STAGE, inputs) if checkpoint else None
+        result = None
+        if cached is not None:
+            try:
+                result = _assemble(extract_json_object(cached), extractions, inventory)
+            except (ValueError, KeyError, TypeError):
+                pass  # Older checkpoints may hold a parsed but unusable table plan.
+        if result is None:
+            raw = chat(TABLE_ORGANIZATION_STAGE, SYSTEM, prompt)
+            result = _assemble(extract_json_object(raw), extractions, inventory)
+            if checkpoint:
+                checkpoint.put(TABLE_ORGANIZATION_STAGE, inputs, raw)
         result = replace(result, organization=({**result.organization[0], 'notes': notes},))
     except CheckpointWriteError:
         raise
     except Exception as exc:
         if isinstance(exc, OSError) and not isinstance(exc, (TimeoutError, ConnectionError)):
             raise
-        task_warning("表格整理", f"已回退到原表展示（{type(exc).__name__}）。")
+        if isinstance(exc, ReportOutputError):
+            detail = str(exc)
+        elif isinstance(exc, json.JSONDecodeError):
+            detail = "模型未返回完整有效的 JSON"
+        else:
+            detail = type(exc).__name__
+        task_warning("表格整理", f"已回退到原表展示（{detail}）。")
         result = ReportTables.from_notes(notes, inventory)
     return replace(result, source_resolutions=result.source_resolutions + resolutions)

@@ -13,6 +13,8 @@ import threading
 import time
 import uuid
 
+from .runtime.gui_process import RESTART, restartable_server, supervise
+
 
 @contextmanager
 def instance_lock(path):
@@ -48,80 +50,72 @@ def busy(lock):
         return not acquired
 
 
-def serve(config, port, directory, lock, state):
-    with instance_lock(lock) as acquired:
-        if not acquired:
-            return 0
-        log = directory / f'gui-{port}.log'
-        if log.exists() and log.stat().st_size > 10 * 1024 * 1024:
-            log.replace(log.with_suffix('.previous.log'))
-        with log.open('a', encoding='utf-8', buffering=1) as output:
-            sys.stdout = sys.stderr = output
-            sys.stdin = open(os.devnull, encoding='utf-8')
-            nonce = uuid.uuid4().hex
-            request = directory / f'{nonce}.stop'
-            finished = threading.Event()
-            watcher = None
-            app = None
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                # Reserve the actual port before initializing application jobs.
-                # Never treat an unrelated listener as this managed instance.
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                sock.bind(('127.0.0.1', port))
-                from .cli import _load_dotenv
-                from .web import create_app
-                import uvicorn
+def serve(config, port, directory, state, nonce):
+    log = directory / f'gui-{port}.log'
+    if log.exists() and log.stat().st_size > 10 * 1024 * 1024:
+        log.replace(log.with_suffix('.previous.log'))
+    with log.open('a', encoding='utf-8', buffering=1) as output:
+        sys.stdout = sys.stderr = output
+        sys.stdin = open(os.devnull, encoding='utf-8')
+        request = directory / f'{nonce}.stop'
+        finished = threading.Event()
+        watcher = None
+        app = None
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            # Reserve the actual port before initializing application jobs.
+            # Never treat an unrelated listener as this managed instance.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(('127.0.0.1', port))
+            from .cli import _load_dotenv
+            from .web import create_app
 
-                _load_dotenv(config.parent / '.env')
-                app = create_app(config)
-                app.state.shutdown_requested = threading.Event()
-                server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port,
-                                                       log_level='info', timeout_graceful_shutdown=30))
+            _load_dotenv(config.parent / '.env')
+            app = create_app(config)
+            server, restart = restartable_server(app, port)
 
-                def monitor():
-                    published = False
-                    def publish(stopping=False):
-                        temporary = state.with_suffix('.tmp')
-                        temporary.write_text(json.dumps({'pid': os.getpid(), 'nonce': nonce,
-                                                         'config': str(config), 'port': port,
-                                                         'stopping': stopping}), encoding='utf-8')
-                        temporary.replace(state)
-                    while not finished.wait(0.1):
-                        if server.started and not published:
-                            publish()
-                            published = True
-                        if request.exists() and not server.should_exit:
-                            publish(stopping=True)
-                            app.state.shutdown_requested.set()
-                            jobs = getattr(app.state, 'jobs', None)
-                            if jobs is not None and not getattr(jobs, 'closed', False):
-                                jobs.close()
-                            server.should_exit = True
+            def monitor():
+                published = False
+                def publish(stopping=False):
+                    temporary = state.with_suffix('.tmp')
+                    temporary.write_text(json.dumps({'pid': os.getpid(), 'nonce': nonce,
+                                                     'config': str(config), 'port': port,
+                                                     'stopping': stopping}), encoding='utf-8')
+                    temporary.replace(state)
+                while not finished.wait(0.1):
+                    if server.started and not published:
+                        publish()
+                        published = True
+                    if request.exists() and not server.should_exit:
+                        publish(stopping=True)
+                        app.state.shutdown_requested.set()
+                        jobs = getattr(app.state, 'jobs', None)
+                        if jobs is not None and not getattr(jobs, 'closed', False):
+                            jobs.close()
+                        server.should_exit = True
 
-                watcher = threading.Thread(target=monitor, daemon=True)
-                watcher.start()
-                server.run(sockets=[sock])
-                return 0 if server.started else 1
-            except Exception:
-                import traceback
-                traceback.print_exc()
-                return 1
-            finally:
-                finished.set()
-                if watcher is not None:
-                    watcher.join(timeout=2)
-                sock.close()
-                # ThreadPoolExecutor threads outlive ASGI shutdown. Keep the
-                # identity and lock until they have reached cancellation points;
-                # otherwise stop reports success while Task Scheduler still runs.
-                jobs = getattr(app.state, 'jobs', None) if app is not None else None
-                if jobs is not None:
-                    jobs.close()
-                    jobs.executor.shutdown(wait=True)
-                if state_at(state).get('nonce') == nonce:
-                    state.unlink(missing_ok=True)
-                request.unlink(missing_ok=True)
+            watcher = threading.Thread(target=monitor, daemon=True)
+            watcher.start()
+            server.run(sockets=[sock])
+            if restart.is_set() and not request.exists():
+                return RESTART
+            return 0 if server.started else 1
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return 1
+        finally:
+            finished.set()
+            if watcher is not None:
+                watcher.join(timeout=2)
+            sock.close()
+            # ThreadPoolExecutor threads outlive ASGI shutdown. Keep the
+            # identity and lock until they have reached cancellation points;
+            # otherwise stop reports success while Task Scheduler still runs.
+            jobs = getattr(app.state, 'jobs', None) if app is not None else None
+            if jobs is not None:
+                jobs.close()
+                jobs.executor.shutdown(wait=True)
 
 
 def stop(config, directory, lock, state, timeout):
@@ -197,7 +191,18 @@ def main(argv=None):
     lock = directory / f'gui-{args.port}.lock'
     state = directory / f'gui-{args.port}.json'
     if args.action == 'run':
-        return serve(config, args.port, directory, lock, state)
+        # A toolbar restart replaces the worker while this launcher retains the lock.
+        # A concurrent stop targets the same nonce, even between two workers.
+        with instance_lock(lock) as acquired:
+            if not acquired:
+                return 0
+            nonce = uuid.uuid4().hex
+            try:
+                return supervise(config, args.port, managed_nonce=nonce)
+            finally:
+                if state_at(state).get('nonce') == nonce:
+                    state.unlink(missing_ok=True)
+                (directory / f'{nonce}.stop').unlink(missing_ok=True)
     if args.action == 'status':
         current = state_at(state)
         print(json.dumps({'running': busy(lock), 'instance': current,

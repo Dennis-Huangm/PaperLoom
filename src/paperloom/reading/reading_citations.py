@@ -79,10 +79,16 @@ def registered_evidence(message):
     return {c['id']: c for c in [*message.get('evidence', []), *message.get('citations', [])]}
 
 
+_CODE_OR_LINK = re.compile(
+    r'^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)'
+    r'|(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)'
+    r'|!?\[(?P<label>[^\]]*)\]\([^)]*\)', re.M | re.S)
+
+
 def prepare_source_text(text, known_ids=(), *, streaming=False):
     # Provider URLs are not evidence. Resolve the remaining label against our
     # registry so a model-written [ID](URL) cannot bypass citation resolution.
-    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+    text = _CODE_OR_LINK.sub(lambda m: m['label'] if m['label'] is not None else m[0], text)
     return normalize_source_markers(text, known_ids, streaming=streaming)
 
 

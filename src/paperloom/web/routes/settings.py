@@ -8,6 +8,7 @@ from fastapi.templating import Jinja2Templates
 from typing import Any, Callable
 from ...integrations import zotero as zotero_adapter
 import os
+import uuid
 from pathlib import Path
 from urllib.parse import quote
 from fastapi import Form, HTTPException, Request, status
@@ -38,6 +39,22 @@ def register_routes(
     project_root: Path,
     templates: Jinja2Templates,
 ) -> None:
+    instance = uuid.uuid4().hex
+
+    @app.get("/api/service/instance")
+    async def service_instance():
+        return JSONResponse({"instance": instance}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/service/restart", status_code=202)
+    async def restart_service(request: Request):
+        if request.headers.get("x-paperloom-instance") != instance:
+            raise HTTPException(409, "服务实例已变化，请刷新设置页")
+        restart = getattr(app.state, "request_restart", None)
+        if restart is None:
+            raise HTTPException(503, "当前启动方式由外部程序管理，请通过该程序重启")
+        restart()
+        return {"instance": instance}
+
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, saved: str = "") -> HTMLResponse:
         current = current_config()
@@ -59,6 +76,8 @@ def register_routes(
                 request,
                 "settings",
                 saved=saved,
+                service_instance=instance,
+                can_restart=hasattr(app.state, "request_restart"),
                 credentials=credential_specs(current),
                 model_presets=ModelPresets(config_path).list(current.llm),
                 zotero_connection=zotero_connection,
@@ -127,16 +146,15 @@ def register_routes(
                 updates[env_name] = value.strip() if not item["secret"] else value
         clear.difference_update(updates)
         try:
-            if "llm_model" in form:
-                values = connection_values(form, current.llm)
-                model, key, url = values
-                changes = ModelPresets(config_path).connection_settings(current.llm, values, report_output_limit(form, current.llm))
-                for env_name, value in ((current.llm.api_key_env, key), (current.llm.base_url_env, url)):
-                    if env_name in updates:
-                        updates[env_name] = value
-            update_dotenv(project_root / ".env", updates, clear)
-            if "llm_model" in form:
-                save_config_settings(config_path, changes)
+            connection_fields = {"llm_model", "llm_api_key", "llm_base_url", "clear_llm_api_key",
+                                 "clear_llm_base_url", "report_output_limit"}
+            if connection_fields.intersection(form):
+                ModelPresets(config_path).save_connection(
+                    current.llm, connection_values(form, current.llm), report_output_limit(form, current.llm),
+                    updates, clear, str(form["model_preset_id"]) if "model_preset_id" in form else None,
+                )
+            else:
+                update_dotenv(project_root / ".env", updates, clear)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RedirectResponse("/settings?saved=credentials", status_code=status.HTTP_303_SEE_OTHER)
@@ -161,6 +179,14 @@ def register_routes(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return RedirectResponse("/settings?saved=model-switched", status_code=303)
+
+    @app.post("/settings/model-presets/rename")
+    async def rename_model_preset(model_preset_id: str = Form(...), model_preset_name: str = Form(...)) -> dict:
+        try:
+            name = ModelPresets(config_path).rename(model_preset_id, model_preset_name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"name": name}
 
     @app.post("/settings/model-presets/delete")
     async def delete_model_preset(model_preset_id: str = Form(...)) -> RedirectResponse:

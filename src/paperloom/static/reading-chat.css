@@ -200,3 +200,74 @@
 
 .reading-reference-select-all{display:flex;align-items:center;gap:10px;padding:10px 4px 0;font-size:.75rem;color:var(--rc-muted);cursor:pointer}
 .reading-reference-select-all input{margin:0;accent-color:var(--rc-blue)}
+
+/* Tool activity shared by the workspace and report dock. */
+.reading-trace {
+  border:1px solid var(--rc-line);
+  border-radius:9px;
+  background:#fcfbf9;
+  padding:6px 11px;
+  color:#4d4136;
+}
+.reading-trace>summary {font-size:.75rem;overflow-wrap:anywhere}
+.reading-trace-count {margin-left:8px;color:#69625c;font-weight:400;font-size:.7rem}
+.reading-trace .reading-step {
+  display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:9px;
+  margin:0;padding:7px 0;border:0;border-top:1px solid #eae5df;
+}
+.reading-step-state {box-sizing:border-box;inline-size:3.8em;padding-inline:.4em;white-space:nowrap;border-radius:4px;text-align:center;background:#ecebe7;color:#505955;font-size:.625rem;line-height:1.7}
+.reading-step.running .reading-step-state {background:#fff0d9;color:#854600}
+.reading-step.completed .reading-step-state {background:#e4f3e9;color:#216338}
+.reading-step.failed .reading-step-state {background:#fce8e7;color:#a12824}
+.reading-step-content strong {color:#3a4148;font-weight:550}
+.reading-trace .reading-step-content small {color:#646c72}
+.reading-trace .reading-trace-stats {border-top:1px solid var(--rc-line);color:#60666b;font-size:.6875rem}
+.reading-trace .reading-trace-stats small {padding:2px 0 5px}
+.reading-source-excerpts blockquote {overflow-wrap:anywhere}
+.reading-footer {flex-wrap:wrap}
+.reading-footer [data-action=web][aria-pressed=true] {color:#875020;background:#fff2e4}
+.reading-candidates a {display:block;width:fit-content;max-width:100%;margin:3px 0}
+
+.reading-code-card {
+  margin:12px 0;max-width:100%;min-width:0;overflow:hidden;
+  color:#262837;background:#f6f6f8;border:1px solid #dddde3;border-radius:12px;
+}
+.reading-code-toolbar {
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  min-height:35px;padding:3px 9px 3px 14px;border-bottom:1px solid #e1e1e6;background:#eeeef1;
+}
+.reading-code-language {font:600 .75rem/1.5 "Segoe UI","Microsoft YaHei",sans-serif;overflow-wrap:anywhere;color:#434553}
+.reading-code-language::before {content:"‹/›";margin-right:8px;font-family:Consolas,monospace;color:#666979}
+.reading-code-toolbar .reading-copy-code {color:#606575}
+.reading-code-toolbar .reading-copy-code:hover {background:#dfdfe6;color:#282b39}
+.reading-message .reading-code-card pre {
+  margin:0;padding:13px 15px 15px;max-height:min(52vh,32rem);overflow:auto;
+  background:transparent;border:0;border-radius:0;line-height:1.6;
+  scrollbar-width:thin;scrollbar-color:#b3b4c0 transparent;
+}
+.reading-message .reading-code-card pre, .reading-message .reading-code-card pre code {
+  font-family:Consolas,"Cascadia Code","SFMono-Regular","Liberation Mono",monospace;
+  white-space:pre;tab-size:4;letter-spacing:normal;word-break:normal;overflow-wrap:normal;
+}
+.reading-code-card pre code {color:#262837;background:transparent;padding:0;border:0;font-size:inherit}
+.reading-code-card .hljs-keyword,.reading-code-card .hljs-selector-tag,
+.reading-code-card .hljs-meta .hljs-keyword {color:#94366c}
+.reading-code-card .hljs-title,.reading-code-card .hljs-built_in,
+.reading-code-card .hljs-type,.reading-code-card .hljs-section {color:#5938a4}
+.reading-code-card .hljs-string,.reading-code-card .hljs-regexp,
+.reading-code-card .hljs-addition {color:#196849}
+.reading-code-card .hljs-number,.reading-code-card .hljs-literal,
+.reading-code-card .hljs-deletion {color:#a44715}
+.reading-code-card .hljs-comment,.reading-code-card .hljs-quote {color:#626a75;font-style:italic}
+.reading-code-card .hljs-attr,.reading-code-card .hljs-attribute,.reading-code-card .hljs-name,
+.reading-code-card .hljs-variable,.reading-code-card .hljs-symbol,.reading-code-card .hljs-meta {color:#215998}
+
+.reading-message-content .math-inline {
+  display:inline-block;position:relative;max-width:100%;vertical-align:middle;
+  overflow-x:auto;overflow-y:hidden;white-space:nowrap;overflow-wrap:normal;
+}
+.reading-message-content .math-block {
+  position:relative;max-width:100%;margin:.8em 0;overflow-x:auto;overflow-y:hidden;
+}
+.reading-message-content .math-block .katex-display {margin:.35em 0;width:max-content;min-width:100%}
+.reading-message-content :is(td,th) .math-inline {max-width:none;overflow:visible}

@@ -6,7 +6,6 @@ import os
 import shutil
 import sys
 import threading
-import webbrowser
 from pathlib import Path
 
 from . import __version__
@@ -157,7 +156,8 @@ def _has_module(name: str) -> bool:
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     config_path = Path(args.config).resolve()
-    _load_dotenv(config_path.parent / ".env")
+    if args.command != "gui":
+        _load_dotenv(config_path.parent / ".env")
     if args.command == "doctor":
         raise SystemExit(doctor(config_path))
     if not config_path.exists():
@@ -167,6 +167,13 @@ def main(argv: list[str] | None = None) -> None:
             print(f"已从模板创建 {config_path}，请先填写研究兴趣和邮箱。", file=sys.stderr)
         else:
             raise SystemExit(f"配置文件不存在：{config_path}")
+    if args.command == "gui":
+        if not _has_module("uvicorn") or not _has_module("fastapi"):
+            raise SystemExit('GUI 依赖未安装，请执行：python -m pip install -e ".[gui]"')
+        from .runtime.gui_process import supervise
+        url = f"http://127.0.0.1:{args.port}"
+        print(f"PaperLoom GUI: {url}", flush=True)
+        raise SystemExit(supervise(config_path, args.port, open_browser=not args.no_browser))
     if args.command == "backup":
         from .papers.backup import BackupService
         try:
@@ -232,19 +239,6 @@ def main(argv: list[str] | None = None) -> None:
         finally:
             scheduler.close()
             jobs.close()
-        return
-    if args.command == "gui":
-        try:
-            import uvicorn
-
-            from .web import create_app
-        except ImportError as exc:
-            raise SystemExit('GUI 依赖未安装，请执行：python -m pip install -e ".[gui]"') from exc
-        url = f"http://127.0.0.1:{args.port}"
-        if not args.no_browser:
-            threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-        print(f"PaperLoom GUI: {url}")
-        uvicorn.run(create_app(config_path), host="127.0.0.1", port=args.port, log_level="info")
         return
     if args.command == "test-email":
         if not config.delivery.email_enabled:

@@ -10,10 +10,10 @@ from paperloom.utils import read_json
 
 @pytest.fixture(autouse=True)
 def isolate_mock_graph_requests_from_real_process_quota(monkeypatch):
-    from paperloom.runtime.model_access.rate_limit import _thread_rate_limit
-    # These tests use MockTransport and often zero intervals. Cross-process
-    # timing has its own subprocess regression test; no real quota is consumed.
-    monkeypatch.setattr('paperloom.related_work.graph_source.shared_rate_limit', _thread_rate_limit)
+    from contextlib import nullcontext
+    # Mock transports consume no service quota. Real limiter timing and locking
+    # have separate tests; an unrelated outstanding cooldown must not delay these.
+    monkeypatch.setattr('paperloom.related_work.graph_source.shared_rate_limit', lambda *_: nullcontext())
     monkeypatch.setattr('paperloom.related_work.graph_source.defer_rate_limit', lambda *_: None)
 
 
@@ -22,6 +22,7 @@ def isolate_mock_graph_requests_from_real_process_quota(monkeypatch):
 ])
 def test_graph_category_conditions_use_bounded_official_metadata(tmp_path, monkeypatch, kind, http_status, budget):
     import json
+    from types import SimpleNamespace
     from paperloom.config import DiscoveryConfig
     from paperloom.profiles.profile_plan import condition
     config = AppConfig(output_dir=str(tmp_path),
@@ -32,7 +33,7 @@ def test_graph_category_conditions_use_bounded_official_metadata(tmp_path, monke
     def paper(pid, aid=''):
         return {'paperId': pid, 'title': 'Robot planning ' + pid, 'abstract': '',
                 'externalIds': {'ArXiv': aid} if aid else {}}
-    def handle(self, request):
+    def handle(request):
         calls.append(request)
         if request.url.host == 'export.arxiv.org':
             assert 'x-api-key' not in request.headers
@@ -52,8 +53,14 @@ def test_graph_category_conditions_use_bounded_official_metadata(tmp_path, monke
             return httpx.Response(200, json=[{'paperId': pid, 'references': []}
                 for pid in json.loads(request.content)['ids']], request=request)
         return httpx.Response(200, json={'data': []}, request=request)
-    monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', handle)
+    # Count only this graph's two transports. Other background jobs can share the test process.
+    def mock_client():
+        return httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr('paperloom.related_work.graph_source.ArxivClient',
+                        lambda **kwargs: SimpleNamespace(client=mock_client()))
     with CitationExplorer(config, tmp_path) as explorer:
+        explorer.client.close()
+        explorer.client = mock_client()
         path = explorer.generate('2407.05600')
     graph = read_json(path.parent / 'graph.json')
     if http_status == 200 and budget > 5:

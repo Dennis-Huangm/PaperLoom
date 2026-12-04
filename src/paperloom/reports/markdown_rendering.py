@@ -194,6 +194,11 @@ def _table(state, start, end, silent):
     fragment = '\n'.join(_CODE_SPAN.sub(lambda m: m[0].replace('|', marker), line)
                          for line in fragment.split('\n'))
     fragment = _TABLE_MATH.sub(lambda m: m[0].replace('|', marker), fragment)
+    if state.md.options.get('reading_formulas'):
+        # Older answers write conditional probabilities without Markdown math delimiters.
+        # Protect the infix bar before parsing cells, just as for an explicit TeX span.
+        fragment = re.sub(r"(?<![\w/])(?:[pP]|[Α-Ωα-ω])\([A-Za-zα-ω]['′]?\|[A-Za-zα-ω](?:,[A-Za-zα-ω])*\)",
+                          lambda m: m[0].replace('|', marker), fragment)
     count = len(state.tokens)
     try:
         state.src = original[:begin] + fragment + original[finish:]
@@ -307,9 +312,10 @@ def _check_unparsed_blocks(tokens):
             raise ReportRenderError(f'报告 Markdown 第 {line} 行附近的列表或表格未正确解析，已停止发布 HTML；原始 Markdown 已保留。')
 
 
-def render_markdown(source, clean, *, allow_html=True):
+def render_markdown(source, clean, *, allow_html=True, prepare_inline=None):
     """Parse, sanitize, then validate before any caller publishes the HTML."""
     parser = _parser()
+    parser.options['reading_formulas'] = prepare_inline is not None
     if not allow_html:
         parser.options['html'] = False
         parser.disable('autolink')
@@ -326,6 +332,8 @@ def render_markdown(source, clean, *, allow_html=True):
                 del tokens[i + 1:i + 4]
     _check_unparsed_blocks(tokens)
     toc = _headings(tokens)
+    if prepare_inline:
+        prepare_inline(tokens)
     body = clean(parser.renderer.render(tokens, parser.options, {}))
     expected = Counter(t.tag for t in _walk(tokens)
                        if t.nesting == 1 and t.tag in {'ul', 'ol', 'li', 'table', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'})

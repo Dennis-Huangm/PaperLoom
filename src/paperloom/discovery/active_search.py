@@ -134,9 +134,9 @@ class ActiveSearch:
                     row["version"] = version
                     row["result"] = read(query, passage)
                 elif tool == "web":
-                    row["leads"] = self._web_leads(query)
+                    row["leads"] = self.web_leads(query)
                 else:
-                    papers = self._lookup(tool, query, action)
+                    papers = self.lookup_papers(tool, query, action)
                     for paper in papers:
                         aid = base_id(paper.arxiv_id)
                         new = aid not in self.papers
@@ -156,7 +156,7 @@ class ActiveSearch:
                 row["error"] = outcome.error
         return outcomes
 
-    def _lookup(self, tool, query, action):
+    def lookup_papers(self, tool, query, action):
         arxiv = self.clients.arxiv
         if tool == "title":
             return arxiv.find_by_title(query)[:10]
@@ -197,15 +197,18 @@ class ActiveSearch:
                 self.graph_requests = graph.used
         field = "citingPaper" if tool == "citations" else "citedPaper"
         ids = []
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ValueError("引用检索服务未返回论文列表")
         for item in data["data"]:
-            record = item.get(field) or {}
-            aid = (record.get("externalIds") or {}).get("ArXiv")
+            record = item.get(field) if isinstance(item, dict) else None
+            external_ids = record.get("externalIds") if isinstance(record, dict) else None
+            aid = external_ids.get("ArXiv") if isinstance(external_ids, dict) else None
             if isinstance(aid, str) and ARXIV_ID_RE.fullmatch(aid):
                 ids.append(base_id(aid))
         return [p for p in arxiv.get_many(ids) if p.arxiv_id in ids] if ids else []
 
     @staticmethod
-    def _web_leads(query):
+    def web_leads(query):
         response = httpx.get("https://www.bing.com/search", params={"format": "rss", "q": query},
                              timeout=12, follow_redirects=True)
         response.raise_for_status()

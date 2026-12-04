@@ -60,7 +60,8 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}.re
 @media print{.report-topbar,.report-sidebar{display:none!important}.report-shell{display:block;padding:0}.report-article{border:0;padding:0}.report-article h2{break-after:avoid}.report-article img,.math-block{break-inside:avoid}}
 """
 
-def markdown_with_math(markdown_text: str, *, allow_html: bool = True) -> tuple[str, str]:
+def markdown_with_math(markdown_text: str, *, allow_html: bool = True, prepare_inline=None,
+                       allowed_links: set[str] | None = None) -> tuple[str, str]:
     # Generated/external Markdown is content, never application code. Allow
     # evidence formatting and escaped math elements, not active HTML.
     tags = {"p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
@@ -73,9 +74,16 @@ def markdown_with_math(markdown_text: str, *, allow_html: bool = True) -> tuple[
                   "details": {"open"},
                   "div": {"data-display"}, "span": {"data-display"}}
     def clean(fragment):
+        if allowed_links is not None:
+            # Only registered evidence may create links in a reading answer.
+            # Paper images enter the conversation through its attachment workflow.
+            return nh3.clean(fragment, tags=tags - {'img'}, attributes=attributes,
+                             attribute_filter=lambda tag, attr, value: (
+                                 None if attr == 'href' and value not in allowed_links else value),
+                             url_schemes={'http', 'https'})
         return nh3.clean(fragment, tags=tags, attributes=attributes,
                          url_schemes={"http", "https", "mailto"})
-    return render_markdown(markdown_text, clean, allow_html=allow_html)
+    return render_markdown(markdown_text, clean, allow_html=allow_html, prepare_inline=prepare_inline)
 
 
 def summary_html(text: str) -> str:

@@ -1,6 +1,46 @@
 (() => {
 const {scopedFetch, toast} = window.PaperLoom;
 
+const restartButton = document.querySelector('#restart-service');
+restartButton?.addEventListener('click', async () => {
+  if (!window.confirm('重启 PaperLoom 服务？运行中的任务会中断，页面恢复后会刷新。请先保存需要保留的设置。')) return;
+  const status = document.querySelector('#restart-service-status');
+  const instance = restartButton.dataset.instance;
+  restartButton.disabled = true;
+  status.hidden = false;
+  status.textContent = '正在请求重启…';
+  try {
+    const response = await scopedFetch('/api/service/restart', {
+      method:'POST', headers:{'x-paperloom-instance':instance}, signal:AbortSignal.timeout(6000)
+    });
+    if (!response.ok) {
+      const payload = await response.json();
+      status.textContent = payload.detail || '服务未接受重启请求。';
+      restartButton.disabled = false;
+      return;
+    }
+  } catch {
+    // Shutdown can interrupt the acknowledgement. Check the instance before retrying.
+  }
+  status.textContent = '正在等待 PaperLoom 服务重新启动…';
+  const slowAfter = Date.now() + 120000;
+  while (true) {
+    const slow = Date.now() >= slowAfter;
+    if (slow) status.textContent = '仍在等待新服务，后台任务可能正在结束。服务恢复后会自动刷新。';
+    await new Promise(resolve=>setTimeout(resolve, slow ? 5000 : 850));
+    try {
+      const response = await fetch('/api/service/instance', {cache:'no-store',signal:AbortSignal.timeout(2500)});
+      if (response.ok) {
+        const result = await response.json();
+        if (result.instance && result.instance !== instance) {
+          window.location.reload();
+          return;
+        }
+      }
+    } catch { /* The listener is temporarily offline during restart. */ }
+  }
+});
+
 document.querySelectorAll('.credential-visibility').forEach((button) => {
   const card = button.closest('.credential-card');
   const input = card.querySelector('.credential-input-control input:not([type="hidden"])');
@@ -54,6 +94,11 @@ document.querySelectorAll('.credential-visibility').forEach((button) => {
 const connectionForm = document.querySelector('#model-connection-form');
 const connectionTest = document.querySelector('#test-model-connection');
 const presetSwitcher = document.querySelector('#model-preset-switcher');
+const presetSelect = document.querySelector('#model-preset-select');
+const renameButton = document.querySelector('#rename-model-preset');
+const renameForm = document.querySelector('#model-preset-rename');
+const renameName = document.querySelector('#rename-preset-name');
+const activePresetId = presetSelect?.value;
 const presetName = document.querySelector('#model-preset-name');
 let connectionEdited = false;
 let presetPending = false;
@@ -64,13 +109,38 @@ connectionForm?.addEventListener('input', () => {
 
 const updatePresetButtons = () => {
   if (!presetSwitcher) return;
-  const selected = presetSwitcher.querySelector('select').selectedOptions[0];
+  presetSelect.disabled = presetPending || presetSelect.options.length === 1;
   presetSwitcher.querySelectorAll('button').forEach((button) => {
-    button.disabled = !selected.value || (!button.hasAttribute('formaction') && selected.dataset.available !== 'true');
+    button.disabled = presetPending || !presetSelect.value;
   });
 };
-presetSwitcher?.addEventListener('change', updatePresetButtons);
+presetSelect?.addEventListener('change', () => {
+  updatePresetButtons();
+  if (presetSelect.selectedOptions[0].dataset.available !== 'true') {
+    toast('此配置的凭据缺失，当前连接仍在使用。');
+    return;
+  }
+  if (presetSelect.value !== activePresetId) presetSwitcher.requestSubmit();
+});
 updatePresetButtons();
+
+renameButton?.addEventListener('click', () => {
+  renameForm.elements.model_preset_id.value = presetSelect.value;
+  renameName.value = presetSelect.selectedOptions[0].dataset.name;
+  presetSwitcher.hidden = true;
+  renameForm.hidden = false;
+  renameName.focus();
+  renameName.select();
+});
+function closeRename() {
+  renameForm.hidden = true;
+  presetSwitcher.hidden = false;
+  renameButton.focus();
+}
+renameForm?.querySelector('button[type=button]').addEventListener('click', closeRename);
+renameForm?.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !presetPending) closeRename();
+});
 
 // Keep drafts visible when a preset request fails validation or the service
 // cannot be reached. Normal credential saves retain their existing form flow.
@@ -78,9 +148,12 @@ async function submitPreset(event) {
   const form = event.currentTarget;
   const button = event.submitter;
   const action = button?.getAttribute('formaction') || form.getAttribute('action');
+  if (presetPending) {
+    event.preventDefault();
+    return;
+  }
   if (!action.startsWith('/settings/model-presets')) return;
   event.preventDefault();
-  if (presetPending) return;
   if (form === connectionForm && !presetName.value.trim()) {
     presetName.setCustomValidity('请填写配置名称。');
     presetName.reportValidity();
@@ -92,27 +165,52 @@ async function submitPreset(event) {
     if (!window.confirm(`删除已保存的配置“${selected.textContent}”？当前连接仍可使用。`)) return;
   }
   if (form === presetSwitcher && connectionEdited
-      && !window.confirm('当前表单有未保存的修改，继续后将丢弃这些修改。是否继续？')) return;
+      && !window.confirm('当前表单有未保存的修改，继续后将丢弃这些修改。是否继续？')) {
+    if (action.endsWith('/activate')) presetSelect.value = activePresetId;
+    updatePresetButtons();
+    return;
+  }
+  const body = new FormData(form);
   presetPending = true;
-  button.disabled = true;
+  if (button) button.disabled = true;
+  updatePresetButtons();
+  renameForm.querySelectorAll('input, button').forEach(control => { control.disabled = true; });
   try {
-    const response = await scopedFetch(action, {method: 'POST', body: new FormData(form)});
+    const response = await scopedFetch(action, {method: 'POST', body});
     if (!response.ok) {
       const payload = await response.json();
       throw new Error(typeof payload.detail === 'string' ? payload.detail : '无法保存模型配置，请稍后重试。');
     }
-    const destination = response.url + '#credentials';
-    if (window.location.href === destination) window.location.reload();
-    else window.location.assign(destination);
+    if (form === renameForm) {
+      const {name} = await response.json();
+      const option = presetSelect.selectedOptions[0];
+      option.textContent = name + option.textContent.slice(option.dataset.name.length);
+      option.dataset.name = name;
+      toast('配置名称已保存。');
+      closeRename();
+    } else {
+      const destination = response.url + '#credentials';
+      if (window.location.href.split('#')[0] === response.url) {
+        window.history.replaceState(window.history.state, '', destination);
+        window.location.reload();
+      } else {
+        window.location.assign(destination);
+      }
+      return;
+    }
   } catch (error) {
     toast(error.message);
-    presetPending = false;
-    button.disabled = false;
-    updatePresetButtons();
+    if (action.endsWith('/activate')) presetSelect.value = activePresetId;
   }
+  presetPending = false;
+  if (button) button.disabled = false;
+  renameForm.querySelectorAll('input, button').forEach(control => { control.disabled = false; });
+  updatePresetButtons();
+  if (form === renameForm) (renameForm.hidden ? renameButton : renameName).focus();
 }
 connectionForm?.addEventListener('submit', submitPreset);
 presetSwitcher?.addEventListener('submit', submitPreset);
+renameForm?.addEventListener('submit', submitPreset);
 if (connectionForm && connectionTest) {
   const result = document.querySelector('#connection-test-result');
   const idleTestLabel = connectionTest.innerHTML;

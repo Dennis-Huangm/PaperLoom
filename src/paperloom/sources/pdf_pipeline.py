@@ -71,20 +71,46 @@ def _overlaps_horizontally(rect: fitz.Rect, region: fitz.Rect) -> bool:
     return min(rect.x1, region.x1) - max(rect.x0, region.x0) > 4
 
 
+def _caption_label(line: dict) -> re.Match[str] | None:
+    spans = line.get("spans", [])
+    text = normalize_space("".join(span["text"] for span in spans))
+    match = FIGURE_CAPTION_RE.match(text)
+    if match:
+        return match
+    # Some publishers distinguish the label solely by switching from bold
+    # to regular type. PDF spans may split “Figure”, the space and the number.
+    label = ""
+    for span in spans:
+        if not span.get("flags", 0) & 16:
+            break
+        label += span["text"]
+    return re.fullmatch(r"(?:figure|fig\.?)\s*(\d+)", normalize_space(label), re.I)
+
+
 def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect]]:
-    captions: list[tuple[int, str, fitz.Rect]] = []
+    # MuPDF sometimes groups two adjacent columns' captions into one block.
+    # A new label starts its own caption, even on the previous one's baseline.
+    segments = []
     for block in blocks:
         lines = block.get("lines") or []
-        if not lines:
-            continue
+        start = 0
+        for index in range(1, len(lines)):
+            if _caption_label(lines[index]):
+                segments.append(lines[start:index])
+                start = index
+        if lines:
+            segments.append(lines[start:])
+    captions: list[tuple[int, str, fitz.Rect]] = []
+    for lines in segments:
         line_texts = [
             "".join(span.get("text", "") for span in line.get("spans", []))
             for line in lines
         ]
-        first_text = normalize_space(line_texts[0])
-        match = FIGURE_CAPTION_RE.match(first_text)
+        match = _caption_label(lines[0])
         if not match:
             continue
+        if not FIGURE_CAPTION_RE.match(normalize_space(line_texts[0])):
+            line_texts[0] = re.sub(r"^((?:figure|fig\.?)\s*\d+)(?=[A-Za-z(])", r"\1 ", line_texts[0], flags=re.I)
         accepted: list[str] = []
         previous_bottom: float | None = None
         accepted_rects: list[fitz.Rect] = []
@@ -99,12 +125,11 @@ def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect
         # continuation in separate PDF text blocks. Wrapped lines can also
         # restart in a new block. Require either an adjacent inline fragment
         # or a tightly spaced line aligned with the caption's left edge.
-        joined = {id(block)}
+        joined = {id(lines)}
         while True:
             continuation = None
-            for other in blocks:
-                other_lines = other.get("lines") or []
-                if id(other) in joined or not other_lines:
+            for other_lines in segments:
+                if id(other_lines) in joined:
                     continue
                 first = fitz.Rect(other_lines[0]["bbox"])
                 inline = any(
@@ -117,14 +142,14 @@ def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect
                     and 2.2 < first.y1 - max(rect.y1 for rect in accepted_rects) <= first.height + 2.2
                     and abs(first.height - accepted_rects[0].height) <= 2.2
                 )
-                if inline or wrapped:
-                    continuation = other
+                if (inline or wrapped) and not _caption_label(other_lines[0]):
+                    continuation = other_lines
                     break
             if continuation is None:
                 break
             joined.add(id(continuation))
             previous_bottom = None
-            for line in continuation["lines"]:
+            for line in continuation:
                 rect = fitz.Rect(line["bbox"])
                 if previous_bottom is not None and rect.y0 - previous_bottom > 2.2:
                     break
@@ -206,7 +231,7 @@ def _extract_report_figures(
                         or (standalone and (BACK_MATTER_HEADING_RE.fullmatch(text)
                                             or (appendix is not None and (heading_style or split_heading))))):
                     events.append((fitz.Rect(line["bbox"]), text))
-            if texts and not FIGURE_CAPTION_RE.match(texts[0]):
+            if lines and not _caption_label(lines[0]):
                 paragraph = " ".join(texts)
                 appendices = set(APPENDIX_REFERENCE_RE.findall(paragraph))
                 numbers = {int(number) for mention in FIGURE_REFERENCE_RE.findall(paragraph)

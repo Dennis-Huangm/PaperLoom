@@ -7,6 +7,7 @@ from paperloom.reports.render import report_document
 from paperloom.runtime.task_result import task_document
 
 env = Environment(loader=FileSystemLoader(Path('src/paperloom/templates')), autoescape=True)
+env.globals['asset_version'] = lambda name: 'fixture'
 reading = env.get_template('reading.html').render(
     config=SimpleNamespace(profile_id='fixture', profile_name='Fixture'), active='reading',
     url_for=lambda name, path: '/static' + path,

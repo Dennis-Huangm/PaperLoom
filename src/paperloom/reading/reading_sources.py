@@ -38,6 +38,36 @@ TOOLS = [
 ]
 
 
+OFFSET = {'type': 'integer', 'minimum': 0}
+EXTERNAL = [
+    tool('search_web', '搜索公开网页。返回候选链接与摘要，使用 open_source 读取正文。', {'query': STRING}, ['query']),
+    tool('open_source', '打开公开网页、论文 PDF 或文本，可按 next_offset 继续读取。返回正文、链接和引用标识。',
+         {'url': STRING, 'offset': OFFSET}, ['url']),
+    tool('find_in_source', '在公开来源的正文内按短语查找，返回匹配附近的可引用片段。',
+         {'url': STRING, 'query': STRING, 'offset': OFFSET}, ['url', 'query']),
+    tool('search_papers', '按主题、题名、arXiv ID 查论文，或查引用该论文的工作和它的参考文献。后两种模式使用 arXiv ID。',
+         {'query': STRING, 'mode': {'type': 'string', 'enum': ['topic', 'title', 'id', 'citations', 'references']}}, ['query']),
+]
+EXTERNAL_NAMES = {entry['function']['name'] for entry in EXTERNAL}
+
+
+def validate_args(definitions, name, args):
+    definition = next((t['function'] for t in definitions if t['function']['name'] == name), None)
+    if not definition or not isinstance(args, dict):
+        raise ValueError('不支持的阅读工具')
+    schema = definition['parameters']
+    if set(args) - set(schema['properties']) or set(schema['required']) - set(args):
+        raise ValueError('工具参数越界或缺失')
+    for key, value in args.items():
+        shape = schema['properties'][key]
+        if shape['type'] == 'integer' and (type(value) is not int or value < shape.get('minimum', 0)):
+            raise ValueError('页码或偏移量无效')
+        if shape['type'] == 'string' and (not isinstance(value, str) or not value.strip() or len(value) > 2000):
+            raise ValueError('查询或摘录无效')
+        if 'enum' in shape and value not in shape['enum']:
+            raise ValueError('工具参数取值无效')
+
+
 class ReadingSources:
     def __init__(self, root, session, user, clients, update, images=True):
         self.root, self.session, self.user = root, session, user
@@ -111,18 +141,7 @@ class ReadingSources:
         return pieces
 
     def execute(self, name, args):
-        definition = next((t['function'] for t in TOOLS if t['function']['name'] == name), None)
-        if not definition or not isinstance(args, dict):
-            raise ValueError('不支持的阅读工具')
-        schema = definition['parameters']
-        if set(args) - set(schema['properties']) or set(schema['required']) - set(args):
-            raise ValueError('工具参数越界或缺失')
-        for key, value in args.items():
-            shape = schema['properties'][key]
-            if shape['type'] == 'integer' and (type(value) is not int or value < shape.get('minimum', 0)):
-                raise ValueError('页码或偏移量无效')
-            if shape['type'] == 'string' and (not isinstance(value, str) or not value.strip() or len(value) > 2000):
-                raise ValueError('查询或摘录无效')
+        validate_args(TOOLS, name, args)
         if name == 'metadata':
             return {'paper': self.session['paper'], 'read_pages': sorted(self.read)}
         if name == 'read_report':
@@ -214,6 +233,11 @@ class ReferencedSources:
                 'type': 'string', 'description': '本轮引用论文的 arXiv ID，包含 v 版本后缀'}
             if function['name'] != 'metadata':
                 function['parameters']['required'].append('paper_id')
+        self.external = None
+        if user.get('web_enabled'):
+            from .external_tools import ExternalTools
+            self.external = ExternalTools(clients, root)
+            self.tools.extend(deepcopy(EXTERNAL))
         for ref in user['references']:
             paper = ref['paper']
             pid = f"{paper['arxiv_id']}v{paper['version']}"
@@ -233,6 +257,17 @@ class ReferencedSources:
     def execute(self, name, args):
         if not isinstance(args, dict):
             raise ValueError('工具参数必须是对象')
+        if name in EXTERNAL_NAMES:
+            if self.external is None:
+                raise ValueError('本轮仅查阅引用材料')
+            validate_args(EXTERNAL, name, args)
+            result, evidence = self.external.execute(name, args)
+            if evidence:
+                known = {c['id']: c for c in self.citations}
+                known.update({c['id']: c for c in evidence})
+                self.citations = list(known.values())
+                self.update(citations=self.citations)
+            return result
         args = dict(args)
         pid = args.pop('paper_id', None)
         if pid is not None and (not isinstance(pid, str) or not pid.strip()):

@@ -41,6 +41,7 @@ class ReadingMessage(BaseModel):
     report_id: str = ''
     images: list[str] = Field(default_factory=list, max_length=4)
     retry_of: str = ''
+    web_enabled: bool = True
 
 
 class ReadingSettings(BaseModel):

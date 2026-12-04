@@ -104,6 +104,17 @@
   });
   const labels = {queued:'等待开始',running:'正在回答',completed:'',failed:'回答未完成',stopped:'已停止',interrupted:'已中断'};
   const expanded = new Set();
+  const webToggle=$('[data-action=web]');
+  function setWeb(enabled) {
+    webToggle.setAttribute('aria-pressed',String(enabled));
+    webToggle.textContent=enabled ? '按需联网' : '仅引用材料';
+  }
+  try {setWeb(localStorage.getItem('paperloom.reading.web') !== 'off');} catch {setWeb(true);}
+  webToggle.onclick=()=>{
+    const enabled=webToggle.getAttribute('aria-pressed')!=='true';
+    setWeb(enabled);
+    try {localStorage.setItem('paperloom.reading.web',enabled ? 'on' : 'off');} catch {}
+  };
   function setHistory(open) {history.hidden = !open; host.classList.toggle('history-open', open); $('[data-action=history]').setAttribute('aria-expanded', String(open)); if(open) historyController.refresh().catch(error);}
   const settingsDialog = $('.reading-settings-dialog');
   $('[data-action=settings]').onclick = $('[data-action=model]').onclick = () => settingsDialog.showModal();
@@ -153,6 +164,7 @@
     }
   }
   function fillDraft(draft) {
+    if(typeof draft.web_enabled==='boolean')setWeb(draft.web_enabled);
     input.value=draft.text || ''; selection=draft.selection || '';
     currentReport=draft.report ?? currentReport; pictures=[...(draft.images || [])];
     requestToken=null; showSelection(); showPictures();
@@ -219,7 +231,7 @@
     }
     requestAnimationFrame(updateReferenceScroll);
     $('[data-action=add-references]').disabled = active || busy || !!value.archived;
-    $('.reading-reference-count').title = refs.length ? '仅查阅这些论文的报告与对应版本原文；移除引用不会删除历史讨论。' : '可直接进行普通对话，也可以添加论文后查阅原文或交叉比较。';
+    $('.reading-reference-count').title = refs.length ? '本轮选定的本地报告和原文；外部查阅由联网开关控制。' : '可直接进行普通对话，也可以添加论文后查阅原文或交叉比较。';
     $('.reading-grounded').textContent=refs.length ? '原文查阅' : '普通对话';
     $('.reading-grounded').title=refs.length ? '按需查阅本轮引用论文原文' : '未引用论文，可直接聊天；添加论文后启用原文查阅';
     host.querySelectorAll('.reading-suggestions [data-prompt]').forEach(button=>{button.disabled=!refs.length || active || busy || !!value.archived;});
@@ -273,6 +285,74 @@
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]);svg.append(path);button.append(svg);return button;
   }
+  const highlightAsset = new URL('vendor/highlightjs/highlight.min.js', document.currentScript?.src || location.href);
+  let highlightRequested = false;
+  const recentHighlights = new Map();
+  function highlightCode(card) {
+    const code = card.querySelector('pre > code');
+    const hint = card.dataset.language;
+    const source = code.textContent;
+    // Bound auto-detection and keep polling from tokenizing identical blocks repeatedly.
+    if (!window.hljs || !source.trim() || source.length > 48000) return;
+    const key = hint + '\u0000' + source;
+    let result = recentHighlights.get(key);
+    if (!result) {
+      if (hint) {
+        if (!hljs.getLanguage(hint)) return;
+        result = hljs.highlight(source, {language:hint, ignoreIllegals:true});
+      } else {
+        if (source.length > 12000) return;
+        result = hljs.highlightAuto(source, ['python','javascript','typescript','cpp','java','bash','sql','json','yaml','xml','rust','go','r']);
+        if (result.relevance < 2) result = {language:null};
+      }
+      recentHighlights.set(key, {language:result.language, value:result.value});
+      if (recentHighlights.size > 24) recentHighlights.delete(recentHighlights.keys().next().value);
+    }
+    if (!result.language) return;
+    code.innerHTML = result.value; // highlight.js escapes the original source before adding token spans.
+    const language = hljs.getLanguage(result.language);
+    card.querySelector('.reading-code-language').textContent =
+      hint === 'html' ? 'HTML' : language?.name || result.language;
+  }
+
+  function decorateCodeBlocks(body) {
+    const blocks = body.querySelectorAll('pre > code:only-child');
+    if (!blocks.length) return;
+    for (const code of blocks) {
+      const pre = code.parentElement;
+      const hint = Array.from(code.classList).find(cls=>cls.startsWith('language-'))?.slice(9) || '';
+      const card = textNode('div', '', 'reading-code-card');
+      card.dataset.language = hint.toLowerCase();
+      const bar = textNode('div', '', 'reading-code-toolbar');
+      const copy = iconButton('复制代码', 'copy');
+      copy.classList.add('reading-copy-code');
+      bar.append(textNode('span',hint || '代码','reading-code-language'),copy);
+      pre.replaceWith(card);
+      card.append(bar, pre);
+      highlightCode(card);
+    }
+    if (!window.hljs && !highlightRequested) {
+      highlightRequested = true;
+      const script = document.createElement('script');
+      script.src = highlightAsset.href;
+      script.onload = ()=>messages.querySelectorAll('.reading-code-card').forEach(highlightCode);
+      document.head.append(script);
+    }
+  }
+
+  messages.addEventListener('click', async event=>{
+    const button = event.target.closest('.reading-copy-code');
+    if (!button) return;
+    try {
+      const source = button.closest('.reading-code-card').querySelector('pre > code').textContent;
+      await navigator.clipboard.writeText(source);
+      button.title = '已复制';
+      button.setAttribute('aria-label','已复制');
+    } catch {
+      error(new Error('无法访问剪贴板，请选择代码后复制'));
+    }
+  });
+
   function openDock() {
     document.dispatchEvent(new Event('reading-dock-opening'));host.hidden=false;document.body.classList.add('reading-dock-open');
     // Keep the catalog reachable even when the reading dock fills the viewport.
@@ -391,6 +471,106 @@
     }
     watch.timer=setTimeout(poll,immediate ? 0 : delay());
   }
+  // Remember explicit choices; active traces open automatically until the reader folds them.
+  const traceChoices = new Map();
+  function disclosure(key, label, className, initial=false) {
+    const details=document.createElement('details');
+    details.className=className;
+    details.open=traceChoices.get(key) ?? initial;
+    const summary=textNode('summary',label);
+    summary.onclick=()=>traceChoices.set(key,!details.open);
+    details.append(summary);
+    return details;
+  }
+
+  function sourceLink(title,url) {
+    const link=textNode('a',title || url);
+    try {
+      const target=new URL(url);
+      if(['https:','http:'].includes(target.protocol)) {
+        link.href=target.href;link.target='_blank';link.rel='noopener noreferrer';
+      }
+    } catch {}
+    return link;
+  }
+
+  function renderTrace(message) {
+    const steps=message.steps || [];
+    const live=['queued','running'].includes(message.status);
+    const key=message.id+':trace';
+    const trace=disclosure(key,'查阅过程','reading-trace',live);
+    const heading=trace.firstElementChild;
+    const pending=steps.findLast(step=>step.status==='running');
+    const counts=[];
+    if(steps.length)counts.push(steps.length+' 次调用');
+    if(message.citations?.length)counts.push(message.citations.length+' 处引用');
+    if(message.material?.total_pages) {
+      const m=message.material;
+      counts.push((m.paper_id ? m.paper_id+' · ' : '')+(m.read_pages?.length || 0)+'/'+m.total_pages+' 页');
+    }
+    if(live && pending)counts.unshift(pending.label);
+    if(counts.length)heading.append(textNode('span',counts.join(' · '),'reading-trace-count'));
+    const states={running:'进行中',completed:'完成',failed:'失败'};
+    for(const [index,step] of steps.entries()) {
+      const empty=step.status==='completed' && (step.empty || step.summary==='找到 0 处匹配');
+      const row=textNode('div','','reading-step '+(empty ? 'empty' : step.status));
+      const state=empty ? '无结果'
+        : step.status==='running' && !live ? '未完成' : states[step.status] || '';
+      row.append(textNode('span',state,'reading-step-state'));
+      const content=textNode('div','','reading-step-content');
+      const label=step.paper_id && step.label.startsWith(step.paper_id+' · ')
+        ? step.label.slice(step.paper_id.length+3) : step.label;
+      content.append(textNode('strong',label));
+      const note=[step.paper_id,step.source_title,step.summary].filter(Boolean).join(' · ');
+      if(note)content.append(textNode('small',note));
+      if(step.candidates?.length) {
+        const candidates=disclosure(key+':candidates:'+index,'候选来源 · '+step.candidates.length+' 条','reading-candidates');
+        for(const item of step.candidates) {
+          const link=sourceLink(item.title,item.url);
+          candidates.append(link);
+        }
+        content.append(candidates);
+      }
+      if(step.fragments?.length) {
+        const pieces=disclosure(key+':'+index,'查看片段 · '+step.fragments.length+' 段','reading-fragments');
+        for(const f of step.fragments) {
+          const excerpt=textNode('blockquote','');
+          if(f.page || f.location)excerpt.append(textNode('small',f.page ? '第 '+f.page+' 页' : f.location));
+          excerpt.append(document.createTextNode(f.text));
+          pieces.append(excerpt);
+        }
+        content.append(pieces);
+      }
+      row.append(content);trace.append(row);
+    }
+    const external=(message.citations || []).filter(item=>item.kind==='external');
+    if(external.length) {
+      const sources=disclosure(key+':sources','本轮引用的外部来源 · '+external.length+' 处','reading-source-excerpts');
+      for(const item of external) {
+        const excerpt=textNode('blockquote','');
+        const link=sourceLink(item.title,item.url);
+        const when=new Date(item.accessed_at);
+        const date=Number.isNaN(when.getTime()) ? '' : '查阅于 '+when.toLocaleString();
+        excerpt.append(link,textNode('small',[item.location,date].filter(Boolean).join(' · ')),document.createTextNode(item.quote));
+        sources.append(excerpt);
+      }
+      trace.append(sources);
+    }
+    if(message.context) {
+      const c=message.context;
+      const stats=disclosure(key+':stats','调用统计','reading-trace-stats');
+      stats.append(textNode('small',[
+        '上下文 '+c.messages+' 条', Number(c.characters).toLocaleString()+' 字符',
+        '图片 '+c.images+' 张','工具 '+Math.max(steps.length,c.tools_used)+'/'+c.tools_limit,
+        c.summarized ? '含历史摘要' : ''
+      ].filter(Boolean).join(' · ')));
+      trace.append(stats);
+    }
+    if (!live && !message.reasoning)
+      trace.append(textNode('small','本轮接口未返回思考内容。可在阅读设置中检查思考强度。'));
+    return trace;
+  }
+
   function render(value) {
     if(session?.id===value.id && session.updated_at && value.updated_at && value.updated_at < session.updated_at)return;
     session = value;watchSession();
@@ -430,23 +610,7 @@
       box.append(meta);
       if (!reportHistory && message.references?.length) box.append(textNode('small', '本轮引用：' + message.references.map(r=>r.paper.title + ' · v' + r.paper.version).join('；')));
       if(message.role === 'assistant' && (message.steps?.length || message.material || message.context)) {
-        const trace = document.createElement('details'); trace.className='reading-trace';
-        const key = message.id + ':trace'; trace.open=expanded.has(key) || ['running','queued'].includes(message.status);
-        const material=message.material;
-        trace.append(textNode('summary', '查阅过程' + (material?.total_pages ? ` · 已读 ${material.read_pages?.length || 0}/${material.total_pages} 页` : '')));
-        if(message.context) {
-          const c=message.context;
-          trace.append(textNode('p', `上下文 ${c.messages} 条 · ${c.characters.toLocaleString()} 字符 · 图片 ${c.images} 张 · 工具 ${c.tools_used}/${c.tools_limit}${c.summarized ? ' · 含历史摘要' : ''}`, 'reading-context-info'));
-        }
-        for(const [stepIndex,step] of (message.steps || []).entries()) {
-          const row=textNode('div', `${step.status === 'failed' ? '!' : step.status === 'running' ? '◌' : '✓'} ${step.label}${step.summary ? ' · '+step.summary : ''}`, 'reading-step '+step.status);
-          if(step.fragments?.length){const pieces=document.createElement('details');const pieceKey=message.id+':fragments:'+stepIndex;pieces.open=expanded.has(pieceKey);pieces.ontoggle=()=>{if(pieces.open)expanded.add(pieceKey);else expanded.delete(pieceKey);};pieces.append(textNode('summary',`PDF 片段 · ${step.fragments.length} 段 / ${step.characters} 字符`));for(const f of step.fragments)pieces.append(textNode('blockquote',`第 ${f.page} 页 · ${f.characters} 字符
-${f.text}`));row.append(pieces);}
-          trace.append(row);
-        }
-
-        if(!message.reasoning)trace.append(textNode('small','本轮接口未返回思考内容；可在设置中检查思考强度。此处展示实际工具执行记录。'));
-        trace.ontoggle=()=>{if(trace.open)expanded.add(key);else expanded.delete(key);}; box.append(trace);
+        box.append(renderTrace(message));
       }
       if(message.role === 'assistant' && message.reasoning) {
         const thinking=document.createElement('details');thinking.className='reading-reasoning';
@@ -460,8 +624,10 @@ ${f.text}`));row.append(pieces);}
       }
       if (message.selection) box.append(textNode('blockquote', message.selection + (message.report?.missing ? '（来源报告已删除）' : '')));
       const body = document.createElement('div');body.className='reading-message-content';
-      if (message.role === 'assistant' && message.html) body.innerHTML = message.html; // server-sanitized Markdown only
-      else body.textContent = message.text;
+      if (message.role === 'assistant' && message.html) {
+        body.innerHTML = message.html; // server-sanitized Markdown only
+        decorateCodeBlocks(body);
+      } else body.textContent = message.text;
       box.append(body);
       if(message.role === 'user') {
         const actions=textNode('div','','reading-answer-actions');
@@ -484,7 +650,7 @@ ${f.text}`));row.append(pieces);}
             const result=await api('/sessions/'+operation.sid+'/rollback','POST',{message_id:message.id});
             const draft=result.draft, row=result.session;
             if(deletedSessions.has(row.id))return;
-            rollbackDrafts.set(row.id,{text:draft.text,selection:draft.selection,report:draft.report?.id || '',images:draft.images});
+            rollbackDrafts.set(row.id,{text:draft.text,selection:draft.selection,report:draft.report?.id || '',images:draft.images,web_enabled:draft.web_enabled ?? false});
             if(!row.messages.length)draftHistory.set(row.id,{...row,messages:[],message_count:0});
             const stayed=operation.current();
             if(stayed) {busy=false;generation++;lastRender='';render(row);}
@@ -525,6 +691,10 @@ ${f.text}`));row.append(pieces);}
   function patchContent(target, source) {
     if(target.isEqualNode(source))return;
     if(target.nodeType!==Node.ELEMENT_NODE){target.nodeValue=source.nodeValue;return;}
+    // KaTeX retains the original TeX in its MathML annotation. Keep the rendered
+    // subtree across streaming updates when the underlying formula is unchanged.
+    if(source.matches('.math-inline,.math-block') && target.className===source.className &&
+       target.querySelector('annotation[encoding="application/x-tex"]')?.textContent===source.textContent)return;
     for(const attr of [...target.attributes])if(!source.hasAttribute(attr.name))target.removeAttribute(attr.name);
     for(const attr of source.attributes)if(target.getAttribute(attr.name)!==attr.value)target.setAttribute(attr.name,attr.value);
     [...source.childNodes].forEach((node,index)=>{
@@ -636,7 +806,7 @@ ${f.text}`));row.append(pieces);}
   compose.onsubmit = async event => {
     event.preventDefault(); if(!input.value.trim())return;
     try {if(!session && !await start())return; requestToken ||= crypto.randomUUID();
-      await send({text:input.value,request_id:requestToken,selection,report_id:currentReport,images:pictures});}catch(e){error(e);}
+      await send({text:input.value,web_enabled:webToggle.getAttribute('aria-pressed')==='true',request_id:requestToken,selection,report_id:currentReport,images:pictures});}catch(e){error(e);}
   };
   $('[data-action=retry]').onclick = () => {
     const user = session?.messages.filter(m=>m.role==='user').at(-1); if(!user)return;
@@ -949,12 +1119,12 @@ ${f.text}`));row.append(pieces);}
     <label>模型<input name="model" maxlength="200"></label><label>服务地址<input name="base_url" placeholder="默认官方接口"></label>
     <label>API Key<input type="password" name="api_key" autocomplete="new-password" placeholder="留空保留已有密钥"></label>
     <label><input type="checkbox" name="clear_key">清除独立密钥</label><label><input type="checkbox" name="images">模型支持图片</label>
-    <label>思考强度<select name="reasoning_effort"><option value="high">High · 高</option><option value="medium">Medium · 中</option><option value="low">Low · 低</option><option value="">接口默认（不发送参数）</option></select></label><label>每轮查阅上限<input type="number" name="max_tools" min="1" max="30"></label><label>输出上限<input type="number" name="max_tokens" min="256" max="32000"></label><button class="reading-primary">保存设置</button></form></dialog>
+    <label>思考强度<select name="reasoning_effort"><option value="high">High · 高</option><option value="medium">Medium · 中</option><option value="low">Low · 低</option><option value="">接口默认（不发送参数）</option></select></label><label>每轮工具调用上限<input type="number" name="max_tools" min="1" max="30"></label><label>输出上限<input type="number" name="max_tokens" min="256" max="32000"></label><button class="reading-primary">保存设置</button></form></dialog>
     <p class="reading-status" role="status"></p><div class="reading-messages" aria-live="polite"></div>
     <form class="reading-compose">${adapter.composeTools}<div class="reading-input-box"><div class="reading-selection" hidden><span></span><button type="button" title="移除选区" aria-label="移除选区">×</button></div>
     <div class="reading-previews"></div><textarea aria-label="向论文提问" placeholder="向论文提问，也可以粘贴图表截图…" maxlength="16000" rows="2"></textarea>
     <div class="reading-input-actions"><span>Enter 发送 · Shift + Enter 换行</span><button type="button" data-action="retry" hidden>重试回答</button><button type="button" data-action="stop" hidden>■ 停止</button><button type="submit" class="reading-send" title="发送问题" aria-label="发送问题">↑</button></div></div>
-    <div class="reading-footer"><button type="button" data-action="new">＋ 新对话</button><button type="button" data-action="attach" title="附加图片，也可直接粘贴截图">＋ 图片</button><input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden><button type="button" class="reading-model-label" data-action="model" title="阅读模型设置">加载模型…</button><span class="reading-grounded" title="${adapter.groundedTitle}">原文查阅</span></div></form>${adapter.dialog}`;
+    <div class="reading-footer"><button type="button" data-action="web" aria-pressed="true" title="切换按需联网与仅查阅本轮引用材料">按需联网</button><button type="button" data-action="new">＋ 新对话</button><button type="button" data-action="attach" title="附加图片，也可直接粘贴截图">＋ 图片</button><input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden><button type="button" class="reading-model-label" data-action="model" title="阅读模型设置">加载模型…</button><span class="reading-grounded" title="${adapter.groundedTitle}">原文查阅</span></div></form>${adapter.dialog}`;
     const find=selector=>host.querySelector(selector);
     return {
       renderPaper(value) {

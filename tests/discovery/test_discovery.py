@@ -322,7 +322,7 @@ def test_category_and_conference_eligibility_are_identical_after_research(tmp_pa
     assert result.papers[1].discovery_sources == ["conference"]
     search = ActiveSearch(cfg, SimpleNamespace(), tmp_path, overview=False)
     search.plan = Mock(side_effect=[{"actions": [{"tool": "title", "query": "paper", "reason": "gap"}]}, {}])
-    search._lookup = Mock(return_value=papers)
+    search.lookup_papers = Mock(return_value=papers)
     fresh = DiscoveryResult()
     explore_daily(search, fresh, "", set())
     assert [p.arxiv_id for p in fresh.papers] == [cross.arxiv_id, conference.arxiv_id]
@@ -330,7 +330,7 @@ def test_category_and_conference_eligibility_are_identical_after_research(tmp_pa
 
     search = ActiveSearch(cfg, SimpleNamespace(), tmp_path, overview=False)
     search.plan = Mock(side_effect=[{"actions": [{"tool": "conference", "query": "paper", "reason": "gap"}]}, {}])
-    search._lookup = Mock(return_value=[replace(conference, categories=["cs.AI"])])
+    search.lookup_papers = Mock(return_value=[replace(conference, categories=["cs.AI"])])
     explore_daily(search, result := DiscoveryResult(), "", set())
     selected, = result.papers
     assert selected.discovery_sources == ["conference"]

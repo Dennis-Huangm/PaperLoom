@@ -10,7 +10,7 @@ from ..runtime.model_access.llm import LLMClient
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..utils import normalize_space
 from ..runtime.jobs.task_runtime import TaskCancelled, task_warning, task_progress, task_checkpoint
-from .report_checkpoint import CheckpointWriteError, current_report_checkpoint, file_digest, request_stage
+from .report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint, file_digest, request_stage
 from .evidence import EVIDENCE_GUIDANCE, source_table_inventory
 from .report_citations import strip_tokens
 from .quality import QUALITY_GUIDANCE
@@ -290,6 +290,11 @@ class ReportGenerator:
         self.config = config
 
     def _chat(self, key, system, user):
+        if key == TABLE_ORGANIZATION_STAGE:
+            # The table organizer commits its checkpoint after resolving the plan's row IDs.
+            task_checkpoint()
+            with request_stage(key):
+                return self.llm.chat(system, user, json_mode=True, retry_on_error=False)
         checkpoint = current_report_checkpoint()
         inputs = [system, user]
         cached = checkpoint.get(key, inputs) if checkpoint else None
@@ -297,10 +302,7 @@ class ReportGenerator:
             return cached
         task_checkpoint()
         with request_stage(key):
-            if key == 'table-organization-v1':
-                result = self.llm.chat(system, user, retry_on_error=False)
-            else:
-                result = self.llm.chat(system, user)
+            result = self.llm.chat(system, user)
         if checkpoint:
             checkpoint.put(key, inputs, result)
         return result

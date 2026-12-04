@@ -77,6 +77,29 @@ def test_truncated_report_chunk_never_becomes_a_completed_note(offline_llm, tmp_
     assert event["finish_reason"] == "length" and event["outcome"] != "success"
 
 
+@pytest.mark.parametrize("reason,content", [("length", '{"tables":[{"number":2'), ("stop", '{"tables":'), ("stop", '{}')])
+def test_incomplete_table_plan_uses_report_limit_and_is_not_cached(offline_llm, tmp_path, reason, content):
+    from paperloom.reports.tables.table_organization import organize_tables
+
+    data = completion().json()
+    data["choices"][0].update(finish_reason=reason, message={"role": "assistant", "content": content})
+    config = AppConfig(output_dir=str(tmp_path))
+    config.llm.report_output_limit = 32768
+    llm, requests, _ = offline_llm(lambda _: httpx.Response(200, json=data), config.llm)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    note = '### Table 1\n| A | B |\n|---|---|\n| x | 2 |'
+    with bind_report_checkpoint(checkpoint):
+        result = organize_tables([note], [], None, ReportGenerator(llm, config.llm)._chat)
+    assert '| x | 2 |' in result.render('[[表格:table-1]]')
+    payload, = [json.loads(req.content) for req in requests]
+    assert payload.get("max_tokens") == 32768
+    assert payload.get("response_format") == {"type": "json_object"}
+    assert not list(checkpoint.root.glob("table-organization*.json"))
+    event = json.loads((checkpoint.root / "model-requests.jsonl").read_text().splitlines()[-1])
+    assert event["finish_reason"] == reason
+
+
 @pytest.mark.parametrize("parameter", ["temperature", "response_format"])
 def test_only_explicitly_unsupported_parameter_is_removed(offline_llm, parameter):
     def respond(request):

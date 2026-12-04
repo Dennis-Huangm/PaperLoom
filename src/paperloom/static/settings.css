@@ -35,15 +35,16 @@
 .model-preset-heading label i{color:var(--accent)}
 .model-preset-heading>span{font-size:.6875rem;color:var(--muted)}
 .page-settings .model-preset-controls{display:flex;align-items:center;gap:10px;flex-wrap:nowrap}
-.page-settings .model-preset-controls select{flex:1;width:100%;min-width:0;background:var(--surface)}
+.page-settings .model-preset-controls select,.page-settings #rename-preset-name{flex:1;width:100%;min-width:0;background:var(--surface)}
 .page-settings .model-preset-controls .button{flex-shrink:0}
 .page-settings .model-preset-controls .preset-delete{padding:0;width:42px;color:var(--muted);background:transparent;border-color:transparent}
 .page-settings .preset-delete:not(:disabled):hover{color:var(--red);background:#fff1f1;border-color:#f0d6d6}
 .connection-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
 .connection-editor-heading h3{margin:0;font-size:.9375rem}
 .connection-editor-heading>span{font-size:.75rem;color:var(--muted)}
-.model-name-field{display:grid;gap:8px;font-size:.8125rem;font-weight:650}
-.page-settings #model-connection-form>.credential-grid{margin-top:20px}
+.connection-field{display:grid;align-content:start;gap:8px;min-width:0}
+.connection-field>label{font-size:.8125rem;font-weight:650}
+.page-settings #model-connection-form>.model-credential-grid{margin-top:0}
 .page-settings .credential-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
 .page-settings #model-connection-form .credential-card{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 44px auto;gap:8px 12px;padding:0;border:0;align-items:center;align-content:start;min-width:0}
 .page-settings .credential-title{grid-column:1/-1;justify-content:space-between;gap:12px;margin-bottom:2px}
@@ -103,7 +104,7 @@
   .settings-card-icon{display:none}
   .page-settings .model-preset-panel{padding:16px;margin-bottom:22px}
   .page-settings .model-preset-controls{flex-wrap:wrap;gap:8px}
-  .page-settings .model-preset-controls select{flex-basis:100%}
+  .page-settings .model-preset-controls select,.page-settings #rename-preset-name{flex-basis:100%}
   .page-settings .model-preset-controls .button:not(.preset-delete){flex:1}
   .page-settings .model-preset-save{grid-template-columns:minmax(0,1fr);gap:12px}
   .page-settings .model-preset-save>input,.page-settings .model-preset-save>.button{width:100%}

@@ -492,7 +492,8 @@ def test_reading_effective_model_tracks_global_without_discarding_override(confi
         assert independent.get('effective_model', independent['model']) == 'private-reader'
 
 
-def test_stop_delete_and_no_late_resurrection(config_path, monkeypatch):
+@pytest.mark.parametrize('shutdown', [False, True], ids=['user-stop', 'service-shutdown'])
+def test_stop_delete_and_no_late_resurrection(config_path, monkeypatch, shutdown):
     import threading
     from types import SimpleNamespace as NS
     from openai.resources.chat.completions import Completions
@@ -514,6 +515,13 @@ def test_stop_delete_and_no_late_resurrection(config_path, monkeypatch):
             assert client.post(endpoint + '/messages', json={'text': '解释', 'request_id': 'one'}).status_code == 200
             assert started.wait(3)
             assert client.post(endpoint + '/messages', json={'text': '再解释', 'request_id': 'two'}).status_code == 409
+            if shutdown:
+                app.state.jobs.close()
+                release.set()
+                app.state.jobs.executor.shutdown(wait=True)
+                answer = client.get(endpoint).json()['messages'][-1]
+                assert answer['status'] == 'interrupted' and answer['text'] == '部分回答'
+                return
             stopped = client.post(endpoint + '/stop').json()
             assert stopped['messages'][-1]['text'] == '部分回答'
             assert stopped['messages'][-1]['status'] == 'stopped'

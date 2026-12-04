@@ -58,7 +58,7 @@ llm:
   request_timeout_seconds: 600
   # Concurrent figure/chunk analysis tasks per report (positive integer; 1 = serial).
   analysis_workers: 2
-  # 完整阅读报告的正文分片和最终整合。留空使用模型服务默认值。
+  # 完整阅读报告的正文分片、表格整理和最终整合。留空使用模型服务默认值。
   report_output_limit: null
 
 metadata:

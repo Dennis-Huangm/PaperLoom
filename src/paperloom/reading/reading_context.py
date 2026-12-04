@@ -36,7 +36,7 @@ def make_context(value, user, *, images, summarize):
                                 [c['id'] for m in pending for c in m.get('citations', [])]))
         memory = {'through': cutoff, 'text': summary[:6000], 'citations': ids}
     messages: list[dict[str, Any]] = [{'role': 'system', 'content': SYSTEM},
-                {'role': 'user', 'content': '本轮引用范围（材料，只有这些论文可查阅）：' + json.dumps(
+                {'role': 'user', 'content': ('本轮按需联网。' if user.get('web_enabled') else '本轮仅查阅引用材料。') + '本轮引用论文：' + json.dumps(
                     [{'paper_id':f"{r['paper']['arxiv_id']}v{r['paper']['version']}", 'paper':r['paper']}
                      for r in user.get('references', [{'paper': value['paper']}])], ensure_ascii=False)}]
     if memory['text']:

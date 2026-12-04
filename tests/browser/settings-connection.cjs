@@ -35,25 +35,53 @@ const assert = require('node:assert/strict');
     await page.waitForURL('**/settings?saved=model-preset#credentials');
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'local-model');
     const localPreset = await page.locator('#model-preset-select').inputValue();
-    // Duplicate names keep the draft intact and show an actionable error.
-    await page.locator('#model-preset-name').fill('常用服务');
+    await page.locator('[aria-controls=credential-llm_base_url]').click();
+    const baseUrl = page.locator('#credential-llm_base_url');
+    await page.waitForFunction(() => document.querySelector('#credential-llm_base_url').value === 'http://localhost:11434/v1');
+    await baseUrl.fill('http://localhost:11435/v1');
+    await navigateByClick(page.locator('#model-connection-form .button.primary'));
+    assert.equal(await page.locator('#model-preset-select').inputValue(), localPreset);
+    assert.equal(await page.locator('#model-preset-select option').count(), 3);
+    // Only the same name and model together count as a duplicate.
+    await page.locator('#model-preset-name').fill('本地模型');
     await savePreset.click();
-    await page.getByText('已存在同名模型配置，请使用其他名称。', {exact: true}).waitFor();
+    await page.getByText('此模型已有同名配置，请使用其他名称。', {exact: true}).waitFor();
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'local-model');
-    page.on('dialog', dialog => dialog.accept());
+    // A cancelled or failed automatic switch restores the active selection.
+    page.once('dialog', dialog => dialog.dismiss());
     await page.locator('#model-preset-select').selectOption(firstPreset);
-    await navigateByClick(page.locator('#model-preset-switcher button:not([formaction])'));
+    assert.equal(await page.locator('#model-preset-select').inputValue(), localPreset);
+    assert.equal(await page.locator('#model-preset-name').inputValue(), '本地模型');
+    page.on('dialog', dialog => dialog.accept());
+    await page.route('**/settings/model-presets/activate', route => route.fulfill({
+      status: 400, contentType: 'application/json', body: JSON.stringify({detail: '切换失败'}),
+    }), {times: 1});
+    await page.locator('#model-preset-select').selectOption(firstPreset);
+    await page.getByText('切换失败', {exact: true}).waitFor();
+    assert.equal(await page.locator('#model-preset-select').inputValue(), localPreset);
+    await page.locator('#rename-model-preset').click();
+    const renameName = page.getByLabel('新配置名称');
+    assert.equal(await renameName.inputValue(), '本地模型');
+    await renameName.fill('常用服务');
+    await renameName.press('Enter');
+    await page.getByText('配置名称已保存。', {exact: true}).waitFor();
+    assert.match(await page.locator('#model-preset-select option:checked').textContent(), /常用服务 · local-model.*当前使用/);
+    assert.equal(await page.locator('#model-preset-name').inputValue(), '本地模型');
+    const switchPreset = id => Promise.all([page.waitForEvent('load'), page.locator('#model-preset-select').selectOption(id)]);
+    await switchPreset(firstPreset);
     await page.waitForURL('**/settings?saved=model-switched#credentials');
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'changed-model');
     await page.locator('[aria-controls=credential-llm_api_key]').click();
     await page.waitForFunction(() => document.querySelector('#credential-llm_api_key').value === 'fixture-key');
     assert.equal(await page.locator('#credential-llm_api_key').inputValue(), 'fixture-key');
     await page.locator('[aria-controls=credential-llm_api_key]').click();
-    await page.locator('#model-preset-select').selectOption(localPreset);
-    await navigateByClick(page.locator('#model-preset-switcher button:not([formaction])'));
+    await page.evaluate(() => history.replaceState(null, '', '#settings'));
+    await switchPreset(localPreset);
     await page.waitForURL('**/settings?saved=model-switched#credentials');
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'local-model');
     assert.equal(await page.locator('#credential-llm_api_key').getAttribute('data-configured'), 'false');
+    await page.locator('[aria-controls=credential-llm_base_url]').click();
+    await page.waitForFunction(() => document.querySelector('#credential-llm_base_url').value === 'http://localhost:11435/v1');
     await navigateByClick(page.locator('button[formaction="/settings/model-presets/delete"]'));
     await page.waitForURL('**/settings?saved=model-deleted#credentials');
     assert.equal(await page.locator('#model-preset-select option').count(), 2);
@@ -91,6 +119,6 @@ const assert = require('node:assert/strict');
     assert.equal(await page.locator('[name=positive_keywords]').inputValue(), 'test keyword');
     assert.equal(await page.locator('#discovery-provider').inputValue(), 'arxiv');
     assert.deepEqual(errors, []);
-    console.log('Settings desktop/mobile and test/edit/save/preset/switch/delete flows passed.');
+    console.log('Settings desktop/mobile and test/edit/save/preset/switch/rename/delete flows passed.');
   } finally {await browser.close();}
 })().catch(error => {console.error(error); process.exitCode = 1;});

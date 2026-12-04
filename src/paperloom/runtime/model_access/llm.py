@@ -19,7 +19,7 @@ from .model_budget import current_model_budget
 from .model_connection import connection_address, verify_report_connection
 from ...utils import env, extract_json_object
 from ..jobs.task_runtime import task_checkpoint
-from ...reports.report_checkpoint import current_report_checkpoint, current_request_stage, report_text_stage
+from ...reports.report_checkpoint import TABLE_ORGANIZATION_STAGE, current_report_checkpoint, current_request_stage, report_text_stage
 
 
 logger = logging.getLogger(__name__)
@@ -120,11 +120,19 @@ class LLMClient:
                 if report_text:
                     diagnostics = {"finish_reason": reason, "output_limit": self.config.report_output_limit,
                                    "stream": stream, "completion_tokens": usage.completion_tokens if usage else None}
-                    label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+                    if stage == TABLE_ORGANIZATION_STAGE:
+                        label = "表格整理"
+                    else:
+                        label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
                     if reason == "length":
-                        raise ReportOutputError(f"{label}达到输出上限，请调整报告输出上限后继续全文分析。")
+                        hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
+                        raise ReportOutputError(f"{label}达到输出上限{hint}")
                     if reason != "stop" or not content.strip():
-                        raise ReportOutputError(f"{label}未收到完整正文（结束原因 {reason or '未知'}）。")
+                        raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}）。")
+                    if stage == TABLE_ORGANIZATION_STAGE:
+                        # A gateway can report stop even for a partial JSON string.
+                        # Check syntax before the response is recorded or cached.
+                        extract_json_object(content)
                 outcome = "success"
                 return content
             except (APIConnectionError, APIStatusError) as exc:

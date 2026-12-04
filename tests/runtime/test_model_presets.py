@@ -56,7 +56,7 @@ def test_report_limit_follows_named_connection_and_can_be_updated(connection):
     assert load_config(path).llm.report_output_limit == 40000
 
 
-def test_named_connections_roundtrip_and_preserve_snapshots(connection):
+def test_edit_updates_selected_preset_and_survives_switch_and_restart(connection):
     path, client = connection
     assert not saved_entries(path)
     # Capture an existing setup without revealing or resubmitting its secrets.
@@ -73,11 +73,16 @@ def test_named_connections_roundtrip_and_preserve_snapshots(connection):
     assert current.model == 'other-model'
     assert current.temperature == 0.4 and current.api_key_env == 'PRESET_TEST_KEY'
     assert os.environ['PRESET_TEST_URL'] == 'https://other.example/v1'
-    # Editing the live connection must not overwrite either saved snapshot.
-    client.post('/settings/credentials', data={'llm_model': 'temporary-model', 'llm_api_key': 'temporary-secret'})
+    response = client.post('/settings/credentials', data={
+        'model_preset_id': other, 'llm_model': 'edited-model', 'llm_api_key': 'edited-secret',
+        'llm_base_url': 'https://edited.example/v1/', 'report_output_limit': '8192',
+    })
+    assert response.is_success
+    assert [entry['id'] for entry in saved_entries(path)] == [original, other]
+    assert saved_entries(path)[1]['report_output_limit'] == 8192
     for preset_id, model, key, url in [
         (original, 'original-model', 'original-secret', 'https://original.example/v1'),
-        (other, 'other-model', 'other-secret', 'https://other.example/v1'),
+        (other, 'edited-model', 'edited-secret', 'https://edited.example/v1'),
     ]:
         response = client.post('/settings/model-presets/activate', data={'model_preset_id': preset_id})
         assert response.status_code == 200
@@ -98,7 +103,7 @@ def test_named_connections_roundtrip_and_preserve_snapshots(connection):
     client.post('/settings/model-presets/activate', data={'model_preset_id': original})
     assert os.environ['PRESET_TEST_KEY'] == 'original-secret'
     config_text = path.read_text(encoding='utf-8')
-    assert 'original-secret' not in config_text and 'other-secret' not in config_text
+    assert 'original-secret' not in config_text and 'edited-secret' not in config_text
 
 
 def test_switch_clears_credentials_for_official_and_keyless_services(connection):
@@ -125,7 +130,8 @@ def test_official_preset_uses_default_address_in_new_model_client(connection, mo
         'clear_llm_base_url': 'true',
     })
     preset_id = saved_entries(path)[0]['id']
-    client.post('/settings/credentials', data={
+    client.post('/settings/model-presets', data={
+        'model_preset_name': '本地模型',
         'llm_model': 'local-model', 'llm_base_url': 'http://localhost:11434/v1',
         'clear_llm_api_key': 'true',
     })
@@ -171,12 +177,93 @@ def test_duplicate_missing_and_cross_site_requests(connection):
     client.post('/settings/model-presets', data={'model_preset_name': 'Service'})
     before = path.read_bytes(), (path.parent / '.env').read_bytes()
     assert client.post('/settings/model-presets', data={'model_preset_name': ' service '}).status_code == 400
-    for action in ('activate', 'delete'):
+    for action in ('activate', 'rename', 'delete'):
         url = '/settings/model-presets/' + action
-        assert client.post(url, data={'model_preset_id': '../unknown'}).status_code == 400
+        assert client.post(url, data={'model_preset_id': '../unknown', 'model_preset_name': 'new'}).status_code == 400
         assert client.post(url, data={'model_preset_id': saved_entries(path)[0]['id']},
                            headers={'Origin': 'https://foreign.example'}).status_code == 403
     assert (path.read_bytes(), (path.parent / '.env').read_bytes()) == before
+
+
+def test_same_relay_name_can_save_and_switch_multiple_models(connection):
+    path, client = connection
+    for model in ('deepseek-v4.1-flash', 'gemini-4-hydrogen'):
+        response = client.post('/settings/model-presets', data={'model_preset_name': 'hapi', 'llm_model': model})
+        assert response.status_code == 200
+    entries = saved_entries(path)
+    assert [(p['name'], p['model']) for p in entries] == [
+        ('hapi', 'deepseek-v4.1-flash'), ('hapi', 'gemini-4-hydrogen'),
+    ]
+    for entry in entries:
+        response = client.post('/settings/model-presets/activate', data={'model_preset_id': entry['id']})
+        assert response.status_code == 200
+        assert load_config(path).llm.model == entry['model']
+        assert os.environ['PRESET_TEST_KEY'] == 'original-secret'
+        assert os.environ['PRESET_TEST_URL'] == 'https://original.example/v1'
+        selected = BeautifulSoup(response.text, 'html.parser').select('#model-preset-select option[selected]')
+        assert [option['value'] for option in selected] == [entry['id']]
+
+
+def test_edit_checks_selected_id_and_name_model_collision_before_writing(connection):
+    path, client = connection
+    for model in ('model-a', 'model-b'):
+        client.post('/settings/model-presets', data={'model_preset_name': 'Relay', 'llm_model': model})
+    first, second = [entry['id'] for entry in saved_entries(path)]
+    before = path.read_bytes(), (path.parent / '.env').read_bytes()
+    for target in (first, second):
+        response = client.post('/settings/credentials', data={
+            'model_preset_id': target, 'llm_model': 'model-a', 'clear_llm_base_url': 'true',
+        })
+        assert response.status_code == 400
+        assert (path.read_bytes(), (path.parent / '.env').read_bytes()) == before
+    response = client.post('/settings/credentials', data={'model_preset_id': second, 'clear_llm_base_url': 'true'})
+    assert response.is_success
+    for preset_id, url in ((first, 'https://original.example/v1'), (second, None)):
+        client.post('/settings/model-presets/activate', data={'model_preset_id': preset_id})
+        assert os.environ.get('PRESET_TEST_URL') == url
+        assert os.environ['PRESET_TEST_KEY'] == 'original-secret'
+
+
+def test_identical_connections_keep_selected_identity_and_rename_only_metadata(connection):
+    path, client = connection
+    for name in ('Service', 'Alias'):
+        client.post('/settings/model-presets', data={'model_preset_name': name})
+    first, second = [entry['id'] for entry in saved_entries(path)]
+
+    def active_ids():
+        return [p['id'] for p in ModelPresets(path).list(load_config(path).llm) if p['active']]
+
+    assert active_ids() == [second]
+    client.post('/settings/model-presets/activate', data={'model_preset_id': first})
+    assert active_ids() == [first]
+    before = yaml.safe_load(path.read_text(encoding='utf-8'))
+    env = (path.parent / '.env').read_bytes()
+    for name in (' alias ', '  ', 'x' * 81, 'bad\nname'):
+        response = client.post('/settings/model-presets/rename', data={'model_preset_id': first, 'model_preset_name': name})
+        assert response.status_code == 400
+        assert yaml.safe_load(path.read_text(encoding='utf-8')) == before
+    response = client.post('/settings/model-presets/rename', data={'model_preset_id': first, 'model_preset_name': ' SERVICE '})
+    assert response.json() == {'name': 'SERVICE'}
+    before['model_presets'][0]['name'] = 'SERVICE'
+    assert yaml.safe_load(path.read_text(encoding='utf-8')) == before
+    assert (path.parent / '.env').read_bytes() == env
+    assert active_ids() == [first]
+    client.post('/settings/model-presets/delete', data={'model_preset_id': first})
+    assert active_ids() == []
+
+
+def test_legacy_active_preset_is_inferred_only_for_a_unique_match(connection):
+    path, client = connection
+    for name in ('Service', 'Alias'):
+        client.post('/settings/model-presets', data={'model_preset_name': name})
+    settings = yaml.safe_load(path.read_text(encoding='utf-8'))
+    del settings['active_model_preset_id']
+    path.write_text(yaml.safe_dump(settings), encoding='utf-8')
+    presets = ModelPresets(path)
+    assert not any(p['active'] for p in presets.list(load_config(path).llm))
+    settings['model_presets'].pop()
+    path.write_text(yaml.safe_dump(settings), encoding='utf-8')
+    assert presets.list(load_config(path).llm)[0]['active']
 
 
 def test_missing_restored_credentials_cannot_inherit_current_service(connection):

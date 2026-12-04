@@ -131,6 +131,21 @@ def test_extracts_complete_figures_before_experiments_only(tmp_path: Path) -> No
     assert all(figure.path.exists() for figure in figures)
 
 
+def test_unpunctuated_bold_figure_label_is_a_caption_but_prose_reference_is_not(tmp_path):
+    pdf = tmp_path / "bold-label.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((70, 85), "3 Experiments", fontsize=14)
+        page.draw_rect(fitz.Rect(70, 110, 230, 220), fill=(1, 0, 0))
+        page.insert_text((70, 245), "Figure 2", fontname="hebo", fontsize=10)
+        page.insert_text((110, 245), "Accuracy across runs.", fontsize=10)
+        page.insert_text((70, 320), "Figure 3 shows the next experiment.", fontsize=11)
+        document.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / "out")
+    assert figure.caption == "Figure 2 Accuracy across runs."
+    assert figure.role == "experiment" and figure.path.is_file()
+
+
 def test_pipe_caption_recovers_both_panels_in_empirical_analysis(tmp_path):
     pdf = tmp_path / "cases.pdf"
     with fitz.open() as doc:
@@ -145,6 +160,22 @@ def test_pipe_caption_recovers_both_panels_in_empirical_analysis(tmp_path):
     image = fitz.Pixmap(figure.path)
     assert image.pixel(100, 50) == (255, 0, 0)
     assert image.pixel(100, image.height - 50) == (0, 0, 255)
+
+
+def test_adjacent_figure_label_is_not_an_inline_caption_continuation(tmp_path):
+    pdf = tmp_path / "adjacent.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for x, number, color in [(70, 2, (1, 0, 0)), (222, 3, (0, 0, 1))]:
+            page.draw_rect(fitz.Rect(x, 110, x + 138, 220), fill=color)
+            page.insert_text((x, 245), f"Figure {number}: Accuracy across several runs.", fontsize=8)
+        doc.save(pdf)
+    left, right = extract_report_figures(pdf, tmp_path / "out")
+    assert left.caption == "Figure 2: Accuracy across several runs."
+    assert right.caption == "Figure 3: Accuracy across several runs."
+    for figure, color in [(left, (255, 0, 0)), (right, (0, 0, 255))]:
+        image = fitz.Pixmap(figure.path)
+        assert image.pixel(100, 50) == color
 
 
 def test_report_figures_include_experiment_on_boundary_page_but_not_appendix(tmp_path: Path) -> None:
