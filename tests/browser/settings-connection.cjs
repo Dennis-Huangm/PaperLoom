@@ -86,7 +86,8 @@ const assert = require('node:assert/strict');
     await page.waitForURL('**/settings?saved=model-deleted#credentials');
     assert.equal(await page.locator('#model-preset-select option').count(), 2);
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'local-model');
-    await page.screenshot({path: process.env.SETTINGS_SCREENSHOT || 'settings-preview.png', fullPage: false});
+    if (process.env.SETTINGS_SCREENSHOT)
+      await page.screenshot({path: process.env.SETTINGS_SCREENSHOT, fullPage: false});
     await page.setViewportSize({width: 390, height: 844});
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const discovery = page.locator('#discovery');
