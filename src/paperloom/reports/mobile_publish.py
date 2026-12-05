@@ -20,14 +20,18 @@ REMOTE_ROOT = "/var/lib/paperloom-mobile"
 # replacing a changed file cannot modify the library people are still reading.
 ACTIVATE = """
 set -eu
-cd /var/lib/paperloom-mobile
+cd "$3"
 exec 9>publish.lock
 flock -x 9
 old=$(readlink current || :)
 [ "$old" = "$1" ] || { echo '报告库已由另一发布更新，请重试' >&2; exit 1; }
 stage=$2
 mkdir "$stage"
-trap 'rm -rf -- "$stage"' EXIT
+cleanup() {
+    if [ "$(readlink current || :)" != "$stage" ]; then rm -rf -- "$stage"; fi
+    rm -f -- "$stage.link"
+}
+trap cleanup EXIT
 if [ -n "$old" ]; then cp -al "$old/." "$stage/"; fi
 tar -xzf - --unlink-first --no-same-owner -C "$stage"
 test -f "$stage/site/index.html"
@@ -35,7 +39,7 @@ test -f "$stage/manifest.json"
 ln -s "$stage" "$stage.link"
 mv -Tf "$stage.link" current
 trap - EXIT
-if [ -n "$old" ]; then rm -rf -- "$old"; fi
+if [ -n "$old" ]; then rm -rf -- "$old" || echo "Previous release cleanup postponed" >&2; fi
 """
 
 
@@ -86,6 +90,6 @@ def publish_mobile(host: str, items: list[dict[str, Any]]) -> dict[str, int]:
                     for file in [*changed, root / "manifest.json"]:
                         archive.add(file, arcname=file.relative_to(root).as_posix())
                 stream.seek(0)
-                command = shlex.join(["bash", "-c", ACTIVATE, "publish", old, release])
+                command = shlex.join(["bash", "-c", ACTIVATE, "publish", old, release, REMOTE_ROOT])
                 _ssh(host, command, stdin=stream)
     return {"reports": len(entries), "files": len(changed)}
