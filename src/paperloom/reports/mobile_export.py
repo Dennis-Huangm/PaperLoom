@@ -48,6 +48,8 @@ def _copy_report(item: dict[str, Any], page: Path) -> None:
     body, toc = _content(source)
     tree = BeautifulSoup(body, "html.parser")
     page.parent.mkdir(parents=True, exist_ok=True)
+    for placeholder in tree.select("img:not([src])"):
+        placeholder.replace_with(str(placeholder.get("alt") or ""))
     for image in tree.select("img[src]"):
         url = urlsplit(str(image["src"]))
         if url.scheme in {"https", "http"} and url.netloc:
