@@ -1,6 +1,25 @@
 (() => {
   const workspace = document.querySelector('#report-library-workspace');
   if (!workspace) return;
+  const publish = document.querySelector('#publish-mobile');
+  publish?.addEventListener('click', async () => {
+    const status = document.querySelector('#publish-mobile-status');
+    publish.disabled = true;
+    status.hidden = false;
+    status.textContent = '正在准备报告并同步到手机报告库…';
+    try {
+      const response = await fetch('/reports/publish-mobile', {method: 'POST'});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || '发布失败，请重试。');
+      status.textContent = result.files
+        ? `手机报告库已有 ${result.reports} 篇，已更新 ${result.files} 个文件。`
+        : `手机报告库已是最新，共 ${result.reports} 篇。`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      publish.disabled = false;
+    }
+  });
   const revision = document.querySelector('#report-revision-dialog');
   if (revision) {
     const form = revision.querySelector('form');

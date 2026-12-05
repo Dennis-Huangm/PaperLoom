@@ -127,10 +127,11 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
         report_path = record.html_path
         published_at = _catalog_datetime(paper.get("published"))
         pdf_url = artifact_url(record.pdf_path, output_root) if record.pdf_path.is_file() else None
-        if not pdf_url and paper.get("arxiv_id"):
+        public_pdf_url = None
+        if paper.get("arxiv_id"):
             arxiv_id = str(paper["arxiv_id"])
             revision = f"v{paper['version']}" if paper.get("version") else arxiv_id[len(base_id(arxiv_id)):]
-            pdf_url = f"https://arxiv.org/pdf/{base_id(arxiv_id)}{revision}"
+            public_pdf_url = f"https://arxiv.org/pdf/{base_id(arxiv_id)}{revision}"
         reports.append(
             {
                 "date": record.date,
@@ -155,7 +156,8 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 "venue": verified.get("venue") or "会议/期刊未核实",
                 "venue_status": verified.get("venue_status", "unverified"),
                 "report_url": artifact_url(report_path, output_root),
-                "pdf_url": pdf_url,
+                "pdf_url": pdf_url or public_pdf_url,
+                "public_pdf_url": public_pdf_url,
                 "report_id": record.report_id,
                 "method_figure_count": len(
                     list(metadata_path.parent.glob("method-figure-*"))

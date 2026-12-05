@@ -3,8 +3,11 @@
 {% block content %}
   <header class="page-heading report-page-heading">
     <div><p class="section-kicker">LOCAL LIBRARY</p><h1>本地报告</h1><p>深度阅读结果、论文 PDF 与方法图均保存在本机。</p></div>
-    <div class="report-heading-actions"><a class="button secondary" href="/compare"><i class="fas fa-columns" aria-hidden="true"></i>跨论文比较</a><a class="button primary" href="/generate"><i class="fas fa-plus" aria-hidden="true"></i>生成新报告</a></div>
+    <div class="report-heading-actions">
+      {% if mobile_enabled %}<button type="button" id="publish-mobile" class="button secondary">更新手机报告库</button>{% endif %}
+      <a class="button secondary" href="/compare"><i class="fas fa-columns" aria-hidden="true"></i>跨论文比较</a><a class="button primary" href="/generate"><i class="fas fa-plus" aria-hidden="true"></i>生成新报告</a></div>
   </header>
+  {% if mobile_enabled %}<p id="publish-mobile-status" role="status" hidden></p>{% endif %}
 
   <form id="report-search-form" class="report-search" method="get" role="search" aria-label="搜索本地报告">
     <div class="report-query-controls">

@@ -252,6 +252,7 @@ class AppConfig:
     version_tracking: VersionTrackingConfig = field(default_factory=VersionTrackingConfig)
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
     citations: CitationConfig = field(default_factory=CitationConfig)
+    mobile_reports_host: str = ""
 
 
 def _section(cls: type, data: dict[str, Any], name: str):
@@ -285,6 +286,7 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
             profile_id = ""
     return AppConfig(
         timezone=data.get("timezone", "Asia/Shanghai"),
+        mobile_reports_host=str(data.get("mobile_reports_host") or ""),
         output_dir=data.get("output_dir", "run"),
         profile_id=profile_id,
         profile_name=profile_name,

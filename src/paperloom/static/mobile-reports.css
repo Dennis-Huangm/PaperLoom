@@ -1,0 +1,15 @@
+body { max-width: 68rem; margin: auto; padding: 1rem; }
+header, main, .report-article { background: white; border: 1px solid var(--line); border-radius: 6px; }
+header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .75rem 2rem; padding: .75rem 1rem; margin-bottom: 1rem; }
+header summary { cursor: pointer; }
+main { max-width: 52rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+main h1 { margin: 0; }
+main p, main small { color: var(--muted); }
+main ul { list-style: none; padding: 0; }
+main li { padding: .85rem 0; border-top: 1px solid var(--line); }
+main li a { display: block; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+main small { display: block; margin-top: .25rem; }
+@media (max-width: 760px) {
+  body { padding: .5rem; }
+  .report-article { padding: 1.25rem .85rem; }
+}

@@ -160,3 +160,6 @@ citations:
   max_requests: 20
   min_interval: 1.1
   max_retries: 3
+
+# 配置已开通私有 HTTPS 报告库的 SSH 主机别名后，显示本地更新按钮。
+mobile_reports_host: ""

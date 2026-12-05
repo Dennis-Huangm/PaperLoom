@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
 from typing import Any, Callable
+from threading import Lock
+from subprocess import TimeoutExpired
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
@@ -16,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from ...papers.library import PaperLibraryStore
 from ...papers.paper_data import base_id
 from ...papers.reading_state import _locked
+from ...reports.mobile_publish import publish_mobile
 from ...reports.report_store import delete_selected_reports, iter_report_records
 from ...papers.activity import collect_activity
 from ..web_catalog import artifact_url, report_library, grouped_report_library, weekly_library
@@ -35,7 +38,8 @@ def register_routes(
 ) -> None:
     def visible_catalog(deleted_profiles: set[str], *, for_deletion=False) -> list[dict[str, Any]]:
         profile_names = {profile["id"]: profile["name"] for profile in profiles.list()}
-        visible, incomplete = [], {}
+        visible = []
+        incomplete: dict[str, list[str]] = {}
         for record in iter_report_records(output_root, catalog=True):
             if str(record.metadata.get("profile_id") or "") in deleted_profiles:
                 continue
@@ -46,6 +50,22 @@ def register_routes(
                 incomplete.setdefault(aid, []).append(record.report_id)
         reports = report_library(output_root, records=visible)
         return grouped_report_library(reports, profile_names, incomplete_attempts=incomplete)
+
+    publish_lock = Lock()
+
+    @app.post("/reports/publish-mobile")
+    def publish_mobile_catalog() -> dict[str, int]:
+        host = current_config().mobile_reports_host
+        if not host:
+            raise HTTPException(409, "尚未配置手机报告库")
+        if not publish_lock.acquire(blocking=False):
+            raise HTTPException(409, "手机报告库正在更新")
+        try:
+            return publish_mobile(host, visible_catalog(profiles.deleted_ids()))
+        except (OSError, ValueError, TimeoutExpired) as exc:
+            raise HTTPException(502, f"发布失败，请重试。{exc}") from exc
+        finally:
+            publish_lock.release()
 
     @app.get("/api/reports", response_class=JSONResponse)
     def report_catalog() -> JSONResponse:
@@ -84,7 +104,7 @@ def register_routes(
             request,
             "reports.html",
             context(request, "reports", reports=items, query=q, direction=direction,
-                    directions=directions, catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
+                    directions=directions, mobile_enabled=bool(current.mobile_reports_host), catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
         )
 
     def delete_selection(report_ids, tokens, q, direction, sort, *, expected_paper=None):
