@@ -1,6 +1,7 @@
 """Build a self-contained, read-only copy of the selected local reports."""
 import hashlib
 import html
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,11 @@ def _copy_report(item: dict[str, Any], page: Path) -> None:
         if not path.is_relative_to(root):
             image.replace_with(str(image.get("alt") or ""))
             continue
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            image.replace_with(str(image.get("alt") or "图片缺失"))
+            continue
         filename = hashlib.sha256(data).hexdigest() + path.suffix.lower()
         (page.parent / filename).write_bytes(data)
         image["src"] = filename
@@ -69,7 +74,8 @@ def _copy_report(item: dict[str, Any], page: Path) -> None:
         href = str(link["href"])
         url = urlsplit(href)
         if url.path in {"paper.pdf", "./paper.pdf"} and not url.netloc and not url.scheme and public_pdf:
-            link["href"] = public_pdf + ("#" + url.fragment if url.fragment else "")
+            pinned = re.search(r"v[1-9][0-9]*$", public_pdf)
+            link["href"] = public_pdf + ("#" + url.fragment if pinned and url.fragment else "")
         elif not (href.startswith("#") or (url.scheme in {"https", "http"} and url.netloc) or url.scheme == "mailto"):
             link.attrs.pop("href", None)
             continue

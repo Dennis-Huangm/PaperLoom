@@ -43,3 +43,22 @@ def test_update_button_is_available_only_for_configured_library(tmp_path):
         config.write_text("output_dir: run\nmobile_reports_host: phone\n", encoding="utf-8")
         page = BeautifulSoup(client.get("/reports").text, "html.parser")
         assert page.select_one("#publish-mobile").get_text(strip=True) == "更新手机报告库"
+
+
+def test_legacy_report_with_missing_figure_and_unknown_version_remains_readable(tmp_path):
+    import json
+    root = tmp_path / "run"
+    report = add_report(root, "2026-09-01", "legacy")
+    meta = report / "metadata.json"
+    payload = json.loads(meta.read_text(encoding="utf-8"))
+    del payload["paper"]["version"]
+    meta.write_text(json.dumps(payload), encoding="utf-8")
+    (report / "report.html").write_text(
+        '<article><h1>Legacy</h1><img alt="Original chart" src="gone.jpg">'
+        '<a href="paper.pdf#page=5">PDF</a></article>', encoding="utf-8")
+    output = tmp_path / "site"
+    export_catalog(grouped_report_library(report_library(root)), output, {})
+    page = BeautifulSoup(next(output.glob("papers/*/index.html")).read_text(encoding="utf-8"), "html.parser")
+    assert page.h1.get_text() == "Legacy"
+    assert "Original chart" in page.article.get_text()
+    assert page.find("a", string="PDF")["href"] == "https://arxiv.org/pdf/2407.05600"
