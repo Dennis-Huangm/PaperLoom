@@ -138,7 +138,7 @@ def test_catalogs_hide_only_attempts_from_the_deleted_direction(workspace):
     shared = catalog["2411.00001"]
     assert shared["version"] == 1
     assert shared["directions"] == [{"id": "alpha", "name": "Alpha"}]
-    assert "Beta only paper" not in client.get("/reports").text
+    assert "Beta only paper" not in client.get("/reports?direction=").text
     assert "Beta shared paper" not in client.get("/").text
     reading = client.get("/api/reading/reports").json()["reports"]
     assert {row["paper"]["arxiv_id"] for row in reading} == set(catalog)
@@ -154,8 +154,8 @@ def test_catalogs_hide_only_attempts_from_the_deleted_direction(workspace):
                        follow_redirects=False).status_code == 303
     assert archived_shared.is_file() and archived_only.is_file()
     assert mutate(client, "beta", "restore").status_code == 303
-    assert "Beta only paper" in client.get("/reports").text
-    assert "Beta shared paper" in client.get("/reports").text
+    assert "Beta only paper" in client.get("/reports?direction=").text
+    assert "Beta shared paper" in client.get("/reports?direction=").text
 
 
 def test_backup_restore_preserves_the_direction_lifecycle(workspace):

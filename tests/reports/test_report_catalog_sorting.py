@@ -26,7 +26,7 @@ def seed(root: Path, name: str, aid: str, day: int, published: str, *,
 @pytest.fixture
 def catalog(tmp_path):
     config = tmp_path / "config.yaml"
-    config.write_text("output_dir: run\n", encoding="utf-8")
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
     # The newest generation can belong to an older paper version than the displayed report.
     oldest = seed(tmp_path, "a-old", "2407.00001", 1, "2024-07-03T00:30:00+08:00")
     seed(tmp_path, "a-new", "2407.00001", 3, "", version=2, profile="beta")
@@ -136,7 +136,7 @@ def test_recent_opens_reorder_papers_and_survive_new_versions(catalog, tmp_path)
 
 def test_report_open_history_survives_application_restart(tmp_path):
     config = tmp_path / "config.yaml"
-    config.write_text("output_dir: run\n", encoding="utf-8")
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
     seed(tmp_path, "first", "2407.00001", 1, "")
     seed(tmp_path, "second", "2407.00002", 2, "")
     with TestClient(create_app(config)) as first:
@@ -203,3 +203,32 @@ def test_recent_sort_uses_generation_order_for_equal_or_missing_open_times():
         {"report_id": "e", "latest_generated_at": "invalid"},
     ]
     assert [item["report_id"] for item in sort_report_library(reports, "opened_desc")] == ["b", "a", "d", "c", "e"]
+
+
+def test_manual_reading_record_survives_versions_and_direction_filters(catalog, tmp_path):
+    endpoint = "/api/reports/reading-record"
+    old = "2026-10-01/reports/a-old/report.html"
+    second = "2026-10-02/reports/b/report.html"
+    query = "sort=importance_desc&mark=unread"
+    assert catalog.post(endpoint, data={"report_id": second, "rating": 5}).json() == {"mark": "unread", "rating": 5}
+    assert catalog.get("/artifacts/" + second).status_code == 200
+    assert paper_order(catalog, query) == [2, 1, 4, 3]
+    assert catalog.post(endpoint, data={"report_id": old, "mark": "skimmed"}).json()["rating"] == 0
+    seed(tmp_path, "a-v3", "2407.00001v3", 22, "", version=3, profile="gamma")
+    assert paper_order(catalog, "direction=gamma&mark=skimmed") == [1]
+    assert paper_order(catalog, query) == [2, 4, 3]
+    assert catalog.post(endpoint, data={"report_id": second, "mark": "read"}).json()["rating"] == 5
+    assert catalog.post(endpoint, data={"report_id": second, "rating": 7}).status_code == 422
+    assert catalog.post(endpoint, data={"report_id": second, "rating": 0}).json() == {"mark": "read", "rating": 0}
+    assert catalog.get("/artifacts/report-marks.json").status_code == 404
+
+
+@pytest.mark.parametrize("content", ["{", "null", '{"paper:2407.00001":{"mark":"read","rating":"five"}}'])
+def test_corrupt_reading_record_keeps_catalog_accessible_and_original_file_intact(catalog, tmp_path, content):
+    path = tmp_path / "run" / "report-marks.json"
+    path.write_text(content, encoding="utf-8")
+    assert len(paper_order(catalog, "sort=importance_desc&mark=unread")) == 4
+    response = catalog.post("/api/reports/reading-record", data={
+        "report_id": "2026-10-02/reports/b/report.html", "rating": 2})
+    assert response.is_error
+    assert path.read_text(encoding="utf-8") == content

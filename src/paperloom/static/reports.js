@@ -59,6 +59,66 @@
   }
   const filters = document.querySelector('.report-refinements');
   filters?.addEventListener('change', event => event.target.form.requestSubmit());
+  const selection = history.state?.reportSelection;
+  if (Array.isArray(selection)) {
+    const {reportSelection, ...state} = history.state;
+    history.replaceState(state, '');
+    const selected = new Set(selection);
+    const choices = workspace.querySelectorAll('.report-selection');
+    choices.forEach(choice => { choice.checked = selected.has(choice.value); });
+    choices[0]?.dispatchEvent(new Event('change'));
+  }
+  let pendingSaves = 0;
+  let reloadAfterSave = false;
+  async function saveReadingRecord(control, field, value) {
+    const record = control.closest('.report-reading-record');
+    const select = record.querySelector('select');
+    const error = record.querySelector('.report-record-error');
+    const controls = record.querySelectorAll('select, button');
+    controls.forEach(input => { input.disabled = true; });
+    pendingSaves++;
+    error.hidden = true;
+    try {
+      const body = new URLSearchParams({report_id: record.closest('.report-row').dataset.reportId, [field]: value});
+      const response = await fetch('/api/reports/reading-record', {method: 'POST', body});
+      if (!response.ok) throw new Error('保存失败，请重试。');
+      const saved = await response.json();
+      record.dataset.mark = select.value = saved.mark;
+      record.dataset.rating = saved.rating;
+      record.querySelectorAll('.report-stars button').forEach(button => {
+        const stars = Number(button.dataset.rating);
+        if (stars === 0) button.hidden = saved.rating === 0;
+        else {
+          button.firstElementChild.textContent = stars <= saved.rating ? '★' : '☆';
+          button.setAttribute('aria-pressed', String(stars === saved.rating));
+        }
+      });
+      const markFilter = filters.querySelector('[name=mark]').value;
+      if ((markFilter && markFilter !== saved.mark) ||
+          (field === 'rating' && filters.querySelector('[name=sort]').value === 'importance_desc')) {
+        reloadAfterSave = true;
+      }
+    } catch {
+      select.value = record.dataset.mark;
+      error.textContent = '阅读记录保存失败，请重试。';
+      error.hidden = false;
+    } finally {
+      controls.forEach(input => { input.disabled = false; });
+      pendingSaves--;
+      if (reloadAfterSave && !pendingSaves) {
+        const selected = [...workspace.querySelectorAll('.report-selection:checked')].map(choice => choice.value);
+        history.replaceState({...history.state, reportSelection: selected}, '');
+        window.location.reload();
+      }
+    }
+  }
+  workspace.addEventListener('change', event => {
+    if (event.target.matches('.report-mark-pill select')) saveReadingRecord(event.target, 'mark', event.target.value);
+  });
+  workspace.addEventListener('click', event => {
+    const star = event.target.closest('.report-stars button');
+    if (star) saveReadingRecord(star, 'rating', star.dataset.rating);
+  });
   const panel = document.querySelector('#report-directory');
   const dialog = document.querySelector('#report-directory-dialog');
   const toggle = document.querySelector('#report-directory-toggle');

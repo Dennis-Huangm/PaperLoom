@@ -19,6 +19,8 @@ from ...papers.library import PaperLibraryStore
 from ...papers.paper_data import base_id
 from ...papers.reading_state import _locked
 from ...reports.mobile_publish import publish_mobile
+from ...reports.report_marks import READING_MARKS, ReportMarkStore
+from ...reports.report_visits import report_visit_key
 from ...reports.report_store import delete_selected_reports, iter_report_records
 from ...papers.activity import collect_activity
 from ..web_catalog import artifact_url, report_library, grouped_report_library, weekly_library
@@ -52,6 +54,21 @@ def register_routes(
         return grouped_report_library(reports, profile_names, incomplete_attempts=incomplete)
 
     publish_lock = Lock()
+    marks = ReportMarkStore(output_root)
+
+    @app.post("/api/reports/reading-record")
+    def update_reading_record(report_id: str = Form(...), mark: str | None = Form(None),
+                              rating: int | None = Form(None)) -> dict:
+        hidden = profiles.deleted_ids()
+        for record in iter_report_records(output_root, catalog=True):
+            if (record.report_id == report_id and record.html_path.is_file()
+                    and record.metadata.get("profile_id") not in hidden):
+                key = report_visit_key(str(record.paper.get("arxiv_id") or ""), report_id)
+                try:
+                    return marks.update(key, mark, rating)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(404, "该报告已移出报告库，请刷新列表")
 
     @app.post("/reports/publish-mobile")
     def publish_mobile_catalog() -> dict[str, int]:
@@ -79,20 +96,30 @@ def register_routes(
         )
 
     @app.get("/reports", response_class=HTMLResponse)
-    def reports(request: Request, q: str = "", direction: str = "", sort: str = "opened_desc") -> HTMLResponse:
+    def reports(request: Request, q: str = "", direction: str | None = None, sort: str = "opened_desc",
+                mark: str = "") -> HTMLResponse:
         sort = sort if sort in dict(REPORT_SORT_OPTIONS) else "opened_desc"
+        mark = mark if mark in READING_MARKS else ""
         current = current_config()
         all_items = visible_catalog(profiles.deleted_ids(), for_deletion=True)
-        directions = sorted(
-            {item["id"]: item["name"] for report in all_items for item in report["directions"]}.items(),
-            key=lambda item: item[1].casefold(),
-        )
+        if direction is None:
+            direction = current.profile_id
+        names = {item["id"]: item["name"] for report in all_items for item in report["directions"]}
+        if current.profile_id:
+            names[current.profile_id] = current.profile_name
+        directions = sorted(names.items(), key=lambda item: item[1].casefold())
         items = all_items
         if direction:
             items = [item for item in items if any(part["id"] == direction for part in item["directions"])]
         saved_papers = PaperLibraryStore(output_root, current.profile_id).all()
+        records = marks.snapshot()
         for item in items:
             item["in_library"] = str(item.get("arxiv_id") or "") in saved_papers
+            record = records.get(report_visit_key(item["arxiv_id"], item["report_id"]), {})
+            item["mark"] = record.get("mark", "unread")
+            item["rating"] = record.get("rating", 0)
+        if mark:
+            items = [item for item in items if item["mark"] == mark]
         if q.strip():
             needle = q.casefold().strip()
             items = [
@@ -104,10 +131,11 @@ def register_routes(
             request,
             "reports.html",
             context(request, "reports", reports=items, query=q, direction=direction,
+                    mark=mark, reading_marks=READING_MARKS,
                     directions=directions, mobile_enabled=bool(current.mobile_reports_host), catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
         )
 
-    def delete_selection(report_ids, tokens, q, direction, sort, *, expected_paper=None):
+    def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None):
         # Same lock order as direction deletion. Publishers serialize the final catalog change.
         with jobs.lock, _locked(profiles.root / "profiles.lock"):
             hidden = profiles.deleted_ids()
@@ -120,22 +148,23 @@ def register_routes(
                 raise HTTPException(409, str(exc)) from exc
             except OSError as exc:
                 raise HTTPException(500, str(exc)) from exc
-        query = urlencode({key: value for key, value in {"q": q, "direction": direction,
-                           "sort": sort if sort in dict(REPORT_SORT_OPTIONS) else ""}.items() if value})
+        query = urlencode({key: value for key, value in {"q": q, "direction": direction, "mark": mark if mark in READING_MARKS else "",
+                           "sort": sort if sort in dict(REPORT_SORT_OPTIONS) else ""}.items() if value or key == "direction"})
         return RedirectResponse(f"/reports?{query}" if query else "/reports", status_code=303)
 
     @app.post("/reports/delete")
     def delete_report(arxiv_id: str = Form(""), report_id: str = Form(...),
                       delete_tokens: list[str] = Form(default=[]), q: str = Form(""),
-                      direction: str = Form(""), sort: str = Form("")) -> RedirectResponse:
+                      direction: str = Form(""), sort: str = Form(""), mark: str = Form("")) -> RedirectResponse:
         if arxiv_id and (not ARXIV_ID_RE.fullmatch(arxiv_id) or base_id(arxiv_id) != arxiv_id):
             raise HTTPException(400, "无效的 arXiv ID")
-        return delete_selection([report_id], set(delete_tokens), q, direction, sort, expected_paper=arxiv_id)
+        return delete_selection([report_id], set(delete_tokens), q, direction, sort, mark, expected_paper=arxiv_id)
 
     @app.post("/reports/delete-batch")
     def delete_reports(report_ids: list[str] = Form(...), delete_tokens: list[str] = Form(default=[]),
-                       q: str = Form(""), direction: str = Form(""), sort: str = Form("")) -> RedirectResponse:
-        return delete_selection(report_ids, set(delete_tokens), q, direction, sort)
+                       q: str = Form(""), direction: str = Form(""), sort: str = Form(""),
+                       mark: str = Form("")) -> RedirectResponse:
+        return delete_selection(report_ids, set(delete_tokens), q, direction, sort, mark)
 
     @app.get("/generate", response_class=HTMLResponse)
     def generate(request: Request, history_page: int = 1) -> HTMLResponse:

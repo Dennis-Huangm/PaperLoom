@@ -38,7 +38,7 @@ const fs = require('node:fs');
 
   for (const width of [3840, 1920, 1440, 1200, 1100, 1024, 768, 390, 320]) {
     await page.setViewportSize({width, height: 1000});
-    await page.goto(base + '/reports');
+    await page.goto(base + '/reports?direction=');
     await matchingEntries(32);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overflow at ${width}`);
     if (width > 1100) {
@@ -80,7 +80,7 @@ const fs = require('node:fs');
   }
 
   await page.setViewportSize({width: 1440, height: 900});
-  await page.goto(base + '/reports');
+  await page.goto(base + '/reports?direction=');
   // Real page scrolling updates the directory without a directory click.
   await rows.nth(18).evaluate(node => node.scrollIntoView({block: 'start', behavior: 'instant'}));
   await page.waitForFunction(() => document.querySelectorAll('.report-directory-link')[18].getAttribute('aria-current') === 'location');
@@ -97,12 +97,12 @@ const fs = require('node:fs');
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.querySelector('#report-directory-dialog').contains(document.activeElement)), true);
   await page.setViewportSize({width: 1440, height: 900});
-  assert.equal(await drawer.evaluate(node => node.open), false);
+  await page.waitForFunction(() => !document.querySelector('#report-directory-dialog').open);
   assert.equal(await panel.isVisible(), true);
   assert.equal(await page.evaluate(() => document.body.classList.contains('report-directory-modal-open')), false);
 
   await page.emulateMedia({reducedMotion: 'no-preference'});
-  await page.goto(base + '/reports');
+  await page.goto(base + '/reports?direction=');
   await links.nth(20).click();
   await page.waitForFunction(() => {
     const row = document.querySelectorAll('.report-row')[20];
@@ -112,7 +112,7 @@ const fs = require('node:fs');
   await page.emulateMedia({reducedMotion: 'reduce'});
 
   // Bulk selection remains separate from navigation and survives directory clicks.
-  await page.goto(base + '/reports');
+  await page.goto(base + '/reports?direction=');
   await rows.first().locator('.report-selection').check();
   await links.nth(2).click();
   assert.equal(await page.locator('#report-selection-count').textContent(), '已选择 1 篇');
@@ -120,6 +120,26 @@ const fs = require('node:fs');
   await page.locator('#report-select-all').check();
   assert.equal(await page.locator('#report-selection-count').textContent(), '已选择 32 篇');
   await page.locator('#report-selection-clear').click();
+
+  // Reordering a rated paper preserves other bulk selections through the reload.
+  await page.getByLabel('排序', {exact: true}).selectOption('importance_desc');
+  await page.waitForURL(url => url.searchParams.get('sort') === 'importance_desc');
+  const selectedId = await rows.first().getAttribute('data-report-id');
+  await rows.first().locator('.report-selection').check();
+  const ratedId = await rows.nth(4).getAttribute('data-report-id');
+  await rows.nth(4).getByRole('button', {name: '5 星', exact: true}).click();
+  await page.waitForFunction(id => document.querySelector('.report-row').dataset.reportId === id, ratedId);
+  assert.equal(await page.locator('.report-selection:checked').inputValue(), selectedId);
+  assert.equal(await page.locator('#report-selection-count').textContent(), '已选择 1 篇');
+  await matchingEntries(32);
+
+  await page.getByLabel('按阅读标记筛选').selectOption('unread');
+  await page.waitForURL(url => url.searchParams.get('mark') === 'unread');
+  await rows.first().locator('.report-mark-pill select').selectOption('to_study');
+  await page.waitForFunction(() => document.querySelectorAll('.report-row').length === 31);
+  await matchingEntries(31);
+  await page.getByLabel('按阅读标记筛选').selectOption('');
+  await page.waitForURL(url => url.searchParams.get('mark') === '');
 
   for (const [order, firstId] of [
     ['added_asc', '2608.02008'], ['added_desc', '2608.01977'],
@@ -158,7 +178,7 @@ const fs = require('node:fs');
 
   // Titles containing markup remain text; anchors also work with JS disabled.
   const plain = await browser.newPage({javaScriptEnabled: false, viewport: {width: 1440, height: 900}});
-  await plain.goto(base + '/reports');
+  await plain.goto(base + '/reports?direction=');
   assert.equal(await plain.locator('.report-directory-list script').count(), 0);
   await plain.locator('.report-directory-link').nth(20).click();
   assert.match(plain.url(), /#report-entry-21$/);

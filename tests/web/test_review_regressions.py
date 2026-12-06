@@ -159,7 +159,7 @@ def test_report_artifact_has_csp_and_regeneration_keeps_selected_version(web_con
     assert "script-src 'self'" in page.headers['content-security-policy']
     assert 'data-profile-id="alpha"' in page.text
     assert 'data-report-id="' + report_id + '"' in page.text
-    assert '摘要级回退' in client.get('/reports').text
+    assert '摘要级回退' in client.get('/reports?direction=').text
     captured = []
     def run(self, aid, snapshot=None):
         captured.append(snapshot.version)

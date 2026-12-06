@@ -183,7 +183,7 @@ def test_obsidian_links_use_uri_encoding_on_collection_and_report_pages(workspac
         expected = str(moved.resolve())
         state = client.get('/api/collection', params={'arxiv_id': '2609.00001v2'}).json()
         assert unquote(urlsplit(state['links']['obsidian']).query.removeprefix('path=')) == expected
-        for route in ('/collection?arxiv_id=2609.00001v2', '/reports'):
+        for route in ('/collection?arxiv_id=2609.00001v2', '/reports?direction='):
             page = BeautifulSoup(client.get(route).text, 'html.parser')
             link = page.select_one('a[href^="obsidian://open?"]')
             assert link is not None

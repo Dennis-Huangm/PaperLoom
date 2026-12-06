@@ -14,7 +14,7 @@ from paperloom.web.web_catalog import grouped_report_library, report_library
 
 
 def deletion_rows(client):
-    page = BeautifulSoup(client.get("/reports").text, "html.parser")
+    page = BeautifulSoup(client.get("/reports?direction=").text, "html.parser")
     return [{key: form.select_one(f'[name="{name}"]')["value"]
              for key, name in (("arxiv_id", "arxiv_id"), ("report_id", "report_id"), ("delete_token", "delete_tokens"))}
             for form in page.select(".report-delete-form")]
@@ -49,6 +49,30 @@ def test_report_catalog_has_one_row_per_id_and_all_directions(tmp_path):
     assert paper["directions"] == [{"id": "alpha", "name": "方向 A"}, {"id": "beta", "name": "方向 B"}]
 
 
+def test_report_direction_defaults_to_active_and_respects_all(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
+    add_report(tmp_path / "run", "2026-09-01", "first", profile_id="alpha")
+    app = create_app(config)
+    with TestClient(app) as client:
+        def page(url):
+            return BeautifulSoup(client.get(url).text, "html.parser")
+
+        opening = page("/reports")
+        assert opening.select_one('select[name="direction"] option[selected]')["value"] == "alpha"
+        assert len(opening.select(".report-row")) == 1
+        app.state.profiles.save({"id": "beta", "name": "方向 B"})
+        app.state.profiles.activate("beta")
+        empty = page("/reports")
+        assert empty.select_one('select[name="direction"] option[selected]').get_text() == "方向 B"
+        assert not empty.select(".report-row")
+        searched = page("/reports?q=Paper&sort=added_asc&direction=")
+        cleared = page(searched.select_one('[aria-label="清除搜索"]')["href"])
+        for result in (searched, cleared):
+            assert result.select_one('select[name="direction"] option[selected]')["value"] == ""
+            assert len(result.select(".report-row")) == 1
+
+
 def test_reports_page_filters_by_direction_and_deletes_all_attempts(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text("output_dir: run\ndiscovery:\n  interest_description: fixture\n", encoding="utf-8")
@@ -64,7 +88,7 @@ def test_reports_page_filters_by_direction_and_deletes_all_attempts(tmp_path):
         while app.state.jobs.get(completed.id).status in {"queued", "running"} and time.monotonic() < deadline:
             time.sleep(.01)
         assert app.state.jobs.get(completed.id).result_url
-        page = BeautifulSoup(client.get("/reports").text, "html.parser")
+        page = BeautifulSoup(client.get("/reports?direction=").text, "html.parser")
         assert len(page.select(".report-row")) == 2
         assert {x.get_text(strip=True) for x in page.select(".report-direction")} >= {"方向 A", "方向 B"}
         filtered = BeautifulSoup(client.get("/reports?direction=beta").text, "html.parser")
@@ -77,7 +101,7 @@ def test_reports_page_filters_by_direction_and_deletes_all_attempts(tmp_path):
         assert deleted.status_code == 303
         assert not old.exists() and not new.exists() and other.exists()
         assert app.state.jobs.get(completed.id).result_url is None
-        assert len(BeautifulSoup(client.get("/reports").text, "html.parser").select(".report-row")) == 1
+        assert len(BeautifulSoup(client.get("/reports?direction=").text, "html.parser").select(".report-row")) == 1
 
 
 def test_report_delete_rejects_invalid_id(tmp_path):

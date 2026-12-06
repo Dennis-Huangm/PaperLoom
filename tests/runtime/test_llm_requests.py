@@ -10,12 +10,23 @@ from paperloom.config import AppConfig, LLMConfig
 from paperloom.runtime.model_access.llm import LLMClient
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
-from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint
+from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint, request_stage
 from paperloom.runtime.model_access.model_budget import ModelBudgetExceeded, model_request_budget
 from paperloom.runtime.jobs.task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 
 
-def completion():
+def stream_events(finish="stop", parts=("streamed answer",)):
+    deltas = [({"content": part}, None) for part in parts]
+    for delta, reason in [*deltas, ({}, finish)]:
+        data = {"id": "reply", "created": 0, "model": "test", "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+        yield ("data: " + json.dumps(data) + "\n\n").encode()
+    yield b"data: [DONE]\n\n"
+
+
+def completion(request=None):
+    if request is not None and json.loads(request.content).get("stream"):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events()))
     return httpx.Response(200, json={
         "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
         "choices": [{"index": 0, "finish_reason": "stop",
@@ -107,7 +118,7 @@ def test_only_explicitly_unsupported_parameter_is_removed(offline_llm, parameter
             return httpx.Response(400, json={"error": {
                 "message": f"Unsupported parameter: {parameter}",
                 "param": parameter, "code": "unsupported_parameter"}})
-        return completion()
+        return completion(request)
 
     llm, requests, _ = offline_llm(respond)
     assert llm.chat("system", "paper", json_mode=True) == "complete report"
@@ -118,7 +129,7 @@ def test_only_explicitly_unsupported_parameter_is_removed(offline_llm, parameter
 
 
 def test_long_generation_keeps_explicit_read_timeout(offline_llm):
-    llm, requests, _ = offline_llm(lambda request: completion(), LLMConfig(request_timeout_seconds=720))
+    llm, requests, _ = offline_llm(completion, LLMConfig(request_timeout_seconds=720))
     assert llm.chat("system", "paper") == "complete report"
     assert requests[0].extensions["timeout"] == {
         "connect": 5.0, "read": 720.0, "write": 60.0, "pool": 5.0}
@@ -133,14 +144,9 @@ def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm,
         if replies == 1:
             return httpx.Response(524)
         if replies > 2:
-            return completion()
+            return completion(request)
         assert json.loads(request.content).get("stream") is True
-        events = []
-        for delta, reason in [({"role": "assistant", "content": "streamed answer"}, None), ({}, finish)]:
-            events.append("data: " + json.dumps({"id": "reply", "created": 0, "model": "test",
-                "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}))
-        return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                              text="\n\n".join([*events, "data: [DONE]", ""]))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events(finish)))
     config = AppConfig(output_dir=str(tmp_path))
     config.llm.report_output_limit = 32768
     llm, requests, _ = offline_llm(respond, config.llm)
@@ -156,7 +162,101 @@ def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm,
                 reporter.generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
             assert not (checkpoint.root / "chunk-1.json").exists()
     assert len(requests) == (3 if finish == "stop" else 2)
+    assert not json.loads(requests[0].content).get("stream")
     assert all(json.loads(r.content)["max_tokens"] == 32768 for r in requests)
+
+
+@pytest.mark.parametrize("failure", ["524", "stream_unsupported", "stream_message", "stream_event", "disconnect_before_content"])
+def test_final_synthesis_retry_transport(offline_llm, failure):
+    class EmptyStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b": keepalive\n\n"
+            raise httpx.ReadError("connection reset")
+
+    def respond(request):
+        if len(requests) == 1:
+            if failure == "524":
+                return httpx.Response(524)
+            if failure == "stream_unsupported":
+                return httpx.Response(400, json={"error": {"param": "stream", "code": "unsupported_parameter"}})
+            if failure == "stream_message":
+                return httpx.Response(400, json={"error": {"message": "This model does not support streaming"}})
+            if failure == "stream_event":
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      content=b'data: {"error":{"param":"stream","code":"unsupported_parameter"}}\n\n')
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=EmptyStream())
+        return completion(request)
+
+    llm, requests, _ = offline_llm(respond, LLMConfig(report_output_limit=32768))
+    with request_stage("report"):
+        result = llm.chat("system", "paper")
+    streaming_retry = failure in {"524", "disconnect_before_content"}
+    assert result == ("streamed answer" if streaming_retry else "complete report")
+    payloads = [json.loads(req.content) for req in requests]
+    assert [p.get("stream", False) for p in payloads] == [True, streaming_retry]
+    assert [p["max_tokens"] for p in payloads] == [32768, 32768]
+
+
+def test_final_synthesis_accepts_complete_json_from_gateway_ignoring_stream(offline_llm):
+    llm, requests, _ = offline_llm(lambda request: completion())
+    with request_stage("report"):
+        assert llm.chat("system", "paper") == "complete report"
+    assert [json.loads(req.content).get("stream") for req in requests] == [True]
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "eof", "provider_error"])
+def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, ending):
+    class PartialStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield next(stream_events())
+            if ending == "disconnect":
+                raise httpx.ReadError("connection reset")
+            if ending == "provider_error":
+                yield b'data: {"error":{"message":"upstream error"}}\n\n'
+
+    def respond(request):
+        if len(requests) == 2:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PartialStream())
+        return completion(request)
+
+    config = AppConfig(output_dir=str(tmp_path))
+    llm, requests, _ = offline_llm(respond, config.llm)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    reporter = ReportGenerator(llm, config.llm)
+    args = (paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+    with bind_report_checkpoint(checkpoint):
+        with pytest.raises(RuntimeError, match="手动继续"):
+            reporter.generate(*args)
+        assert len(requests) == 2
+        assert (checkpoint.root / "chunk-1.json").is_file()
+        assert not (checkpoint.root / "report.json").exists()
+        assert "streamed answer" in reporter.generate(*args)
+    assert (checkpoint.root / "report.json").is_file()
+    assert [json.loads(req.content).get("stream", False) for req in requests] == [False, True, True]
+
+
+@pytest.mark.parametrize("finish", ["stop", "length"])
+@pytest.mark.parametrize("disconnect_after_finish", [False, True])
+def test_final_synthesis_validates_multi_part_output(offline_llm, finish, disconnect_after_finish):
+    class FinalStream(httpx.SyncByteStream):
+        def __iter__(self):
+            events = list(stream_events(finish, parts=("first ", "second")))
+            yield from events[:-1]
+            if disconnect_after_finish:
+                raise httpx.ReadError("connection reset after finish")
+            yield events[-1]
+
+    response = httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=FinalStream())
+    llm, requests, _ = offline_llm(lambda request: response)
+    with request_stage("report"):
+        if finish == "stop":
+            assert llm.chat("system", "paper") == "first second"
+        else:
+            with pytest.raises(RuntimeError, match="最终整合达到输出上限"):
+                llm.chat("system", "paper")
+    assert len(requests) == 1
 
 
 def test_report_limit_preserved_when_service_requires_completion_token_parameter(offline_llm):
@@ -164,7 +264,7 @@ def test_report_limit_preserved_when_service_requires_completion_token_parameter
         if "max_tokens" in json.loads(request.content):
             return httpx.Response(400, json={"error": {"param": "max_tokens", "code": "unsupported_parameter",
                                   "message": "Use max_completion_tokens instead."}})
-        return completion()
+        return completion(request)
     config = LLMConfig(report_output_limit=8192)
     llm, requests, _ = offline_llm(respond, config)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
@@ -185,7 +285,7 @@ def test_rate_limit_obeys_retry_after_without_unbounded_wait(offline_llm, retry_
         if count == 1:
             return httpx.Response(429, headers={"retry-after": retry_after},
                                   json={"error": {"message": "busy"}})
-        return completion()
+        return completion(request)
 
     llm, requests, sleeps = offline_llm(respond)
     if retry_after == "3":
@@ -198,7 +298,7 @@ def test_rate_limit_obeys_retry_after_without_unbounded_wait(offline_llm, retry_
 
 
 def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(offline_llm, tmp_path):
-    llm, requests, _ = offline_llm(lambda request: completion())
+    llm, requests, _ = offline_llm(completion)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
@@ -211,6 +311,7 @@ def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(
     assert [record["event"] for record in records] == ["started", "finished", "started", "finished"]
     assert len(events) == len(requests) == 2
     assert [event["stage"] for event in events] == ["chunk-1", "report"]
+    assert [json.loads(request.content).get("stream", False) for request in requests] == [False, True]
     assert all(event["outcome"] == "success" and event["elapsed_seconds"] >= 0 for event in events)
     assert "private-paper-text" not in raw and "offline-test-key" not in raw and "offline.test" not in raw
 
@@ -288,7 +389,7 @@ def test_completed_response_survives_inflight_cancellation(offline_llm, tmp_path
     def respond(request):
         nonlocal cancelled
         cancelled = True
-        return completion()
+        return completion(request)
 
     llm, requests, _ = offline_llm(respond)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
@@ -356,7 +457,7 @@ def test_server_can_disable_transient_retries(offline_llm):
 
 
 def test_cancelled_task_does_not_send_or_consume_budget(offline_llm):
-    llm, requests, _ = offline_llm(lambda request: completion())
+    llm, requests, _ = offline_llm(completion)
     hooks = TaskHooks(lambda *args: None, lambda *args: None, lambda: True)
     with bind_task_hooks(hooks), model_request_budget(1) as budget, pytest.raises(TaskCancelled):
         llm.chat("system", "paper")
@@ -364,7 +465,7 @@ def test_cancelled_task_does_not_send_or_consume_budget(offline_llm):
 
 
 def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, tmp_path):
-    llm, requests, _ = offline_llm(lambda request: completion())
+    llm, requests, _ = offline_llm(completion)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
@@ -372,5 +473,5 @@ def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, t
     with bind_report_checkpoint(checkpoint):
         result = ReportGenerator(llm, config.llm).generate(
             paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
-    assert "complete report" in result and len(requests) == 2
+    assert "streamed answer" in result and len(requests) == 2
     assert (checkpoint.root / "report.json").is_file()

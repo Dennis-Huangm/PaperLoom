@@ -14,7 +14,7 @@
       <div class="report-query">
         <i class="fas fa-search" aria-hidden="true"></i>
         <input type="search" name="q" value="{{ query }}" placeholder="搜索标题、作者或 arXiv ID" aria-label="标题、作者或 arXiv ID">
-        {% if query %}<a href="/reports?sort={{ sort|default('opened_desc') }}{% if direction %}&amp;direction={{ direction|urlencode }}{% endif %}" aria-label="清除搜索"><i class="fas fa-times" aria-hidden="true"></i></a>{% endif %}
+        {% if query %}<a href="/reports?sort={{ sort|default('opened_desc') }}&amp;direction={{ direction|urlencode }}{% if mark %}&amp;mark={{ mark }}{% endif %}" aria-label="清除搜索"><i class="fas fa-times" aria-hidden="true"></i></a>{% endif %}
       </div>
       <button class="button secondary report-search-submit" type="submit">搜索</button>
     </div>
@@ -24,8 +24,15 @@
         <i class="fas fa-layer-group" aria-hidden="true"></i>
         <select name="direction" aria-label="按研究方向筛选">
           <button type="button"><selectedcontent></selectedcontent></button>
-          <option value="">全部方向</option>
+          <option value="" {% if not direction %}selected{% endif %}>全部方向</option>
           {% for id, name in directions %}<option value="{{ id }}" {% if id == direction %}selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="report-filter report-mark-filter">
+        <i class="fas fa-book-reader" aria-hidden="true"></i>
+        <select name="mark" aria-label="按阅读标记筛选">
+          <option value="">全部阅读标记</option>
+          {% for value, label in reading_marks.items() %}<option value="{{ value }}" {% if value == mark %}selected{% endif %}>{{ label }}</option>{% endfor %}
         </select>
       </div>
       <div class="report-filter report-sort-filter">
@@ -54,7 +61,7 @@
           <span class="report-directory-copy"><strong>{{ report.title }}</strong><small>{{ report.arxiv_id }}{% if report.version %} · v{{ report.version }}{% endif %}</small></span>
         </a>
         {% else %}
-        <p class="report-directory-empty">没有匹配的论文。{% if query or direction %}试试调整搜索词或研究方向。{% else %}生成报告后即可在这里查找。{% endif %}</p>
+        <p class="report-directory-empty">没有匹配的论文。{% if query or direction or mark %}试试调整搜索词或筛选条件。{% else %}生成报告后即可在这里查找。{% endif %}</p>
         {% endfor %}
       </nav>
     </aside>
@@ -64,6 +71,7 @@
   <form id="report-bulk-delete-form" class="report-bulk-toolbar" action="/reports/delete-batch" method="post">
     <input type="hidden" name="q" value="{{ query }}">
     <input type="hidden" name="direction" value="{{ direction }}">
+    <input type="hidden" name="mark" value="{{ mark }}">
     <input type="hidden" name="sort" value="{{ sort }}">
     <label class="report-select-all"><input type="checkbox" id="report-select-all">全选当前列表</label>
     <span id="report-selection-count" role="status" aria-live="polite">已选择 0 篇</span>
@@ -72,7 +80,7 @@
   </form>
   {% endif %}
   <section class="report-table" aria-label="本地报告列表">
-    <header><span>论文</span><span>出版与依据</span><span>最近生成日期</span><span>操作</span></header>
+    <header><span>论文</span><span>出版与依据</span><span>阅读记录</span><span>最近生成日期</span><span>操作</span></header>
     {% for report in reports %}
     <article class="report-row" id="report-entry-{{ loop.index }}" data-report-id="{{ report.report_id }}" tabindex="-1" aria-labelledby="report-title-{{ loop.index }}">
       <div class="report-paper">
@@ -92,6 +100,24 @@
           <span>原文摘录 <b>{{ report.evidence.validated_citations }}</b> 条 · <b>{{ report.evidence.cited_pages|length }}</b> 页</span>
         </div>{% endif %}
       </div>
+      <div class="report-reading-record" data-mark="{{ report.mark }}" data-rating="{{ report.rating }}">
+        <label class="report-mark-pill">
+          <i class="mark-icon fas fa-thumbtack" aria-hidden="true"></i>
+          <i class="mark-icon fas fa-search" aria-hidden="true"></i>
+          <i class="mark-icon far fa-bookmark" aria-hidden="true"></i>
+          <i class="mark-icon fas fa-book-open" aria-hidden="true"></i>
+          <i class="mark-icon fas fa-check-circle" aria-hidden="true"></i>
+          <i class="mark-icon fas fa-book-reader" aria-hidden="true"></i>
+          <select aria-label="阅读标记：{{ report.title }}">
+            {% for value, label in reading_marks.items() %}<option value="{{ value }}" {% if value == report.mark %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <div class="report-stars" role="group" aria-label="重要程度：{{ report.title }}">
+          {% for star in range(1, 6) %}<button type="button" data-rating="{{ star }}" aria-label="{{ star }} 星" aria-pressed="{{ 'true' if star == report.rating else 'false' }}" title="{{ star }} 星"><span aria-hidden="true">{{ '★' if star <= report.rating else '☆' }}</span></button>{% endfor %}
+          <button type="button" class="clear-rating" data-rating="0" aria-label="清空评分" title="清空评分" {% if not report.rating %}hidden{% endif %}>×</button>
+        </div>
+        <small class="report-record-error" role="alert" hidden></small>
+      </div>
       <time datetime="{{ report.latest_generated_at }}">{{ report.latest_generated_at[:10] if report.latest_generated_at else '未知' }}</time>
       <div class="report-actions">
         <div class="report-action-column">
@@ -103,7 +129,7 @@
           {% endif %}
           <a href="/collection?arxiv_id={{ report.arxiv_id|urlencode }}&amp;origin=report&amp;report_id={{ report.report_id|urlencode }}"><i class="fas fa-exchange-alt" aria-hidden="true"></i>收录与同步</a>
           {% for target, url in collection_links(report.arxiv_id).items() %}<a href="{{ url }}"><i class="{{ 'fas fa-gem' if target == 'obsidian' else 'fas fa-book' }}" aria-hidden="true"></i>打开 {{ 'Obsidian' if target == 'obsidian' else 'Zotero' }}</a>{% endfor %}
-          {% if catalog_ready %}<form class="report-delete-form report-action-delete" action="/reports/delete" method="post"><input type="hidden" name="delete_tokens" value="{{ report.delete_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>删除报告</button></form>{% endif %}
+          {% if catalog_ready %}<form class="report-delete-form report-action-delete" action="/reports/delete" method="post"><input type="hidden" name="delete_tokens" value="{{ report.delete_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="mark" value="{{ mark }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>删除报告</button></form>{% endif %}
         </div>
         <div class="report-action-column">
           {% if report.version %}<form class="job-form report-action-regenerate" action="/api/jobs/report" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}v{{ report.version }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="fas fa-redo" aria-hidden="true"></i>{% if report.report_quality == 'abstract' %}补生成全文报告{% else %}重新生成此版本{% endif %}</button></form>{% endif %}
@@ -115,7 +141,7 @@
     {% endfor %}
   </section>
   {% else %}
-  <section class="empty-state"><i class="far fa-folder-open" aria-hidden="true"></i><h1>没有匹配的报告</h1><p>{% if query or direction %}换个搜索词或研究方向试试。{% else %}输入 arXiv ID 后即可生成第一份完整报告。{% endif %}</p><a class="button primary" href="/generate">生成报告</a></section>
+  <section class="empty-state"><i class="far fa-folder-open" aria-hidden="true"></i><h1>没有匹配的报告</h1><p>{% if query or direction or mark %}换个搜索词或筛选条件试试。{% else %}输入 arXiv ID 后即可生成第一份完整报告。{% endif %}</p><a class="button primary" href="/generate">生成报告</a></section>
   {% endif %}
     </div>
   </div>

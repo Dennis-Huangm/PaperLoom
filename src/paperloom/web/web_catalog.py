@@ -22,6 +22,7 @@ from ..versions.version_catalog import tracking_snapshot
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 REPORT_SORT_OPTIONS = (
     ("opened_desc", "最近打开"),
+    ("importance_desc", "重要程度：从高到低"),
     ("added_desc", "报告生成时间：从新到旧"),
     ("added_asc", "报告生成时间：从旧到新"),
     ("published_desc", "论文发表时间：从新到旧"),
@@ -39,6 +40,9 @@ def _catalog_datetime(value: Any) -> datetime | None:
 
 def sort_report_library(reports: list[dict[str, Any]], order: str) -> list[dict[str, Any]]:
     """Keep unknown dates last in both directions, with deterministic ties."""
+    if order == "importance_desc":
+        return sorted(sort_report_library(reports, "opened_desc"),
+                      key=lambda item: item.get("rating", 0), reverse=True)
     if order == "opened_desc":
         # Use the latest report generation for unopened papers and tied visits.
         by_generation = sort_report_library(reports, "added_desc")

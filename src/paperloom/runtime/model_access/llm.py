@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIError, APIStatusError, OpenAI
+from openai.types.chat import ChatCompletion
 
 from ...config import LLMConfig
 from ...papers.models import Paper
@@ -29,28 +30,48 @@ class ReportOutputError(RuntimeError):
     """The report step did not receive a complete answer."""
 
 
+def _completion_fields(response: ChatCompletion):
+    choice = response.choices[0] if response.choices else None
+    if choice is None:
+        return "", None, response.usage
+    return choice.message.content or "", choice.finish_reason, response.usage
+
+
 def _read_completion(client, kwargs, *, stream):
     if not stream:
-        response = client.chat.completions.create(**kwargs)
-        choice = response.choices[0] if response.choices else None
-        if choice is None:
-            return "", None, response.usage
-        return choice.message.content or "", choice.finish_reason, response.usage
+        return _completion_fields(client.chat.completions.create(**kwargs))
     parts = []
     reason = usage = None
     with client.chat.completions.create(**kwargs, stream=True) as events:
-        for event in events:
-            task_checkpoint()
-            usage = event.usage or usage
-            for choice in event.choices:
-                if choice.index == 0:
-                    parts.append(choice.delta.content or "")
-                    reason = choice.finish_reason or reason
+        try:
+            # Some compatible gateways ignore stream=true and send a complete JSON response.
+            media_type = events.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if media_type == "application/json":
+                events.response.read()
+                return _completion_fields(ChatCompletion(**events.response.json()))
+            for event in events:
+                task_checkpoint()
+                usage = event.usage or usage
+                for choice in event.choices:
+                    if choice.index == 0:
+                        if choice.delta.content:
+                            parts.append(choice.delta.content)
+                        reason = choice.finish_reason or reason
+        except (httpx.TransportError, APIError) as exc:
+            if reason and isinstance(exc, httpx.TransportError):
+                return "".join(parts), reason, usage
+            if parts and current_request_stage() == "report":
+                raise ReportOutputError("最终整合传输中断，已收到部分正文。可手动继续全文分析。") from exc
+            if isinstance(exc, httpx.TransportError) and current_request_stage() == "report":
+                raise APIConnectionError(request=events.response.request) from exc
+            raise
     return "".join(parts), reason, usage
 
 
-def _unsupported_parameter(exc: APIStatusError, kwargs: dict) -> str | None:
-    if exc.status_code not in {400, 422} or not isinstance(exc.body, dict):
+def _unsupported_parameter(exc: APIError, kwargs: dict) -> str | None:
+    if isinstance(exc, APIStatusError) and exc.status_code not in {400, 422}:
+        return None
+    if not isinstance(exc.body, dict):
         return None
     body = exc.body.get("error", exc.body)
     if not isinstance(body, dict):
@@ -59,8 +80,9 @@ def _unsupported_parameter(exc: APIStatusError, kwargs: dict) -> str | None:
     unsupported = body.get("code") in {"unsupported_parameter", "unsupported_value", "unknown_parameter"} or re.search(
         r"unsupported|not supported|does not support|not support|not allowed|unknown parameter|unrecognized request argument", message)
     if unsupported:
-        for parameter in ("temperature", "response_format", "max_tokens"):
-            matches = body.get("param") == parameter if body.get("param") else re.search(rf"\b{parameter}\b", message)
+        for parameter in ("temperature", "response_format", "max_tokens", "stream"):
+            pattern = r"\bstream(?:ing)?\b" if parameter == "stream" else rf"\b{parameter}\b"
+            matches = body.get("param") == parameter if body.get("param") else re.search(pattern, message)
             if parameter in kwargs and matches:
                 return parameter
     return None
@@ -100,7 +122,7 @@ class LLMClient:
         report_text = report_text_stage(stage)
         if report_text and self.config.report_output_limit is not None:
             kwargs["max_tokens"] = self.config.report_output_limit
-        stream = False
+        stream = stage == "report"
         for attempt in range(1, (1 if single_attempt else 2) + 1):
             task_checkpoint()
             if budget is not None:
@@ -114,12 +136,12 @@ class LLMClient:
             outcome = "interrupted"
             status = None
             delay = 0.0
-            diagnostics = {}
+            diagnostics = {"stream": stream} if report_text else {}
             try:
                 content, reason, usage = _read_completion(client, kwargs, stream=stream)
                 if report_text:
-                    diagnostics = {"finish_reason": reason, "output_limit": self.config.report_output_limit,
-                                   "stream": stream, "completion_tokens": usage.completion_tokens if usage else None}
+                    diagnostics.update(finish_reason=reason, output_limit=self.config.report_output_limit,
+                                       completion_tokens=usage.completion_tokens if usage else None)
                     if stage == TABLE_ORGANIZATION_STAGE:
                         label = "表格整理"
                     else:
@@ -128,6 +150,8 @@ class LLMClient:
                         hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
                         raise ReportOutputError(f"{label}达到输出上限{hint}")
                     if reason != "stop" or not content.strip():
+                        if stage == "report" and content and not reason:
+                            raise ReportOutputError("最终整合未收到结束标记，已收到部分正文。可手动继续全文分析。")
                         raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}）。")
                     if stage == TABLE_ORGANIZATION_STAGE:
                         # A gateway can report stop even for a partial JSON string.
@@ -135,15 +159,19 @@ class LLMClient:
                         extract_json_object(content)
                 outcome = "success"
                 return content
-            except (APIConnectionError, APIStatusError) as exc:
+            except APIError as exc:
                 outcome = type(exc).__name__
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
-                stream = report_text and status == 524
-                parameter = _unsupported_parameter(exc, kwargs) if isinstance(exc, APIStatusError) else None
-                transient = isinstance(exc, APIConnectionError) or exc.status_code in {408, 409, 429} or exc.status_code >= 500
+                sent = {**kwargs, "stream": True} if stream else kwargs
+                parameter = _unsupported_parameter(exc, sent)
+                transient = isinstance(exc, APIConnectionError) or (
+                    status is not None and (status in {408, 409, 429} or status >= 500)
+                )
                 if single_attempt or attempt == 2 or not (transient or parameter):
                     raise
-                if parameter == "max_tokens":
+                if parameter == "stream":
+                    stream = False
+                elif parameter == "max_tokens":
                     kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
                 elif parameter:
                     kwargs.pop(parameter)
@@ -151,6 +179,8 @@ class LLMClient:
                     delay = _retry_delay(exc)
                     if delay is None:
                         raise
+                    if report_text and status == 524:
+                        stream = True
             except BaseException as exc:
                 outcome = type(exc).__name__
                 raise

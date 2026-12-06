@@ -626,9 +626,9 @@ def test_dashboard_marks_existing_report_and_uses_chinese_summary(tmp_path: Path
 
     with TestClient(app) as client:
         response = client.get("/")
-        reports_before = client.get("/reports")
+        reports_before = client.get("/reports?direction=")
         added = client.post("/api/library/add", data={"arxiv_id": "2407.05600"})
-        reports_after = client.get("/reports")
+        reports_after = client.get("/reports?direction=")
         library = client.get("/library")
 
     assert response.status_code == 200

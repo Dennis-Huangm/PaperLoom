@@ -53,6 +53,7 @@ def test_legacy_report_with_missing_figure_and_unknown_version_remains_readable(
     payload = json.loads(meta.read_text(encoding="utf-8"))
     del payload["paper"]["version"]
     meta.write_text(json.dumps(payload), encoding="utf-8")
+    (report / "report.md").write_bytes(b"\xff")
     (report / "report.html").write_text(
         '<article><h1>Legacy</h1><img alt="Original chart" src="gone.jpg">'
         '<a href="paper.pdf#page=5">PDF</a></article>', encoding="utf-8")

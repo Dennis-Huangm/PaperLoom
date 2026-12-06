@@ -28,7 +28,7 @@ const assert = require('node:assert/strict');
     };
     const waitFirst = async id => page.waitForFunction(id => document.querySelector('.report-row').dataset.reportId === id, id);
 
-    await page.goto(base + '/reports');
+    await page.goto(base + '/reports?direction=');
     const original = await order();
     assert.equal(original.length, 32);
     assert.equal(await page.getByLabel('排序', {exact: true}).inputValue(), 'opened_desc');
@@ -47,7 +47,7 @@ const assert = require('node:assert/strict');
     let hold = true;
     const staleCaptured = new Promise(resolve => { captured = resolve; });
     const releaseStale = new Promise(resolve => { release = resolve; });
-    await page.route('**/reports', async route => {
+    await page.route('**/reports?direction=', async route => {
       const response = await route.fetch();
       if (hold) {
         hold = false;
@@ -68,7 +68,7 @@ const assert = require('node:assert/strict');
     await returnToList();
     release();
     await waitFirst(first);
-    await page.unroute('**/reports');
+    await page.unroute('**/reports?direction=');
     assert.deepEqual(await order(), [first, ...original.filter(id => id !== first)]);
     assert.equal(await rowFor(original[20]).locator('.report-selection').isChecked(), true);
     assert.equal(await page.locator('#report-selection-count').textContent(), '已选择 1 篇');
@@ -104,7 +104,7 @@ const assert = require('node:assert/strict');
     await waitFirst(first);
     await syncDirectory();
 
-    await page.goto(base + '/reports');
+    await page.goto(base + '/reports?direction=');
     await waitFirst(first);
     assert.equal(await page.getByLabel('排序', {exact: true}).inputValue(), 'opened_desc');
     await page.getByLabel('排序', {exact: true}).selectOption('added_desc');

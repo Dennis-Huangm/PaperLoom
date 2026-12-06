@@ -84,7 +84,7 @@ class ReportStaticFiles(StaticFiles):
         return task_document(content, '版本追踪与同步', kind)
 
     async def get_response(self, path, scope):
-        if any(part.casefold() in {".reading", ".jobs", ".search", ".report-visits", ".conference-cache", ".conference-search", "backups", "restored", "schedule-config.json", "schedule-state.json"} for part in Path(path).parts):
+        if any(part.casefold() in {".reading", ".jobs", ".search", ".report-visits", "report-marks.json", "report-marks.lock", ".conference-cache", ".conference-search", "backups", "restored", "schedule-config.json", "schedule-state.json"} for part in Path(path).parts):
             from starlette.exceptions import HTTPException
             raise HTTPException(status_code=404)
         if Path(path).name == 'index.html' and Path(path).parts and Path(path).parts[0] == 'citations':

@@ -30,8 +30,11 @@ def _page(title: str, body: str, assets: str, *, math: bool = False) -> str:
 
 def _content(source: Path) -> tuple[str, str]:
     markdown = source.with_suffix(".md")
-    if markdown.exists():
-        return report_content(markdown.read_text(encoding="utf-8"))
+    if markdown.is_file():
+        try:
+            return report_content(markdown.read_text(encoding="utf-8"))
+        except UnicodeDecodeError:
+            pass  # An older source may be unreadable while its published HTML is intact.
     tree = BeautifulSoup(source.read_text(encoding="utf-8"), "html.parser")
     article = tree.select_one(".report-content, .report-article, article, main") or tree.body or tree
     toc = tree.select_one(".report-toc")
@@ -59,7 +62,7 @@ def _copy_report(item: dict[str, Any], page: Path) -> None:
             image.replace_with(str(image.get("alt") or ""))
             continue
         path = (root / relative).resolve()
-        if not path.is_relative_to(root):
+        if not path.is_relative_to(root) or path.suffix.lower() not in IMAGE_TYPES or not path.is_file():
             image.replace_with(str(image.get("alt") or ""))
             continue
         try:
