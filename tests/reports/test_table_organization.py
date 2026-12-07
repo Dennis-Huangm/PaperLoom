@@ -200,3 +200,35 @@ def test_checkpoint_write_failure_escapes_optional_organization():
         raise CheckpointWriteError('disk full')
     with pytest.raises(CheckpointWriteError):
         organize_tables(['### Table 1\n| A | B |\n|---|---|\n| x | 2 |'], [], None, fail)
+
+
+def test_table_organization_prompt_is_compact_and_places_rules_in_system_and_tail():
+    from paperloom.papers.models import ParsedPaper
+
+    unrelated_prose = '无关背景段落。' * 1500
+    note = (
+        f'## 引言\n\n{unrelated_prose}\n\n'
+        '### Table 2: Main results\n\n'
+        '实验条件：标准测试集。\n\n'
+        '| Model | Score |\n|---|---|\n| Alpha | 91.2 |\n\n'
+        '*注：分数越高越好。*\n'
+    )
+    huge_page = ('Unrelated filler text. ' * 400) + 'Table 2: Main results\nAlpha 91.2\n' + ('Trailing filler. ' * 400)
+    parsed = ParsedPaper(huge_page, [huge_page])
+    captured = {}
+
+    def chat(key, system, prompt):
+        captured['system'] = system
+        captured['prompt'] = prompt
+        return json.dumps({'tables': [{'number': 2, 'caption': '主结果', 'variants': [
+            {'schema': 'e1', 'condition': '标准测试集', 'note': '分数越高越好。', 'rows': [['e1-r1']]}]}]})
+
+    result = organize_tables([note], [{'number': 2, 'page': 1, 'title': 'Main results'}], parsed, chat)
+    assert '"tables"' in captured['system']
+    assert captured['prompt'].rstrip().endswith('不要输出任何额外说明或提问。')
+    assert '无关背景段落' not in captured['prompt']
+    assert '实验条件：标准测试集' in captured['prompt']
+    assert '分数越高越好' in captured['prompt']
+    assert 'Table 2: Main results' in captured['prompt']
+    assert len(captured['prompt']) < 6000
+    assert result.organization[0]['notes'] == [note]
