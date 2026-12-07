@@ -518,3 +518,61 @@ def test_table_organization_records_json_error_diagnostics(offline_llm, tmp_path
     assert finished["content_chars"] == len(truncated)
     assert finished["content_tail"] == truncated
     assert finished["json_error"]
+
+
+def test_empty_stop_completion_retries_once_and_recovers(offline_llm, tmp_path):
+    empty = httpx.Response(200, json={
+        "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": ""}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 0, "total_tokens": 100},
+    })
+    calls = 0
+
+    def respond(request):
+        nonlocal calls
+        calls += 1
+        return empty if calls == 1 else completion(request)
+
+    llm, requests, sleeps = offline_llm(respond, LLMConfig(report_output_limit=65536))
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    config = AppConfig(output_dir=str(tmp_path / "run"))
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    with bind_report_checkpoint(checkpoint), request_stage("chunk-3"):
+        assert llm.chat("system", "chunk") == "complete report"
+    assert len(requests) == 2
+    assert sum(sleeps) == pytest.approx(1.0)
+    rows = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text("utf-8").splitlines()]
+    finished = [r for r in rows if r["event"] == "finished"]
+    assert [(r["attempt"], r["outcome"], r["completion_tokens"]) for r in finished] == [
+        (1, "EmptyCompletion", 0),
+        (2, "success", None),
+    ]
+
+
+def test_persistent_empty_completion_stops_after_two_attempts(offline_llm):
+    empty = httpx.Response(200, json={
+        "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": ""}}],
+    })
+    llm, requests, sleeps = offline_llm(lambda _request: empty)
+    with request_stage("chunk-3"), pytest.raises(RuntimeError, match="第 3 个正文分片.*返回空内容"):
+        llm.chat("system", "chunk")
+    assert len(requests) == 2 and sum(sleeps) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("stage,retry_on_error,reason", [
+    ("table-organization-v2", False, "stop"),
+    ("chunk-3", True, "content_filter"),
+])
+def test_non_transient_or_single_attempt_empty_completion_never_retries(offline_llm, stage, retry_on_error, reason):
+    empty = httpx.Response(200, json={
+        "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
+        "choices": [{"index": 0, "finish_reason": reason,
+                     "message": {"role": "assistant", "content": ""}}],
+    })
+    llm, requests, sleeps = offline_llm(lambda _request: empty)
+    with request_stage(stage), pytest.raises(RuntimeError):
+        llm.chat("system", "payload", retry_on_error=retry_on_error)
+    assert len(requests) == 1 and not sleeps

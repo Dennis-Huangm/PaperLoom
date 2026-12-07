@@ -148,31 +148,39 @@ class LLMClient:
                 if report_text:
                     diagnostics.update(finish_reason=reason, output_limit=self.config.report_output_limit,
                                        completion_tokens=usage.completion_tokens if usage else None)
-                    if stage == TABLE_ORGANIZATION_STAGE:
-                        label = "表格整理"
-                    else:
-                        label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
-                    if reason == "length":
-                        hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
-                        raise ReportOutputError(f"{label}达到输出上限{hint}")
-                    if reason != "stop" or not content.strip():
-                        if stage == "report" and content and not reason:
-                            raise ReportOutputError("最终整合未收到结束标记，已收到部分正文。可手动继续全文分析。")
-                        raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}）。")
-                    if stage == TABLE_ORGANIZATION_STAGE:
-                        # A gateway can report stop even for a partial JSON string.
-                        # Check syntax before the response is recorded or cached.
-                        try:
-                            extract_json_object(content)
-                        except json.JSONDecodeError as exc:
-                            diagnostics.update(
-                                json_error=exc.msg,
-                                content_chars=len(content),
-                                content_tail=content[-160:],
-                            )
-                            raise
-                outcome = "success"
-                return content
+                if not content.strip() and reason in {"stop", None} and not single_attempt and attempt == 1:
+                    # Compatible relays occasionally return HTTP 200 with a 0-token empty body;
+                    # spend the single retry attempt before failing the whole step.
+                    outcome = "EmptyCompletion"
+                    delay = 1.0
+                else:
+                    if report_text:
+                        if stage == TABLE_ORGANIZATION_STAGE:
+                            label = "表格整理"
+                        else:
+                            label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+                        if reason == "length":
+                            hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
+                            raise ReportOutputError(f"{label}达到输出上限{hint}")
+                        if reason != "stop" or not content.strip():
+                            if stage == "report" and content and not reason:
+                                raise ReportOutputError("最终整合未收到结束标记，已收到部分正文。可手动继续全文分析。")
+                            detail = "，返回空内容" if not content.strip() else ""
+                            raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}{detail}）。")
+                        if stage == TABLE_ORGANIZATION_STAGE:
+                            # A gateway can report stop even for a partial JSON string.
+                            # Check syntax before the response is recorded or cached.
+                            try:
+                                extract_json_object(content)
+                            except json.JSONDecodeError as exc:
+                                diagnostics.update(
+                                    json_error=exc.msg,
+                                    content_chars=len(content),
+                                    content_tail=content[-160:],
+                                )
+                                raise
+                    outcome = "success"
+                    return content
             except APIError as exc:
                 outcome = type(exc).__name__
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
