@@ -475,3 +475,46 @@ def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, t
             paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
     assert "streamed answer" in result and len(requests) == 2
     assert (checkpoint.root / "report.json").is_file()
+
+
+def test_extract_json_object_recovers_unescaped_latex_backslashes():
+    from paperloom.utils import extract_json_object
+
+    raw = r'{"tables":[{"number":1,"caption":"增益 \Delta 与 \uparrow 占比 5\%","note":"基于 \mathcal{L} 与 \underline{baseline}"}]}'
+    parsed = extract_json_object(raw)
+    assert parsed["tables"][0]["number"] == 1
+    assert r"\Delta" in parsed["tables"][0]["caption"]
+    assert r"\uparrow" in parsed["tables"][0]["caption"]
+    assert r"\%" in parsed["tables"][0]["caption"]
+    assert r"\mathcal{L}" in parsed["tables"][0]["note"]
+    assert r"\underline{baseline}" in parsed["tables"][0]["note"]
+    # Valid JSON escapes and unicode escapes remain untouched.
+    valid = r'{"text":"line1\nline2 \u4e2d\u6587 \\Delta"}'
+    assert extract_json_object(valid) == {"text": "line1\nline2 中文 \\Delta"}
+    # Truncated JSON still raises JSONDecodeError.
+    with pytest.raises(json.JSONDecodeError):
+        extract_json_object('{"tables":[{"number":1')
+
+
+def test_table_organization_records_json_error_diagnostics(offline_llm, tmp_path):
+    from paperloom.reports.report_checkpoint import TABLE_ORGANIZATION_STAGE
+
+    truncated = '{"tables":[{"number":1,"caption":"unterminated'
+    response = httpx.Response(200, json={
+        "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": truncated}}],
+    })
+    llm, requests, _ = offline_llm(lambda _request: response)
+    paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
+    config = AppConfig(output_dir=str(tmp_path / "run"))
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    with bind_report_checkpoint(checkpoint), request_stage(TABLE_ORGANIZATION_STAGE):
+        with pytest.raises(json.JSONDecodeError):
+            llm.chat("system", "tables", json_mode=True, retry_on_error=False)
+    rows = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text("utf-8").splitlines()]
+    finished = [r for r in rows if r["event"] == "finished"][-1]
+    assert finished["outcome"] == "JSONDecodeError"
+    assert finished["content_chars"] == len(truncated)
+    assert finished["content_tail"] == truncated
+    assert finished["json_error"]

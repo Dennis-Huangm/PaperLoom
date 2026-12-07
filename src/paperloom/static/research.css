@@ -25,7 +25,7 @@
 .weekly-compose p{color:var(--ink-muted);font-size:var(--text-xs);line-height:1.75;margin:0}
 .weekly-compose form{border-left:1px solid var(--accent-border);padding-left:24px;display:flex;flex-direction:column;align-items:flex-start;gap:12px}
 .weekly-compose .notes-option{display:flex;align-items:center;gap:8px;font-size:var(--text-sm);font-weight:600}
-.weekly-compose input[type=checkbox],.page-versions input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;flex:0 0 auto}
+.weekly-compose input[type=checkbox],.page-versions .app-main input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;flex:0 0 auto}
 .archive-heading{margin:24px 0 14px}
 .page-weekly .weekly-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .page-weekly .weekly-card{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;border-radius:var(--radius-md);background:var(--bg-surface);border:1px solid var(--line-default);overflow:hidden;box-shadow:none}
@@ -370,7 +370,7 @@
 .tracking-latest small { color: var(--ink-muted); font-size: var(--text-xs); }
 .tracking-latest strong { font-size: 1.375rem; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tracking-selection { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-top: 16px; }
-.page-versions details > summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.page-versions .app-main details:not(.version-tool) > summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 @media (max-width: 650px) {
   .tracking-paper-row { padding: 16px 12px; gap: 10px; grid-template-columns: 18px minmax(0, 1fr); }
   .tracking-latest { grid-column: 2; flex-direction: row; align-items: center; }

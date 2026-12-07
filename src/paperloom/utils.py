@@ -68,15 +68,33 @@ def read_json(path: Path, default: Any = None) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_INVALID_JSON_ESCAPE_RE = re.compile(
+    r'(?<!\\)((?:\\\\)*)\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})'
+)
+
+
+def _loads_with_latex_escape_fallback(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        repaired = _INVALID_JSON_ESCAPE_RE.sub(r"\1\\\\", text)
+        if repaired == text:
+            raise
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            raise exc from None
+
+
 def extract_json_object(value: str) -> Any:
     value = value.strip()
     if value.startswith("```"):
         value = re.sub(r"^```(?:json)?\s*", "", value)
         value = re.sub(r"\s*```$", "", value)
     try:
-        return json.loads(value)
+        return _loads_with_latex_escape_fallback(value)
     except json.JSONDecodeError:
         match = re.search(r"(\{.*\}|\[.*\])", value, re.S)
         if not match:
             raise
-        return json.loads(match.group(1))
+        return _loads_with_latex_escape_fallback(match.group(1))

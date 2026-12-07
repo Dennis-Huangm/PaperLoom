@@ -144,10 +144,17 @@ def _reader_asset_url(asset_base: str, filename: str) -> str:
 
 def _readable_draft(source):
     """Contain a layout failure to individual blocks, retaining their text."""
+    # Strip internal managed/figure HTML comment markers so they never render as fallback code blocks.
+    source = re.sub(r'(?m)^[ \t]*<!--\s*(?:paperloom-(?:table:|source-page:)[^>]*|/?method-figures|/?experiment-figures)\s*-->[ \t]*\n?', '', source)
     source = re.sub(r'<!-- paperloom-(?:table:|source-page:)[^>]*-->', '', source)
     blocks = []
     for block in re.split(r'\n[ \t]*\n', source):
-        if not block.strip():
+        stripped = block.strip()
+        if not stripped:
+            continue
+        # Standalone HTML comment or orphaned </details> boundary from blank-line splitting
+        # carries no reader text and must never become a dark fallback <pre> block.
+        if re.fullmatch(r'(?:<!--.*?-->|</?details\b[^>]*>)', stripped, re.S | re.I):
             continue
         try:
             # Isolate raw containers; they must not swallow later text/tables.
@@ -156,7 +163,7 @@ def _readable_draft(source):
             body, _ = markdown_with_math(block)
             if body.strip():
                 blocks.append(body)
-                continue
+            continue
         except Exception:
             pass
         escaped = html.escape(block)

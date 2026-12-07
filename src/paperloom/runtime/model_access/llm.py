@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import math
 import mimetypes
@@ -161,7 +162,15 @@ class LLMClient:
                     if stage == TABLE_ORGANIZATION_STAGE:
                         # A gateway can report stop even for a partial JSON string.
                         # Check syntax before the response is recorded or cached.
-                        extract_json_object(content)
+                        try:
+                            extract_json_object(content)
+                        except json.JSONDecodeError as exc:
+                            diagnostics.update(
+                                json_error=exc.msg,
+                                content_chars=len(content),
+                                content_tail=content[-160:],
+                            )
+                            raise
                 outcome = "success"
                 return content
             except APIError as exc:

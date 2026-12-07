@@ -45,6 +45,21 @@ def find_discussion(report, title):
                       and re.search(r'主评测|主实验|主(?:要)?结果', h[3])]
     return candidates[0] if candidates else parent
 
+_PROTECTED_BLOCK = re.compile(
+    r'<!-- paperloom-table:(table-\d+):start -->.*?<!-- paperloom-table:\1:end -->'
+    r'|<!-- method-figures -->.*?<!-- /method-figures -->',
+    re.S,
+)
+
+
+def _snap_outside_protected(report: str, position: int) -> int:
+    """Never splice an inserted table inside an existing managed table or figure block."""
+    for match in _PROTECTED_BLOCK.finditer(report):
+        if match.start() < position < match.end():
+            return match.start()
+    return position
+
+
 def destination(report, number, title):
     headings = _headings(report)
     reference = re.compile(rf'\bTable\s+{number}\b|表\s*{number}(?!\d)', re.I)
@@ -85,5 +100,6 @@ def destination(report, number, title):
 
     end = next((h[0] for h in headings if h[0] > heading[0]
                 and (h[2] <= heading[2] or (table_heading and numbered_table(h)))), len(report))
+    end = _snap_outside_protected(report, end)
     level = heading[2] if table_heading else max(4, min(heading[2] + 1, 6))
     return report, end, level
