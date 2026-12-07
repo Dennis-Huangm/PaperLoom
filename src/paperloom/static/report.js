@@ -181,6 +181,65 @@ for (const link of document.querySelectorAll('.report-article a[href]')) {
   });
   desktop.addEventListener('change', () => setOpen(desktop.matches && preferredOpen, false));
   setOpen(desktop.matches && preferredOpen, false);
+
+  const resize = sidebar.querySelector('#report-toc-resize');
+  if (!resize) return;
+  const widthKey = 'paperloom.reportToc.width';
+  const minWidth = 180;
+  let preferredWidth = 240;
+  try {
+    const saved = Number(localStorage.getItem(widthKey));
+    if (Number.isFinite(saved) && saved >= minWidth) preferredWidth = saved;
+  } catch { /* optional */ }
+
+  let maxWidth, currentWidth;
+  function applyWidth() {
+    maxWidth = Math.max(minWidth, Math.min(500, Math.floor(shell.clientWidth * 0.45)));
+    currentWidth = Math.min(maxWidth, Math.max(minWidth, Math.round(preferredWidth)));
+    shell.style.setProperty('--report-toc-width', `${currentWidth}px`);
+    resize.setAttribute('aria-valuemax', String(maxWidth));
+    resize.setAttribute('aria-valuenow', String(currentWidth));
+  }
+  function chooseWidth(value) {
+    preferredWidth = Math.min(maxWidth, Math.max(minWidth, value));
+    applyWidth();
+  }
+  function saveWidth() {
+    try { localStorage.setItem(widthKey, String(preferredWidth)); } catch { /* optional */ }
+  }
+
+  resize.setAttribute('aria-valuemin', String(minWidth));
+  applyWidth();
+  resize.hidden = false;
+  new ResizeObserver(applyWidth).observe(shell);
+
+  resize.addEventListener('pointerdown', event => {
+    if (!desktop.matches || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    const {pointerId, clientX: startX} = event;
+    const startWidth = currentWidth;
+    resize.setPointerCapture(pointerId);
+    document.body.classList.add('report-toc-resizing');
+    function move(event) {
+      if (event.pointerId === pointerId && desktop.matches) chooseWidth(startWidth + event.clientX - startX);
+    }
+    function finish(event) {
+      if (event.pointerId !== pointerId) return;
+      document.body.classList.remove('report-toc-resizing');
+      resize.removeEventListener('pointermove', move);
+      resize.removeEventListener('lostpointercapture', finish);
+      saveWidth();
+    }
+    resize.addEventListener('pointermove', move);
+    resize.addEventListener('lostpointercapture', finish);
+  });
+  resize.addEventListener('keydown', event => {
+    const widths = {ArrowLeft: currentWidth - 10, ArrowRight: currentWidth + 10, Home: minWidth, End: maxWidth};
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    chooseWidth(widths[event.key]);
+    saveWidth();
+  });
 })();
 
 // The action row can wrap when the viewport or reading dock changes width.
@@ -217,7 +276,7 @@ if (button && location.protocol !== 'file:') {
     button.querySelector('span').textContent = '已加入文献库（相关）';
   };
   fetch('/api/library/status?arxiv_id=' + encodeURIComponent(button.dataset.arxivId), {headers})
-    .then(response => response.ok ? response.json() : {}).then(data => {if (data.saved) markSaved();}).catch(() => {});
+    .then(response => response.ok ? response.json().catch(() => ({})) : {}).then(data => {if (data.saved) markSaved();}).catch(() => {});
   button.addEventListener('click', async () => {
     button.disabled = true;
     const data = new FormData();
@@ -226,7 +285,7 @@ if (button && location.protocol !== 'file:') {
     data.set('report_id', button.dataset.reportId);
     try {
       const response = await fetch('/api/library/add', {method: 'POST', body: data, headers});
-      const result = await response.json();
+      const result = await response.json().catch(() => ({detail: `加入失败（HTTP ${response.status}）`}));
       if (!response.ok) throw new Error(result.detail || '加入失败');
       markSaved(); message.textContent = result.message;
     } catch (error) { button.disabled = false; message.textContent = error.message; }

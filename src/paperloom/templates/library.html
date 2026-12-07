@@ -3,7 +3,7 @@
 {% block content %}
   <header class="page-heading library-heading">
     <div><p class="section-kicker">SAVED PAPERS</p><h1>我的文献库</h1><p>保存当前研究方向中值得长期跟进的论文，不受每日推荐刷新影响。</p></div>
-    <div class="library-heading-actions"><span class="library-profile-label" title="{{ config.profile_name }}"><i class="fas fa-layer-group" aria-hidden="true"></i>{{ config.profile_name }}</span><a class="button secondary" href="/compare"><i class="fas fa-columns" aria-hidden="true"></i>跨论文比较</a></div>
+    <div class="library-heading-actions"><span class="library-profile-label" title="{{ config.profile_name }}"><i class="fas fa-layer-group" aria-hidden="true"></i><span>{{ config.profile_name }}</span></span><a class="button secondary" href="/compare"><i class="fas fa-columns" aria-hidden="true"></i>跨论文比较</a></div>
   </header>
 
   <nav class="library-status-tabs" aria-label="按阅读进度筛选"><a href="/library?q={{ query|urlencode }}" {% if not reading_status %}aria-current="page"{% endif %}>全部论文 <span data-library-count="all">{{ library_counts.values()|sum }}</span></a>{% for value, label in reading_statuses.items() %}<a href="/library?q={{ query|urlencode }}&amp;reading_status={{ value }}" {% if reading_status == value %}aria-current="page"{% endif %}>{{ label }} <span data-library-count="{{ value }}">{{ library_counts[value] }}</span></a>{% endfor %}</nav>

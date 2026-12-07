@@ -1,4 +1,4 @@
 """Paper identifiers accepted by page adapters."""
-import re
+from ..papers.paper_data import ARXIV_ID_RE, BASE_ARXIV_ID_RE, is_arxiv_id, is_base_arxiv_id
 
-ARXIV_ID_RE = re.compile(r"^(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?$", re.I)
+__all__ = ["ARXIV_ID_RE", "BASE_ARXIV_ID_RE", "is_arxiv_id", "is_base_arxiv_id"]

@@ -13,7 +13,7 @@ from fastapi import Form, HTTPException, status
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from ...papers.paper_data import local_paper_item
-from ...reports.report_store import html_reports
+from ...reports.report_store import explicit_report, html_reports
 from ...integrations.zotero import ZoteroClient, ZoteroError
 from ..web_catalog import DATE_DIR_RE, latest_recommendations, recommendations_for_date
 from ...runtime.model_access.settings import update_dotenv
@@ -138,13 +138,14 @@ def register_routes(
         arxiv_id: str = Form(...), collection_key: str = Form(""), report_id: str = Form("")
     ) -> JSONResponse:
         arxiv_id = arxiv_id.strip()
-        matches = [item for item in html_reports(output_root)
-                   if item.paper.get("arxiv_id", "") == arxiv_id]
         if report_id:
-            matches = [item for item in matches if item.report_id == report_id]
-        elif len(matches) > 1:
-            raise HTTPException(status_code=409, detail="这篇论文有多份报告，请从报告列表选择具体报告")
-        report = matches[0] if matches else None
+            report = explicit_report(output_root, arxiv_id, report_id)
+        else:
+            matches = [item for item in html_reports(output_root)
+                       if item.paper.get("arxiv_id", "") == arxiv_id]
+            if len(matches) > 1:
+                raise HTTPException(status_code=409, detail="这篇论文有多份报告，请从报告列表选择具体报告")
+            report = matches[0] if matches else None
         if not report:
             raise HTTPException(status_code=404, detail="没有找到这篇论文的本地报告")
 

@@ -8,6 +8,7 @@ from ..evidence import TOKEN
 from ..report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint
 from ...runtime.model_access.llm import ReportOutputError
 from ...runtime.jobs.task_runtime import task_warning
+from ...runtime.model_access.model_budget import ModelBudgetExceeded
 from .table_extraction import section_headings as _headings
 from .report_tables import ReportTables, SourceTable, TableRow, TableVariant
 from .table_quality import cells, mask_quotes, tables
@@ -128,7 +129,7 @@ def organize_tables(notes, inventory, parsed, chat):
             if checkpoint:
                 checkpoint.put(TABLE_ORGANIZATION_STAGE, inputs, raw)
         result = replace(result, organization=({**result.organization[0], 'notes': notes},))
-    except CheckpointWriteError:
+    except (CheckpointWriteError, ModelBudgetExceeded):
         raise
     except Exception as exc:
         if isinstance(exc, OSError) and not isinstance(exc, (TimeoutError, ConnectionError)):

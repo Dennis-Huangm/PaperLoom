@@ -140,14 +140,14 @@
       </form>
     </section>
 </dialog>
-<dialog id="draft-delete-dialog" class="draft-delete-dialog" aria-labelledby="draft-delete-title"><h2 id="draft-delete-title">删除这份草稿？</h2><p id="draft-delete-name"></p><p>草稿会移入“已删除草稿”，可随时恢复。已保存的研究方向、论文和报告不受影响。</p><footer><button type="button" class="button secondary" id="draft-delete-cancel">取消</button><button type="button" class="button primary" id="draft-delete-confirm">删除草稿</button></footer></dialog>
+<dialog id="draft-delete-dialog" class="draft-delete-dialog" aria-labelledby="draft-delete-title"><h2 id="draft-delete-title">删除这份草稿？</h2><p id="draft-delete-name"></p><p>草稿会移入“已删除草稿”，可随时恢复。已保存的研究方向、论文和报告不受影响。</p><footer><button type="button" class="button secondary" id="draft-delete-cancel">取消</button><button type="button" class="button danger" id="draft-delete-confirm">删除草稿</button></footer></dialog>
 <dialog id="profile-delete-dialog" class="draft-delete-dialog" aria-labelledby="profile-delete-title">
   <h2 id="profile-delete-title">删除这个研究方向？</h2>
   <p><strong id="profile-delete-name"></strong></p>
   <p>该方向将移入「已删除方向」，自动调度暂停。只关联此方向的报告将从报告库隐藏，恢复方向后会重新显示。</p>
   <footer>
     <form method="dialog"><button type="submit" class="button secondary" autofocus>取消</button></form>
-    <button type="button" class="button primary" id="profile-delete-confirm">删除方向</button>
+    <button type="button" class="button danger" id="profile-delete-confirm">删除方向</button>
   </footer>
 </dialog>
 {% endblock %}

@@ -258,7 +258,7 @@
   }
 
   function showSelection() {selectionBox.hidden = !selection; selectionBox.querySelector('span').textContent = selection; if (explainButton) explainButton.disabled = !selection;}
-  function setSelection(text) {selection = text.slice(0, 20000); showSelection(); saveDraft();}
+  function setSelection(text) {selection = text.slice(0, 20000); requestToken = null; showSelection(); saveDraft();}
   // Selection survives focus moving to the composer; only a new report range replaces it.
   if(papers)document.addEventListener('selectionchange',()=>{
     const range=window.getSelection(),article=document.querySelector('.report-article');
@@ -273,7 +273,10 @@
     const headers = {'Content-Type': 'application/json'};
     if (profile) headers['x-paperloom-profile'] = profile;
     const response = await fetch('/api/reading' + path, {method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store', signal});
-    const value = await response.json();
+    const fallback = `请求失败（HTTP ${response.status}），请稍后重试`;
+    const value = window.PaperLoom?.readJson
+      ? await window.PaperLoom.readJson(response, fallback)
+      : await response.json().catch(() => ({detail: fallback}));
     if (!response.ok) throw Object.assign(new Error(typeof value.detail === 'string' ? value.detail : '请求未通过校验，请检查输入'), {status:response.status});
     return value;
   }
@@ -380,7 +383,7 @@
     size(width);window.addEventListener('resize',()=>size(width));
     resize.onpointerdown=event=>{if(event.button!==0)return;event.preventDefault();resize.setPointerCapture(event.pointerId);const x=event.clientX,w=width;document.body.classList.add('reading-resizing');resize.onpointermove=e=>size(w+x-e.clientX);resize.onlostpointercapture=()=>{resize.onpointermove=null;document.body.classList.remove('reading-resizing');save();};};
     resize.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();size(event.key==='Home'?340:event.key==='End'?900:width+(event.key==='ArrowLeft'?20:-20));save();};
-    document.addEventListener('keydown',e=>{if(e.key==='Escape' && !host.querySelector('dialog[open]'))close.click();});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape' && !host.hidden && !host.querySelector('dialog[open]'))close.click();});
     document.querySelector('#report-papers-toggle')?.addEventListener('click',()=>closeDock(false));
   }
   function installSidebarFontSize() {
@@ -815,20 +818,23 @@
   };
   function showPictures() {
     const area=$('.reading-previews'); area.replaceChildren();
-    pictures.forEach((data,index)=>{const wrap=document.createElement('div'); const img=document.createElement('img'); img.src=data; img.alt='待发送图片'; const remove=textNode('button','移除图片'); remove.type='button'; remove.onclick=()=>{pictures.splice(index,1); showPictures();}; wrap.append(img,remove); area.append(wrap);});
+    pictures.forEach((data,index)=>{const wrap=document.createElement('div'); const img=document.createElement('img'); img.src=data; img.alt='待发送图片'; const remove=textNode('button','移除图片'); remove.type='button'; remove.onclick=()=>{pictures.splice(index,1); requestToken = null; showPictures(); saveDraft();}; wrap.append(img,remove); area.append(wrap);});
   }
   async function addFiles(files) {
     const ticket = generation, sid = session?.id;
+    let added = false;
     for(const file of files){
+      if(!file)continue;
       if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('只支持 PNG、JPEG、WebP');
       if(file.size>5*1024*1024 || pictures.length>=4)throw new Error('最多四张图片，每张不超过 5 MiB');
       const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
       if(ticket !== generation || session?.id !== sid)return;
       pictures=[...pictures,data];
-    } showPictures();
+      added = true;
+    } if (added) { requestToken = null; saveDraft(); } showPictures();
   }
-  compose.querySelector('[type=file]').onchange=event=>addFiles(event.target.files).catch(error);
-  input.addEventListener('paste',event=>{const files=[...event.clipboardData.items].filter(i=>i.kind==='file').map(i=>i.getAsFile()); if(files.length){event.preventDefault();addFiles(files).catch(error);}});
+  compose.querySelector('[type=file]').onchange=event=>{const inputEl=event.target; addFiles(inputEl.files).catch(error).finally(()=>{inputEl.value='';});};
+  input.addEventListener('paste',event=>{const files=[...(event.clipboardData?.items || [])].filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter(Boolean); if(files.length){event.preventDefault();addFiles(files).catch(error);}});
   let modelLabelRevision=0;
   function showModelLabel(value) {
     $('.reading-model-label').textContent=value.effective_model ?? value.model;
@@ -860,6 +866,7 @@
     } catch(e) {
       $('.reading-model-label').textContent='模型设置暂不可用 · 点击重试';
       $('.reading-model-label').title=e.message;
+      for(const field of settingsForm.elements)field.disabled=false;
     } finally {settingsLoading=false;}
   }
   async function refreshModelLabel() {

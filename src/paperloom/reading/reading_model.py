@@ -82,10 +82,9 @@ def empty_response_message(reason, reasoning):
 
 
 def step_label(name, args):
-    if name in {'search_web', 'search_papers', 'find_in_source', 'open_source'}:
-        action = {'search_web': '搜索网页', 'search_papers': '检索文献', 'find_in_source': '定位来源片段',
-                  'open_source': '打开来源'}[name]
-        return f"{action} · {str(args.get('query') or args.get('url', ''))[:160]}"
+    from .external_tools import EXTERNAL_TOOL_LABELS
+    if name in EXTERNAL_TOOL_LABELS:
+        return f"{EXTERNAL_TOOL_LABELS[name]} · {str(args.get('query') or args.get('url', ''))[:160]}"
     if name == 'search':
         return '检索原文：' + str(args.get('query', ''))[:100]
     if name == 'read_pages':

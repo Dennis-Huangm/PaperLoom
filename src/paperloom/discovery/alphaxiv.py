@@ -9,14 +9,11 @@ import httpx
 
 from .. import __version__
 from ..papers.models import Author, Paper
+from ..papers.paper_data import ARXIV_ID_SEARCH_RE as ARXIV_ID_RE
 from ..utils import extract_json_object, normalize_space
 
 
 DEFAULT_ENDPOINT = "https://api.alphaxiv.org/mcp/v1"
-ARXIV_ID_RE = re.compile(
-    r"(?:arxiv:)?((?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?)",
-    re.IGNORECASE,
-)
 
 
 class AlphaXivError(RuntimeError):

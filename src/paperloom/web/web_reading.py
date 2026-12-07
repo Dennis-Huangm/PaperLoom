@@ -72,7 +72,7 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
 
     @app.put('/api/reading/settings')
     def save_settings(body: ReadingSettings):
-        from ..runtime.model_access.settings import update_dotenv
+        from ..runtime.model_access.settings import settings_transaction, update_dotenv
         from urllib.parse import urlsplit
         if any(c in body.api_key + body.base_url + body.model for c in '\r\n'):
             raise HTTPException(400, '配置不能含换行')
@@ -85,7 +85,7 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
         updates = {'PAPERLOOM_READING_BASE_URL': body.base_url}
         if body.api_key:
             updates['PAPERLOOM_READING_API_KEY'] = body.api_key
-        with service.lock:
+        with settings_transaction(app.state.project_root), service.lock:
             update_dotenv(app.state.project_root / '.env', updates,
                           {'PAPERLOOM_READING_API_KEY'} if body.clear_key else set())
             write_json(service.folder / 'settings' / 'config.json',

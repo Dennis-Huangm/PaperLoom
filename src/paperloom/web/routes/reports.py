@@ -21,7 +21,7 @@ from ...papers.reading_state import _locked
 from ...reports.mobile_publish import publish_mobile
 from ...reports.report_marks import READING_MARKS, ReportMarkStore
 from ...reports.report_visits import report_visit_key
-from ...reports.report_store import delete_selected_reports, iter_report_records
+from ...reports.report_store import delete_selected_reports, find_report_by_id, iter_report_records
 from ...papers.activity import collect_activity
 from ..web_catalog import artifact_url, report_library, grouped_report_library, weekly_library
 from ..web_catalog import REPORT_SORT_OPTIONS, sort_report_library
@@ -60,14 +60,13 @@ def register_routes(
     def update_reading_record(report_id: str = Form(...), mark: str | None = Form(None),
                               rating: int | None = Form(None)) -> dict:
         hidden = profiles.deleted_ids()
-        for record in iter_report_records(output_root, catalog=True):
-            if (record.report_id == report_id and record.html_path.is_file()
-                    and record.metadata.get("profile_id") not in hidden):
-                key = report_visit_key(str(record.paper.get("arxiv_id") or ""), report_id)
-                try:
-                    return marks.update(key, mark, rating)
-                except ValueError as exc:
-                    raise HTTPException(422, str(exc)) from exc
+        record = find_report_by_id(output_root, report_id, catalog=True)
+        if record is not None and record.metadata.get("profile_id") not in hidden:
+            key = report_visit_key(str(record.paper.get("arxiv_id") or ""), record.report_id)
+            try:
+                return marks.update(key, mark, rating)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         raise HTTPException(404, "该报告已移出报告库，请刷新列表")
 
     @app.post("/reports/publish-mobile")
@@ -87,7 +86,7 @@ def register_routes(
     @app.get("/api/reports", response_class=JSONResponse)
     def report_catalog() -> JSONResponse:
         items = visible_catalog(profiles.deleted_ids())
-        items.sort(key=lambda item: item["report_path"].stat().st_mtime_ns, reverse=True)
+        items.sort(key=lambda item: item.get("report_mtime_ns", 0), reverse=True)
         fields = ("title", "authors", "arxiv_id", "version", "directions", "date",
                   "updated_at", "report_url", "report_id")
         return JSONResponse(

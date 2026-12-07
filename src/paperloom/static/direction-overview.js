@@ -14,9 +14,18 @@
   const poll = async () => {
     if (stopped) return;
     try {
-      const response = await fetch(panel.dataset.overviewUrl, {cache: 'no-store'});
+      const fetchFn = window.PaperLoom?.scopedFetch || fetch;
+      const response = await fetchFn(panel.dataset.overviewUrl, {cache: 'no-store'});
+      if (response.status === 404 || response.status === 409) {
+        stopped = true;
+        statusLabel.textContent = '方向已变更，请刷新页面';
+        return;
+      }
       if (!response.ok) throw new Error('无法取得综述进度');
-      const data = await response.json();
+      const data = window.PaperLoom?.readJson
+        ? await window.PaperLoom.readJson(response, '无法取得综述进度')
+        : await response.json().catch(() => null);
+      if (!data || typeof data.status !== 'string') throw new Error('无法取得综述进度');
       if (!active.has(data.status)) {
         stopped = true;
         // Reload only when there are no unsaved edits in the surrounding form.

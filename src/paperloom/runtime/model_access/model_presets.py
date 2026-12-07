@@ -9,7 +9,7 @@ import yaml
 
 from ...config import LLMConfig
 from .model_connection import connection_values
-from .settings import save_config_settings, update_dotenv
+from .settings import save_config_settings, settings_transaction, update_dotenv
 
 
 class ModelPresets:
@@ -68,53 +68,56 @@ class ModelPresets:
 
     def save_connection(self, config: LLMConfig, values: tuple[str, str, str], limit: int | None,
                         updates: dict[str, str], clear: set[str], expected_id: str | None) -> None:
-        model, key, url = values
-        active_id = next((item["id"] for item in self.list(config) if item["active"]), "")
-        if expected_id is not None and expected_id != active_id:
-            raise ValueError("当前配置已切换或删除，请刷新页面后再保存。")
-        changes = {"llm": {"model": model, "report_output_limit": limit}}
-        if active_id:
-            entries = self._entries()
-            entry = self._find(entries, active_id)
-            self._validated_name(entry["name"], model, entries, active_id)
-            entry.update(model=model, report_output_limit=limit)
-            changes.update(model_presets=entries, active_model_preset_id=active_id)
-            key_env, url_env = self._env_names(active_id)
-            updates.update({key_env: key, url_env: url})
-        for env_name, value in ((config.api_key_env, key), (config.base_url_env, url)):
-            if env_name in updates:
-                updates[env_name] = value
-        update_dotenv(self.env_path, updates, clear)
-        save_config_settings(self.config_path, changes)
+        with settings_transaction(self.config_path.parent):
+            model, key, url = values
+            active_id = next((item["id"] for item in self.list(config) if item["active"]), "")
+            if expected_id is not None and expected_id != active_id:
+                raise ValueError("当前配置已切换或删除，请刷新页面后再保存。")
+            changes = {"llm": {"model": model, "report_output_limit": limit}}
+            if active_id:
+                entries = self._entries()
+                entry = self._find(entries, active_id)
+                self._validated_name(entry["name"], model, entries, active_id)
+                entry.update(model=model, report_output_limit=limit)
+                changes.update(model_presets=entries, active_model_preset_id=active_id)
+                key_env, url_env = self._env_names(active_id)
+                updates.update({key_env: key, url_env: url})
+            for env_name, value in ((config.api_key_env, key), (config.base_url_env, url)):
+                if env_name in updates:
+                    updates[env_name] = value
+            update_dotenv(self.env_path, updates, clear)
+            save_config_settings(self.config_path, changes)
 
     def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None) -> str:
-        entries = self._settings().get("model_presets", [])
-        model, key, url = values
-        name = self._validated_name(name, model, entries)
-        preset_id = uuid.uuid4().hex
-        key_env, url_env = self._env_names(preset_id)
-        # Persist empty values too: an official endpoint or keyless local model
-        # must never inherit the credentials of the previously active service.
-        update_dotenv(self.env_path, {key_env: key, url_env: url})
-        save_config_settings(self.config_path, {"model_presets": [*entries, {
-            "id": preset_id, "name": name, "model": model, "report_output_limit": report_output_limit,
-        }]})
-        return preset_id
+        with settings_transaction(self.config_path.parent):
+            entries = self._settings().get("model_presets", [])
+            model, key, url = values
+            name = self._validated_name(name, model, entries)
+            preset_id = uuid.uuid4().hex
+            key_env, url_env = self._env_names(preset_id)
+            # Persist empty values too: an official endpoint or keyless local model
+            # must never inherit the credentials of the previously active service.
+            update_dotenv(self.env_path, {key_env: key, url_env: url})
+            save_config_settings(self.config_path, {"model_presets": [*entries, {
+                "id": preset_id, "name": name, "model": model, "report_output_limit": report_output_limit,
+            }]})
+            return preset_id
 
     def activate(self, preset_id: str, config: LLMConfig) -> None:
-        entry = self._find(self._settings().get("model_presets", []), preset_id)
-        model, key, url = self._values(entry)
-        # Reuse the connection form's validation before changing any live values.
-        connection_values({"llm_model": model, "llm_api_key": key, "llm_base_url": url,
-                           **({"clear_llm_api_key": "true"} if not key else {}),
-                           **({"clear_llm_base_url": "true"} if not url else {})}, config)
-        # Keep empty snapshot values as availability markers, but remove empty
-        # live credentials so the model client can use its default endpoint.
-        live_values = {config.api_key_env: key, config.base_url_env: url}
-        update_dotenv(self.env_path, {name: value for name, value in live_values.items() if value},
-                      {name for name, value in live_values.items() if not value})
-        save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit")},
-                                                "active_model_preset_id": preset_id})
+        with settings_transaction(self.config_path.parent):
+            entry = self._find(self._settings().get("model_presets", []), preset_id)
+            model, key, url = self._values(entry)
+            # Reuse the connection form's validation before changing any live values.
+            connection_values({"llm_model": model, "llm_api_key": key, "llm_base_url": url,
+                               **({"clear_llm_api_key": "true"} if not key else {}),
+                               **({"clear_llm_base_url": "true"} if not url else {})}, config)
+            # Keep empty snapshot values as availability markers, but remove empty
+            # live credentials so the model client can use its default endpoint.
+            live_values = {config.api_key_env: key, config.base_url_env: url}
+            update_dotenv(self.env_path, {name: value for name, value in live_values.items() if value},
+                          {name for name, value in live_values.items() if not value})
+            save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit")},
+                                                    "active_model_preset_id": preset_id})
 
     @staticmethod
     def _find(entries: list[dict], preset_id: str) -> dict[str, str]:
@@ -124,18 +127,20 @@ class ModelPresets:
         return entry
 
     def rename(self, preset_id: str, name: str) -> str:
-        entries = self._settings().get("model_presets", [])
-        entry = self._find(entries, preset_id)
-        entry["name"] = self._validated_name(name, entry["model"], entries, preset_id)
-        save_config_settings(self.config_path, {"model_presets": entries})
-        return entry["name"]
+        with settings_transaction(self.config_path.parent):
+            entries = self._settings().get("model_presets", [])
+            entry = self._find(entries, preset_id)
+            entry["name"] = self._validated_name(name, entry["model"], entries, preset_id)
+            save_config_settings(self.config_path, {"model_presets": entries})
+            return entry["name"]
 
     def delete(self, preset_id: str) -> None:
-        settings = self._settings()
-        entries = settings.get("model_presets", [])
-        entries.remove(self._find(entries, preset_id))
-        changes = {"model_presets": entries}
-        if settings.get("active_model_preset_id") == preset_id:
-            changes["active_model_preset_id"] = None
-        save_config_settings(self.config_path, changes)
-        update_dotenv(self.env_path, {}, set(self._env_names(preset_id)))
+        with settings_transaction(self.config_path.parent):
+            settings = self._settings()
+            entries = settings.get("model_presets", [])
+            entries.remove(self._find(entries, preset_id))
+            changes = {"model_presets": entries}
+            if settings.get("active_model_preset_id") == preset_id:
+                changes["active_model_preset_id"] = None
+            save_config_settings(self.config_path, changes)
+            update_dotenv(self.env_path, {}, set(self._env_names(preset_id)))

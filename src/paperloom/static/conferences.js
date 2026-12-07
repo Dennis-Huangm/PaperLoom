@@ -1,5 +1,5 @@
 (() => {
-const {scopedFetch, toast, jobs} = window.PaperLoom;
+const {scopedFetch, readJson, toast, jobs} = window.PaperLoom;
 
 const list = document.querySelector('#job-list');
 list?.addEventListener('paperloom:job-rendered', ({detail: {job, node}}) => {
@@ -65,7 +65,7 @@ document.querySelectorAll('.conference-delete-form').forEach((form) => {
     try {
       const response = await scopedFetch(form.action, {method: 'POST', body: new FormData(form)});
       if (!response.ok) {
-        const payload = await response.json();
+        const payload = await readJson(response, '无法删除检索记录');
         throw new Error(payload.detail || '无法删除检索记录');
       }
       window.location.assign(response.url);

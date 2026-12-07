@@ -5,10 +5,55 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
-from paperloom.reports.report_cleanup import clean_report_diagnostics
+from paperloom.reports.evidence import TOKEN
+from paperloom.reports.quality import normalized_excerpt
+from paperloom.reports.report_presentation import clean_report_diagnostics
 from paperloom.reports.render import report_document, _local_asset_base
 from paperloom.utils import atomic_write_text
+
+
+def _recover_withheld_claims(report: str, evidence: dict) -> str:
+    """Restore withheld pre-ADR-0007 claims from saved numeric_audit before cleanup."""
+    audit = evidence.get('numeric_audit') or {}
+    issues = audit.get('issues') or []
+    if not issues or audit.get('publication_policy') in {
+        'preserve_unverified_v1', 'table_diagnostics_v2', 'report_diagnostics_v3',
+    }:
+        return report
+    citations = evidence.get('citations', [])
+    labels: dict[int, str] = {}
+    for match in re.finditer(r'\[([^\]\n]+)\]\(paper\.pdf#page=(\d+)\)', report):
+        number = re.fullmatch(r'(?:原文\s*)?(\d+)(?:\s*·\s*PDF\s*第\s*\d+\s*页)?', match[1])
+        if number:
+            labels[int(number[1])] = match[0]
+
+    def resolve(match):
+        citation = next((c for c in citations if (
+            c.get('source_id') == match[2].strip() if match[2] is not None else
+            normalized_excerpt(c['quote']) == normalized_excerpt(match[1]))), None)
+        if citation is None:
+            return '（原文摘录未能唯一定位，请核对）'
+        return labels.get(citation['id'], f'[{citation["id"]}](paper.pdf#page={citation["page"]})')
+
+    additions = []
+    for issue in issues:
+        before = TOKEN.sub(resolve, str(issue.get('replacement', '')))
+        after = TOKEN.sub(resolve, str(issue.get('original', '')))
+        if not after or before == after:
+            continue
+        if before and report.count(before) == 1:
+            report = report.replace(before, after, 1)
+        else:
+            check = next((c for c in audit.get('table_checks', []) if c.get('start') == issue.get('start')), None)
+            if check and check.get('headers'):
+                headers = check['headers']
+                after = '| ' + ' | '.join(headers) + ' |\n|' + '---|' * len(headers) + '\n' + after
+            additions.append(after)
+    if additions:
+        report += '\n\n## 补充实验数据\n\n' + '\n\n'.join(additions) + '\n'
+    return report
 
 
 def clean_report(path: Path, root: Path, *, apply=False):
@@ -22,12 +67,7 @@ def clean_report(path: Path, root: Path, *, apply=False):
     evidence = json.loads(original.get('evidence.json', b'{}'))
     if metadata.get('optional_citations_migration') and clean_report_diagnostics(report) == report:
         return {'path': str(path), 'status': 'unchanged'}
-    audit = evidence.get('numeric_audit', {})
-    if audit.get('issues') and audit.get('publication_policy') not in {
-            'preserve_unverified_v1', 'table_diagnostics_v2', 'report_diagnostics_v3'}:
-        # Recover old withheld values first, using saved originals only.
-        from paperloom.reports.report_recovery import recover_numeric_content
-        report, evidence, _ = recover_numeric_content(report, evidence)
+    report = _recover_withheld_claims(report, evidence)
     cleaned = clean_report_diagnostics(report)
     # All existing PDF targets outside the removed diagnostic section survive.
     citations = evidence.get('citations', [])

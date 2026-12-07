@@ -22,9 +22,10 @@ def in_scope(item: dict, scope: str) -> bool:
     return bool(set(item.get("sources", [])) & ({"本地报告", "Zotero"} if scope == "all" else {SCOPES[scope]}))
 
 
-def local_sources(root: Path, profile_id: str) -> dict[str, dict]:
+def local_sources(root: Path, profile_id: str, *, dismissed: dict | None = None) -> dict[str, dict]:
     sources: dict[str, dict] = {}
-    dismissed = FeedbackStore(root, profile_id).all()
+    if dismissed is None:
+        dismissed = FeedbackStore(root, profile_id).all()
     for record in html_reports(root):
         aid = base_id(str(record.paper.get("arxiv_id") or ""))
         if not aid or aid in dismissed or not profile_matches(record.metadata, profile_id):

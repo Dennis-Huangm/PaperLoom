@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}编辑研究方向 · PaperLoom{% endblock %}
-{% block content %}
+{% block head_extra %}
 <link rel="stylesheet" href="{{ url_for('static', path='/profile-edit.css') }}?v={{ asset_version('profile-edit.css') }}">
+{% endblock %}
+{% block content %}
 <div class="draft-workspace profile-edit-workspace">
   <header class="profile-edit-heading">
     <a class="profile-edit-back" href="/profiles#saved-profiles"><i class="fas fa-arrow-left" aria-hidden="true"></i>返回已保存方向</a>

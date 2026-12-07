@@ -15,6 +15,48 @@ from ..reports.report_visits import ReportVisitStore
 from ..utils import read_json
 
 
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ALLOWED_ARTIFACT_ROOTS = frozenset({
+    "weekly",
+    "comparisons",
+    "citations",
+    "versions",
+    "version-batches",
+    "papers",
+})
+_ALLOWED_SINGLE_FILE_SUFFIXES = frozenset({
+    ".html",
+    ".md",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".avif",
+    ".svg",
+    ".pdf",
+})
+_BLOCKED_SUFFIXES = frozenset({".lock", ".log", ".db", ".sqlite", ".sqlite3", ".env"})
+
+
+def is_allowed_artifact_path(path: str) -> bool:
+    """Explicit allowlist for browser-servable published artifacts under output_root."""
+    parts = Path(path).parts
+    if not parts:
+        return False
+    for part in parts:
+        folded = part.casefold()
+        if not folded or folded.startswith(".") or folded in {"..", "/"}:
+            return False
+        if Path(folded).suffix in _BLOCKED_SUFFIXES:
+            return False
+    if len(parts) == 1:
+        # Standalone single-report directory mounts serve rendered report/media files only.
+        return Path(parts[0]).suffix.casefold() in _ALLOWED_SINGLE_FILE_SUFFIXES
+    root = parts[0]
+    return bool(_DATE_DIR_RE.fullmatch(root) or root in _ALLOWED_ARTIFACT_ROOTS)
+
+
 class ReportStaticFiles(StaticFiles):
     def _record_open(self, path: str) -> None:
         parts = Path(path).parts
@@ -84,7 +126,7 @@ class ReportStaticFiles(StaticFiles):
         return task_document(content, '版本追踪与同步', kind)
 
     async def get_response(self, path, scope):
-        if any(part.casefold() in {".reading", ".jobs", ".search", ".report-visits", "report-marks.json", "report-marks.lock", ".conference-cache", ".conference-search", "backups", "restored", "schedule-config.json", "schedule-state.json"} for part in Path(path).parts):
+        if not is_allowed_artifact_path(path):
             from starlette.exceptions import HTTPException
             raise HTTPException(status_code=404)
         if Path(path).name == 'index.html' and Path(path).parts and Path(path).parts[0] == 'citations':

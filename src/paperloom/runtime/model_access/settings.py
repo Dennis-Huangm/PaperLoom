@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import json
 import os
 import re
 from pathlib import Path
@@ -11,10 +13,11 @@ import yaml
 
 from ...config import AppConfig, CitationConfig, DiscoveryConfig
 from ...discovery.conference_scope import scope_from_form
+from ...papers.reading_state import _locked
 from ...utils import atomic_write_text
 
 
-ARXIV_ID_RE = re.compile(r"^(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?$", re.I)
+from ...papers.paper_data import ARXIV_ID_RE
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -133,7 +136,7 @@ def build_config_update(form: Any) -> dict[str, Any]:
     ):
         value = str(form.get(f"obsidian_{field}", "")).strip()
         path = Path(value)
-        if not value or path.is_absolute() or ".." in path.parts:
+        if not value or path.is_absolute() or path.anchor or value.startswith(("/", "\\")) or ".." in path.parts:
             raise ValueError(f"obsidian_{field} 必须是安全的相对目录")
         obsidian_folders[field] = value
     return {
@@ -265,19 +268,61 @@ def build_config_update(form: Any) -> dict[str, Any]:
     }
 
 
+@contextmanager
+def settings_transaction(directory: Path):
+    """Cross-process, same-thread-reentrant lock for config.yaml + .env updates."""
+    with _locked((directory / ".settings.lock").resolve()):
+        yield
+
+
+def _format_dotenv_value(value: str) -> str:
+    if not value:
+        return ""
+    if value != value.strip() or value[0] in {"'", '"'} or value[-1] in {"'", '"'} or "\\" in value:
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _parse_dotenv_value(raw: str) -> str:
+    stripped = raw.strip()
+    if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
+        try:
+            decoded = json.loads(stripped)
+            if isinstance(decoded, str):
+                return decoded
+        except ValueError:
+            pass
+        return stripped[1:-1]
+    if len(stripped) >= 2 and stripped[0] == "'" and stripped[-1] == "'":
+        return stripped[1:-1]
+    return stripped
+
+
+def load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), _parse_dotenv_value(value))
+
+
 def save_config_settings(config_path: Path, values: dict[str, Any]) -> None:
-    payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    for key, value in values.items():
-        if isinstance(value, dict):
-            payload.setdefault(key, {}).update(value)
-        else:
-            payload[key] = value
-    if "citations" in values:
-        CitationConfig(**payload.get("citations", {}))
-    atomic_write_text(
-        config_path,
-        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
-    )
+    with settings_transaction(config_path.parent):
+        payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        for key, value in values.items():
+            if isinstance(value, dict):
+                payload.setdefault(key, {}).update(value)
+            else:
+                payload[key] = value
+        if "citations" in values:
+            CitationConfig(**payload.get("citations", {}))
+        atomic_write_text(
+            config_path,
+            yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        )
 
 
 def save_discovery_settings(config_path: Path, values: dict[str, Any]) -> None:
@@ -291,26 +336,29 @@ def update_dotenv(path: Path, updates: dict[str, str], clear: set[str] | None = 
             raise ValueError(f"无效的环境变量名：{key}")
         if any(character in value for character in "\r\n\0"):
             raise ValueError(f"{key} 包含不允许的换行或空字符")
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    assignments = {
-        match.group(1): index
-        for index, line in enumerate(lines)
-        if (match := re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line))
-    }
-    for key in clear:
-        if key in assignments:
-            lines[assignments[key]] = ""
-        os.environ.pop(key, None)
-    for key, value in updates.items():
-        rendered = f"{key}={value}"
-        if key in assignments:
-            lines[assignments[key]] = rendered
-        else:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.append(rendered)
-        os.environ[key] = value
-    atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
+    with settings_transaction(path.parent):
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        assignments = {
+            match.group(1): index
+            for index, line in enumerate(lines)
+            if (match := re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line))
+        }
+        for key in clear:
+            if key in assignments:
+                lines[assignments[key]] = ""
+        for key, value in updates.items():
+            rendered = f"{key}={_format_dotenv_value(value)}"
+            if key in assignments:
+                lines[assignments[key]] = rendered
+            else:
+                if lines and lines[-1].strip():
+                    lines.append("")
+                lines.append(rendered)
+        atomic_write_text(path, "\n".join(lines).rstrip() + "\n")
+        for key in clear:
+            os.environ.pop(key, None)
+        for key, value in updates.items():
+            os.environ[key] = value
 
 
 def credential_specs(config: AppConfig) -> list[dict[str, Any]]:

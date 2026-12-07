@@ -16,6 +16,7 @@ _STATE_LOCK = threading.Lock()
 _LOCKS: dict[str, threading.Lock] = {}
 _LAST_REQUEST: dict[str, float] = {}
 _COOLDOWN_UNTIL: dict[str, float] = {}
+_SEMANTIC_LOCK_DEPTH = threading.local()
 
 
 def defer_rate_limit(key: str, seconds: float) -> None:
@@ -63,11 +64,25 @@ def _thread_rate_limit(key: str, minimum_interval: float, checkpoint: Callable[[
 
 @contextmanager
 def _semantic_file_lock(checkpoint=None):
-    """OS lock shared by this user's GUI, CLI and other project checkouts."""
+    """OS lock shared by this user's GUI, CLI and other project checkouts (same-thread reentrant)."""
     default = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.cache'))) / 'PaperLoom/rate-limits'
     root = Path(os.environ.get('PAPERLOOM_RATE_LIMIT_DIR', str(default)))
     root.mkdir(parents=True, exist_ok=True)
-    with (root / 'semantic-scholar.lock').open('a+b') as handle:
+    lock_file = (root / 'semantic-scholar.lock').resolve()
+    state_path = root / 'semantic-scholar.json'
+    depths = getattr(_SEMANTIC_LOCK_DEPTH, 'counts', None)
+    if depths is None:
+        depths = {}
+        _SEMANTIC_LOCK_DEPTH.counts = depths
+    count = depths.get(lock_file, 0)
+    if count > 0:
+        depths[lock_file] = count + 1
+        try:
+            yield state_path
+        finally:
+            depths[lock_file] = count
+        return
+    with lock_file.open('a+b') as handle:
         if os.name == 'nt':
             import msvcrt
             def acquire():
@@ -92,9 +107,11 @@ def _semantic_file_lock(checkpoint=None):
                 if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                     raise
                 time.sleep(.1)
+        depths[lock_file] = 1
         try:
-            yield root / 'semantic-scholar.json'
+            yield state_path
         finally:
+            depths.pop(lock_file, None)
             release()
 
 
@@ -124,10 +141,12 @@ def shared_rate_limit(key: str, minimum_interval: float, checkpoint: Callable[[]
                 if checkpoint:
                     checkpoint()
                 time.sleep(min(.1, remaining))
+            if checkpoint:
+                checkpoint()
             try:
-                if checkpoint:
-                    checkpoint()
                 yield
             finally:
-                state['last_completed'] = time.time()
-                write_json(path, state)
+                # Re-read state so a reentrant defer_rate_limit() inside the block is preserved.
+                latest = _read_semantic_state(path)
+                latest['last_completed'] = time.time()
+                write_json(path, latest)

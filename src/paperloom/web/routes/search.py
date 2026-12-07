@@ -6,6 +6,7 @@ from ...runtime.jobs.manager import JobManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
+import sqlite3
 from typing import Any, Callable
 from dataclasses import asdict
 from fastapi import Form, HTTPException, Request, status
@@ -30,13 +31,17 @@ def register_routes(
         if profile_id is not None and profile_id != current.profile_id:
             raise HTTPException(409, "研究方向已切换，请从导航重新打开搜索")
         index = SearchIndex(output_root, current.profile_id)
+        index_status = index.status()
         try:
             revision = int(version) if version.strip() else None
             results = index.search(q, kind=kind, quality=quality, version=revision, page=page)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except sqlite3.DatabaseError:
+            results = {"items": [], "total": 0, "page": 1, "pages": 0}
+            index_status = {**index_status, "error": "本地搜索索引损坏，请点击重建索引"}
         return templates.TemplateResponse(request, "search.html", context(request, "search", query=q,
-            kind=kind, quality=quality, version=version, results=results, index_status=index.status(),
+            kind=kind, quality=quality, version=version, results=results, index_status=index_status,
             search_kinds=SEARCH_KINDS, search_qualities=SEARCH_QUALITIES))
 
     @app.get("/search/source/{doc_id}", response_class=HTMLResponse)

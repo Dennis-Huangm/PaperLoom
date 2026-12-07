@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from openai import APIConnectionError, APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletion
+from pydantic import ValidationError
 
 from ...config import LLMConfig
 from ...papers.models import Paper
@@ -48,7 +49,10 @@ def _read_completion(client, kwargs, *, stream):
             media_type = events.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type == "application/json":
                 events.response.read()
-                return _completion_fields(ChatCompletion(**events.response.json()))
+                try:
+                    return _completion_fields(ChatCompletion(**events.response.json()))
+                except (ValueError, ValidationError) as exc:
+                    raise APIError("模型服务返回了无效的 JSON 响应", events.response.request, body=None) from exc
             for event in events:
                 task_checkpoint()
                 usage = event.usage or usage
@@ -60,9 +64,10 @@ def _read_completion(client, kwargs, *, stream):
         except (httpx.TransportError, APIError) as exc:
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
-            if parts and current_request_stage() == "report":
+            stage = current_request_stage()
+            if parts and stage == "report":
                 raise ReportOutputError("最终整合传输中断，已收到部分正文。可手动继续全文分析。") from exc
-            if isinstance(exc, httpx.TransportError) and current_request_stage() == "report":
+            if isinstance(exc, httpx.TransportError) and report_text_stage(stage):
                 raise APIConnectionError(request=events.response.request) from exc
             raise
     return "".join(parts), reason, usage

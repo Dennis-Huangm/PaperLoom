@@ -89,7 +89,8 @@ class PaperCollection:
         return result
 
     def collect(self, item, *, zotero=False, obsidian=False, report_path=None,
-                pdf_path=None, collection_key='', pdf_loader=None, zotero_factory=None):
+                pdf_path=None, collection_key='', pdf_loader=None, zotero_factory=None,
+                pinned_zotero=None):
         paper = copy.deepcopy(item['paper'])
         paper['arxiv_id'] = base_id(paper['arxiv_id'])
         if not zotero and not obsidian:
@@ -102,6 +103,11 @@ class PaperCollection:
                    'report_path': str(Path(report_path).resolve()) if report_path else '',
                    'report_html': str(Path(report_path).with_suffix('.html').resolve()) if report_path else '',
                    'pdf_path': str(Path(pdf_path).resolve()) if pdf_path else ''}
+        if pinned_zotero is not None:
+            request['pinned_zotero'] = {
+                'library': str(pinned_zotero.get('library') or ''),
+                'item_key': str(pinned_zotero.get('item_key') or ''),
+            }
         request['material_hashes'] = {key: hashlib.sha256(Path(request[key]).read_bytes()).hexdigest()
                                       for key in ('report_path', 'pdf_path') if request[key]}
         if zotero and self.config.zotero.attach_report and request['report_html']:
@@ -157,7 +163,8 @@ class PaperCollection:
                 step.update(status='partial' if step.get('item_key') else 'failed',
                             error=f'{type(exc).__name__}: {exc}', updated_at=_now())
             write_json(self.path, data)
-        self._link_note(data, operation)
+        if not request.get('pinned_zotero'):
+            self._link_note(data, operation)
         statuses = {step.get('status') for step in operation['targets'].values()}
         operation['status'] = ('succeeded' if statuses == {'succeeded'} else 'partial'
                                if 'succeeded' in statuses or 'partial' in statuses else 'needs_attention'
@@ -247,6 +254,18 @@ class PaperCollection:
         client = (factory or ZoteroClient)(self.config.zotero)
         try:
             identity = client.library_identity()
+            pinned = request.get('pinned_zotero')
+            selected_key = None
+            collection_key = request['collection_key'] or None
+            if pinned:
+                if identity != pinned['library']:
+                    raise ValueError('Zotero 文献库已切换，请重新预览')
+                wrapper = client.get_item(pinned['item_key'])
+                if not wrapper or request['paper']['arxiv_id'].casefold() not in client._arxiv_ids(wrapper.get('data', wrapper)):
+                    raise ValueError('Zotero 原条目已移除或关联改变，请重新核实')
+                selected_key = pinned['item_key']
+                collection_key = '__root__'
+                step['item_key'] = selected_key
             if step.get('library_id') and step['library_id'] != identity:
                 raise ZoteroConflict('Zotero 文献库已变化，请按新目标重新收录')
             step['library_id'] = identity
@@ -271,9 +290,14 @@ class PaperCollection:
                     data['associations'][key] = value
                 write_json(self.path, data)
             pdf = self._pdf(data, request, step, pdf_loader) if self.config.zotero.attach_pdf else None
+            effective_report = (
+                None
+                if pinned
+                else (Path(request['report_path']).with_suffix('.html') if request['report_path'] else None)
+            )
             result = client.save_paper(request['paper'], request['verified'], request['profile_name'],
-                report_path=Path(request['report_path']).with_suffix('.html') if request['report_path'] else None,
-                pdf_path=pdf, collection_key=request['collection_key'] or None,
+                report_path=effective_report,
+                pdf_path=pdf, collection_key=collection_key, selected_key=selected_key,
                 receipt=step, checkpoint=checkpoint)
             step.update(result.to_dict(), version=request['paper'].get('version'), report_path=request['report_path'])
             checkpoint()
@@ -375,7 +399,7 @@ class PaperCollection:
             if not item_key:
                 item_key = client.find_paper({'arxiv_id': aid}, {})
                 if original_key and item_key and not selected_key:
-                    candidate = client.get_item(item_key)
+                    candidate = client.get_item(item_key) or {}
                     raise ZoteroConflict('原关联条目已删除，请确认要改绑的文献',
                                          [{'key': item_key, 'title': candidate.get('title', item_key)}])
             if item_key:
@@ -429,7 +453,10 @@ class PaperCollection:
                 aid = association['arxiv_id']
                 if not self._restore_pending(data, aid):
                     links.setdefault(aid, {})['zotero'] = 'zotero://select/library/items/' + association['item_key']
-        vault = Path(self.config.obsidian.vault_path).resolve()
+        vault_raw = str(self.config.obsidian.vault_path or "").strip()
+        if not vault_raw:
+            return links
+        vault = Path(vault_raw).resolve()
         for key, association in data['associations'].items():
             aid = association.get('arxiv_id')
             if (not aid or key != self._obsidian_key({'arxiv_id': aid}) or not association.get('path')

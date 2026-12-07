@@ -19,23 +19,28 @@ from .summary_cleaning import clean_summary_text
 
 
 STYLE = """
-body{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;max-width:1100px;margin:0 auto;padding:32px;color:#172033;background:#f5f7fb}
-main,article{background:#fff;border:1px solid #e4e8f0;border-radius:14px;padding:28px;margin-bottom:20px;box-shadow:0 8px 30px rgba(20,30,55,.06)}
-a{color:#3b5ccc;text-decoration:none} h1,h2{line-height:1.25} .paper{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:start}
-.score{background:#edf2ff;color:#2948a5;border-radius:999px;padding:7px 12px;font-weight:700}.meta{color:#657087;font-size:.94rem}
-img{max-width:100%;height:auto;border-radius:8px} table{border-collapse:collapse;width:100%} td,th{border:1px solid #dfe4ec;padding:8px;text-align:left}
-code{background:#eff2f7;padding:2px 5px;border-radius:4px} blockquote{border-left:4px solid #6d83d8;margin-left:0;padding-left:16px;color:#59657b}
+body{font-family:"Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;max-width:1040px;margin:0 auto;padding:28px 24px 48px;color:#1e2328;background:#f6f4ef;line-height:1.65}
+main,article{background:#fff;border:1px solid #ddd7cc;border-radius:10px;padding:24px 28px;margin-bottom:16px}
+a{color:#b8560a;text-decoration:none} a:hover{color:#9a4506;text-decoration:underline}
+h1{font-family:Georgia,"Songti SC","Noto Serif SC",serif;line-height:1.3;margin:0 0 12px} h2{line-height:1.35}
+.paper{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:start}
+.score{background:#fdf2e7;color:#b8560a;border:1px solid #ebc7a4;border-radius:999px;padding:5px 11px;font-weight:700;font-variant-numeric:tabular-nums}
+.meta{color:#66707a;font-size:.875rem}
+img{max-width:100%;height:auto;border-radius:6px} table{border-collapse:collapse;width:100%}
+td,th{border:1px solid #ddd7cc;padding:9px 11px;text-align:left} th{background:#faf8f4}
+code{background:#f3f0e9;padding:2px 5px;border-radius:4px;font-family:Consolas,monospace}
+blockquote{border-left:3px solid #b8560a;background:#faf8f4;margin-left:0;padding:10px 16px;color:#485058}
 """
 
 REPORT_STYLE = """
-:root{--bg:#f5f5f3;--surface:#fff;--ink:#20262d;--muted:#68717b;--line:#d9dcdf;--accent:#c7650e;--accent-soft:#fff3e7;--green:#2f7c50}
-*{box-sizing:border-box;min-width:0}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",Arial,sans-serif;font-size:1rem;line-height:1.75}
+:root{--bg:#f6f4ef;--surface:#fff;--surface-subtle:#faf8f4;--ink:#1e2328;--muted:#66707a;--line:#ddd7cc;--accent:#b8560a;--accent-hover:#9a4506;--accent-soft:#fdf2e7;--accent-border:#ebc7a4;--green:#266d47}
+*{box-sizing:border-box;min-width:0}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;font-size:1rem;line-height:1.75}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}.report-topbar{height:58px;background:var(--surface);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 22px;position:relative;z-index:10}
-.report-brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:750}.report-brand:hover{text-decoration:none}.report-brand>span:first-child{width:32px;height:32px;border-radius:5px;background:var(--accent);color:#fff;display:grid;place-items:center}.report-actions{display:flex;align-items:center;gap:8px}.report-actions a,.report-actions button{height:34px;border:1px solid var(--line);border-radius:4px;background:#fff;color:#4e5760;padding:0 11px;display:inline-flex;align-items:center;gap:7px;font:inherit;font-size:.75rem;font-weight:600;cursor:pointer}.report-actions button:hover,.report-actions a:hover{background:#faf9f7;text-decoration:none}.toc-toggle{display:none!important}
-.report-actions button.saved{border-color:#d49a67;background:var(--accent-soft);color:var(--accent)}
-.report-shell{max-width:1920px;margin:0 auto;display:grid;grid-template-columns:270px minmax(0,1fr);gap:24px;justify-content:stretch;padding:42px 20px 72px}.report-sidebar{position:sticky;top:18px;align-self:start;max-height:calc(100vh - 36px);overflow:auto;padding:0 10px 0 0}.toc-title{font-size:.6875rem;font-weight:800;letter-spacing:.12em;color:var(--muted);margin:0 0 10px;text-transform:uppercase}.toc-doc-title{font-size:.8125rem;line-height:1.4;font-weight:750;margin:0 0 17px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.report-toc ul{list-style:none;margin:0;padding:0}.report-toc li{margin:0}.report-toc a{display:block;color:#5d6670;border-left:2px solid var(--line);padding:6px 10px;font-size:.75rem;line-height:1.35}.report-toc a:hover{color:var(--accent);border-left-color:var(--accent);text-decoration:none;background:var(--accent-soft)}.report-toc ul ul a{padding-left:22px;font-size:.6875rem;color:#7a828b}
-.report-article{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:56px 64px;overflow:hidden}.report-article h1,.report-article h2,.report-article h3,.report-article h4{scroll-margin-top:24px}.report-content>h1:first-child{font-size:2.25em;line-height:1.22;letter-spacing:-.02em;margin:0 0 38px;overflow-wrap:anywhere}.report-article h2{font-size:1.5em;line-height:1.3;margin:48px 0 18px;padding-top:4px;border-top:1px solid var(--line);padding-top:26px}.report-article h3{font-size:1.125em;line-height:1.4;margin:30px 0 12px}.report-article h4{font-size:1em;margin:24px 0 10px}.report-article p{margin:0 0 15px}.report-article ul,.report-article ol{padding-left:1.5em;margin:10px 0 18px}.report-article li{margin:6px 0}.report-article blockquote{margin:18px 0;border-left:3px solid var(--accent);background:#faf9f7;padding:12px 16px;color:#535c65}.report-article blockquote p:last-child{margin-bottom:0}
-.report-article table{border-collapse:collapse;width:100%;margin:18px 0 28px;font-size:.875em;display:table}.report-article th,.report-article td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}.report-article th{background:#f7f7f5;font-weight:750}.report-article tr:nth-child(even) td{background:#fcfcfb}.report-article code{background:#f0f1f1;border-radius:3px;padding:2px 5px;font:90% Consolas,"SFMono-Regular",monospace}.report-article pre{overflow:auto;background:#242a30;color:#f1f3f4;padding:16px;border-radius:5px;font-size:.8125em}.report-article pre code{background:transparent;padding:0}.report-article img{display:block;max-width:100%;height:auto;margin:24px auto 12px;border:1px solid var(--line);border-radius:5px}.report-article img+em{display:block;text-align:center;color:var(--muted);font-size:.8125em}
+.report-brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:.9375rem}.report-brand:hover{text-decoration:none}.report-brand img{width:28px;height:28px;border-radius:6px;display:block}.report-brand .brand-sep{color:#c6beb1;font-weight:400}.report-brand .brand-sec{color:var(--muted);font-weight:500;font-size:.8125rem}.report-actions{display:flex;align-items:center;gap:8px}.report-actions a,.report-actions button{height:34px;border:1px solid var(--line);border-radius:6px;background:#fff;color:#485058;padding:0 11px;display:inline-flex;align-items:center;gap:7px;font:inherit;font-size:.75rem;font-weight:600;cursor:pointer}.report-actions button:hover,.report-actions a:hover{background:var(--surface-subtle);text-decoration:none}.toc-toggle{display:none!important}
+.report-actions button.saved{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent)}
+.report-shell{max-width:1920px;margin:0 auto;display:grid;grid-template-columns:270px minmax(0,1fr);gap:24px;justify-content:stretch;padding:42px 20px 72px}.report-sidebar{position:sticky;top:18px;align-self:start;max-height:calc(100vh - 36px);overflow:auto;padding:0 10px 0 0}.toc-title{font-size:.75rem;font-weight:700;letter-spacing:.1em;color:var(--muted);margin:0 0 10px;text-transform:uppercase}.toc-doc-title{font-size:.8125rem;line-height:1.45;font-weight:650;margin:0 0 16px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.report-toc ul{list-style:none;margin:0;padding:0}.report-toc li{margin:0}.report-toc a{display:block;color:#485058;border-left:2px solid var(--line);padding:6px 10px;font-size:.75rem;line-height:1.4}.report-toc a:hover{color:var(--accent);border-left-color:var(--accent);text-decoration:none;background:var(--accent-soft)}.report-toc ul ul a{padding-left:22px;font-size:.75rem;color:var(--muted)}
+.report-article{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:56px 64px;overflow:hidden}.report-article h1,.report-article h2,.report-article h3,.report-article h4{scroll-margin-top:24px}.report-content>h1:first-child{font-family:Georgia,"Songti SC","Noto Serif SC",serif;font-size:2.15em;line-height:1.25;letter-spacing:-.015em;margin:0 0 34px;overflow-wrap:anywhere}.report-article h2{font-size:1.45em;line-height:1.32;margin:44px 0 16px;border-top:1px solid #ebe7df;padding-top:24px}.report-article h3{font-size:1.125em;line-height:1.4;margin:28px 0 12px}.report-article h4{font-size:1em;margin:22px 0 10px}.report-article p{margin:0 0 15px}.report-article ul,.report-article ol{padding-left:1.5em;margin:10px 0 18px}.report-article li{margin:6px 0}.report-article blockquote{margin:18px 0;border-left:3px solid var(--accent);background:var(--surface-subtle);padding:12px 16px;color:#485058}.report-article blockquote p:last-child{margin-bottom:0}
+.report-article table{border-collapse:collapse;width:100%;margin:18px 0 28px;font-size:.875em;display:table}.report-article th,.report-article td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}.report-article th{background:var(--surface-subtle);font-weight:700}.report-article tr:nth-child(even) td{background:#fcfbf8}.report-article code{background:#f3f0e9;border-radius:4px;padding:2px 5px;font:90% Consolas,"SFMono-Regular",monospace}.report-article pre{overflow:auto;background:#22201d;color:#efece6;padding:16px;border-radius:8px;font-size:.8125em}.report-article pre code{background:transparent;padding:0}.report-article img{display:block;max-width:100%;height:auto;margin:24px auto 12px;border:1px solid var(--line);border-radius:6px}.report-article img+em{display:block;text-align:center;color:var(--muted);font-size:.8125em}
 .report-article table{display:block;width:max-content;max-width:100%;margin-left:auto;margin-right:auto;overflow-x:auto}.report-article th,.report-article td{overflow-wrap:normal;word-break:normal}.report-article [align="right"]{text-align:right}.report-article [align="center"]{text-align:center}
 .report-table-details{margin:18px 0 26px;border:1px solid var(--line);border-radius:5px;padding:10px 14px}.report-table-details>summary{cursor:pointer;color:var(--accent);font-weight:600}.report-table-details[open]>summary{margin-bottom:12px}
 .math-block{margin:22px 0;overflow-x:auto;overflow-y:hidden;text-align:center;padding:12px 4px}.math-inline{white-space:nowrap}.katex{font-size:1.08em}.math-block .katex-display{margin:0}.math-with-citations{display:flex;align-items:center;justify-content:safe center;gap:.65em;max-width:100%;overflow-x:auto;margin:22px 0;padding:12px 4px}.math-with-citations>.math-block{flex:0 0 auto;margin:0;padding:0;overflow:visible}.math-with-citations .katex-display{margin:0}.math-citations{flex:0 0 auto;white-space:nowrap}
@@ -66,7 +71,9 @@ def clean_report_html(fragment: str, allowed_links: set[str] | None = None) -> s
     tags = {"p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
             "ul", "ol", "li", "strong", "em", "b", "i", "del", "s", "sub", "sup",
             "pre", "code", "table", "thead", "tbody", "tr", "th", "td", "a", "img", "div", "span", "details", "summary"}
-    attributes = {"*": {"id", "class"}, "a": {"href", "title"},
+    attributes = {"*": {"class"},
+                  "h1": {"id"}, "h2": {"id"}, "h3": {"id"}, "h4": {"id"}, "h5": {"id"}, "h6": {"id"},
+                  "a": {"id", "href", "title"},
                   "img": {"src", "alt", "title", "width", "height"},
                   "th": {"colspan", "rowspan", "align"}, "td": {"colspan", "rowspan", "align"},
                   "ol": {"start"},
@@ -238,8 +245,9 @@ def report_document(
 <link rel="stylesheet" href="{assets}/vendor/fontawesome/css/all.min.css">
 <link rel="icon" href="{assets}/app-icon.ico" sizes="any">
 <link rel="stylesheet" href="{assets}/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="{_reader_asset_url(asset_base, 'tokens.css')}">
 <style>{REPORT_STYLE}</style><link rel="stylesheet" href="{reader_css}"><link rel="stylesheet" href="{_reader_asset_url(asset_base, 'reading-chat.css')}"></head><body>
-<header class="report-topbar"><a class="report-brand" href="/reports"><span><i class="fas fa-book-open" aria-hidden="true"></i></span><span>PaperLoom</span></a>
+<header class="report-topbar"><a class="report-brand" href="/reports"><img src="{assets}/app-icon.png" alt="" width="28" height="28"><span>PaperLoom</span><span class="brand-sep">/</span><span class="brand-sec">本地报告</span></a>
 <div class="report-actions"><a href="/reports"><i class="fas fa-arrow-left" aria-hidden="true"></i>返回报告库</a>{library_action}<div class="report-font-preference" data-font-preference="report" hidden>
 <label for="report-font-size">正文字号</label><select id="report-font-size"></select><button type="button" aria-label="恢复默认正文字号" title="恢复默认正文字号"><i class="fas fa-undo" aria-hidden="true"></i></button>
 </div><div class="report-width-preference" data-display-preference="reportWidth" hidden>
@@ -256,7 +264,8 @@ def report_document(
 <p id="report-action-message" role="status"></p>
 <button id="report-toc-toggle" class="report-nav-toggle" type="button" aria-controls="report-toc-sidebar" aria-expanded="false" hidden><i class="fas fa-list" aria-hidden="true"></i> 目录</button>
 <button id="report-papers-toggle" class="report-nav-toggle" type="button" aria-controls="report-papers" aria-expanded="false" hidden><i class="fas fa-book" aria-hidden="true"></i> 论文</button>
-<div class="report-shell"><aside class="report-sidebar report-nav-panel" id="report-toc-sidebar" aria-label="报告目录边栏"><div class="report-nav-heading"><h2>报告目录</h2><button id="report-toc-close" class="report-nav-close" type="button" aria-label="收起目录">收起 <i class="fas fa-chevron-left" aria-hidden="true"></i></button></div><p class="toc-doc-title">{escaped_title}</p><nav class="report-toc" aria-label="报告目录">{toc}</nav></aside><article class="report-article"><div class="report-content">{body}</div></article>
+<div class="report-shell"><aside class="report-sidebar report-nav-panel" id="report-toc-sidebar" aria-label="报告目录边栏"><div class="report-nav-heading"><h2>报告目录</h2><button id="report-toc-close" class="report-nav-close" type="button" aria-label="收起目录">收起 <i class="fas fa-chevron-left" aria-hidden="true"></i></button></div><p class="toc-doc-title">{escaped_title}</p><nav class="report-toc" aria-label="报告目录">{toc}</nav>
+<div id="report-toc-resize" role="separator" tabindex="0" aria-label="调整报告目录宽度" aria-orientation="vertical" aria-controls="report-toc-sidebar" hidden></div></aside><article class="report-article"><div class="report-content">{body}</div></article>
 <aside id="report-papers" class="report-nav-panel" aria-label="本地报告论文" data-arxiv-id="{html.escape(catalog_arxiv_id or arxiv_id, quote=True)}" data-report-id="{html.escape(report_id, quote=True)}" hidden>
 <div id="report-papers-resize" role="separator" tabindex="0" aria-label="调整论文边栏宽度" aria-orientation="vertical" aria-valuemin="260" aria-valuemax="440" aria-valuenow="320"></div>
 <div class="report-nav-heading"><h2>本地报告</h2><button id="report-papers-close" class="report-nav-close" type="button" aria-label="收起论文边栏">收起 <i class="fas fa-chevron-right" aria-hidden="true"></i></button></div>
@@ -286,8 +295,17 @@ def render_report(markdown_text: str, destination: Path, title: str, arxiv_id: s
 
 
 
+def _safe_http_url(url: str) -> str:
+    candidate = str(url or "").strip()
+    parsed = urlsplit(candidate)
+    if parsed.scheme.lower() in {"http", "https"}:
+        return html.escape(candidate, quote=True)
+    return "#"
+
+
 def render_digest(artifacts: list[ReportArtifact], destination: Path, date_label: str) -> str:
     cards: list[str] = []
+    escaped_date = html.escape(str(date_label))
     for artifact in artifacts:
         paper = artifact.paper
         report_html = artifact.report_path.with_suffix(".html")
@@ -295,14 +313,14 @@ def render_digest(artifacts: list[ReportArtifact], destination: Path, date_label
         authors = ", ".join(author.name for author in paper.authors[:5])
         venue = artifact.metadata.venue or "会议/期刊未核实"
         cards.append(
-            f"""<main class='paper'><div><h2><a href='{html.escape(relative)}'>{html.escape(paper.title)}</a></h2>
+            f"""<main class='paper'><div><h2><a href='{html.escape(relative, quote=True)}'>{html.escape(paper.title)}</a></h2>
 <div class='meta'>{html.escape(authors)} · {html.escape(venue)} · arXiv:{html.escape(paper.arxiv_id)}</div>
 <p>{html.escape(paper.recommendation_reason or paper.abstract[:260])}</p>
-<a href='{html.escape(paper.abs_url)}'>arXiv</a> · <a href='{html.escape(relative)}'>阅读报告</a></div>
+<a href='{_safe_http_url(paper.abs_url)}'>arXiv</a> · <a href='{html.escape(relative, quote=True)}'>阅读报告</a></div>
 <div class='score'>{paper.final_score:.1f}</div></main>"""
         )
     body = "\n".join(cards) or "<main><p>本次没有符合条件的新论文。</p></main>"
-    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 科研日报 {date_label}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 科研日报 · {date_label}</h1>{body}</body></html>"
+    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 科研日报 {escaped_date}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 科研日报 · {escaped_date}</h1>{body}</body></html>"
     destination.write_text(page, encoding="utf-8")
     return page
 
@@ -314,6 +332,7 @@ def render_recommendations(
     date_label: str,
 ) -> str:
     cards: list[str] = []
+    escaped_date = html.escape(str(date_label))
     for paper in papers:
         verified = metadata.get((paper.arxiv_id, paper.version), metadata.get(paper.arxiv_id, VerifiedMetadata()))
         authors = ", ".join(author.name for author in paper.authors[:6])
@@ -329,15 +348,15 @@ def render_recommendations(
                         + html.escape("、".join(interest.get("query_terms", [])))
                         + "</p><p>参考收藏：" + html.escape(samples) + "</p></details>")
         cards.append(
-            f"""<main class='paper'><div><h2><a href='{html.escape(paper.abs_url)}'>{html.escape(paper.title)}</a></h2>
+            f"""<main class='paper'><div><h2><a href='{_safe_http_url(paper.abs_url)}'>{html.escape(paper.title)}</a></h2>
 <div class='meta'>{html.escape(authors)} · {html.escape(venue)} · arXiv:{html.escape(paper.arxiv_id)}</div>
 <p><strong>推荐理由：</strong>{html.escape(reason)}</p>
 {guidance}
 <p><strong>{"摘要" if paper.abstract_kind == "full" else "摘要预览（待补全）"}：</strong>{html.escape(paper.abstract[:900])}</p>
-<a href='{html.escape(paper.abs_url)}'>摘要页</a> · <a href='{html.escape(paper.pdf_url)}'>PDF</a></div>
+<a href='{_safe_http_url(paper.abs_url)}'>摘要页</a> · <a href='{_safe_http_url(paper.pdf_url)}'>PDF</a></div>
 <div class='score'>{paper.final_score:.1f}</div></main>"""
         )
     body = "\n".join(cards) or "<main><p>本次没有符合条件的新论文。</p></main>"
-    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 每日推荐 {date_label}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 每日推荐 · {date_label}</h1><p>深度阅读报告不会自动生成；需要时请使用 arXiv ID 主动生成并保存在本地。</p>{body}</body></html>"
+    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 每日推荐 {escaped_date}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 每日推荐 · {escaped_date}</h1><p>深度阅读报告不会自动生成；需要时请使用 arXiv ID 主动生成并保存在本地。</p>{body}</body></html>"
     atomic_write_text(destination, page)
     return page

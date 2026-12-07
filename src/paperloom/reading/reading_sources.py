@@ -162,9 +162,18 @@ class ReadingSources:
                 limit = min(len(doc), 500)
                 for index in range(limit):
                     text = doc[index].get_text()
-                    position = text.casefold().find(query)
+                    folded = text.casefold()
+                    position = folded.find(query)
                     if position >= 0:
-                        found.append((index + 1, text[max(0, position - 300):position + 1200]))
+                        if len(folded) == len(text):
+                            raw_pos = position
+                        else:
+                            # Map casefolded offset back to original indices (e.g. PDF ligatures fi/fl).
+                            offset_map: list[int] = []
+                            for orig_idx, ch in enumerate(text):
+                                offset_map.extend([orig_idx] * len(ch.casefold()))
+                            raw_pos = offset_map[position] if position < len(offset_map) else len(text)
+                        found.append((index + 1, text[max(0, raw_pos - 300):raw_pos + 1200]))
                         self.read.add(index + 1)
                         if len(found) == 12:
                             break

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,18 +111,89 @@ def latest_recommendations(
 def recommendation_history(
     output_root: Path, profile_id: str = ""
 ) -> list[dict[str, Any]]:
+    history, _, _ = recommendation_snapshot(output_root, profile_id)
+    return history
+
+
+def recommendation_snapshot(
+    output_root: Path, profile_id: str = "", requested_date: str = ""
+) -> tuple[list[dict[str, Any]], str | None, list[dict[str, Any]]]:
+    """Load recommendation history and selected day's items in a single pass."""
     history: list[dict[str, Any]] = []
+    selected_date: str | None = requested_date or None
+    selected_items: list[dict[str, Any]] = []
     for date_dir in _dated_directories(output_root):
         recommendations = recommendations_for_date(output_root, date_dir.name, profile_id)
         if recommendations:
             history.append({"date": date_dir.name, "count": len(recommendations)})
-    return history
+            if requested_date:
+                if date_dir.name == requested_date:
+                    selected_items = recommendations
+            elif selected_date is None:
+                selected_date = date_dir.name
+                selected_items = recommendations
+    return history, selected_date, selected_items
+
+
+def preferred_report_urls(
+    output_root: Path,
+    profile_id: str,
+    paper_keys: set[tuple[str, Any]],
+    *,
+    records=None,
+) -> dict[tuple[str, Any], str]:
+    """Resolve preferred HTML report URLs only for the requested (arxiv_id, version) keys."""
+    if not paper_keys or not output_root.exists():
+        return {}
+    candidates: list[dict[str, Any]] = []
+    source = html_reports(output_root) if records is None else records
+    for record in source:
+        payload = record.metadata
+        if not profile_matches(payload, profile_id):
+            continue
+        paper = record.paper
+        key = (str(paper.get("arxiv_id") or ""), paper.get("version"))
+        if key not in paper_keys:
+            continue
+        report_path = record.html_path
+        if records is not None and not report_path.exists():
+            continue
+        updated_at = datetime.fromtimestamp(
+            report_path.stat().st_mtime
+        ).isoformat(timespec="minutes")
+        candidates.append(
+            {
+                "date": record.date,
+                "arxiv_id": key[0],
+                "version": key[1],
+                "profile_id": payload.get("profile_id", ""),
+                "report_quality": payload.get("report_quality", "unknown"),
+                "generated_at": payload.get("generated_at", ""),
+                "updated_at": updated_at,
+                "report_path": report_path,
+            }
+        )
+    if not candidates:
+        return {}
+    candidates.sort(
+        key=lambda item: (item["date"], item["generated_at"] or item["updated_at"]),
+        reverse=True,
+    )
+    chosen = preferred_report_index(candidates, profile_id)
+    resolved_root = output_root.resolve()
+    urls: dict[tuple[str, Any], str] = {}
+    for key, report in chosen.items():
+        url = artifact_url(report["report_path"], output_root, _resolved_root=resolved_root)
+        if url:
+            urls[key] = url
+    return urls
 
 
 def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
     reports: list[dict[str, Any]] = []
     if not output_root.exists():
         return reports
+    resolved_root = output_root.resolve()
     visits = ReportVisitStore(output_root).snapshot()
     for record in html_reports(output_root) if records is None else records:
         metadata_path = record.metadata_path
@@ -130,12 +202,27 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
         verified = payload.get("verified") or {}
         report_path = record.html_path
         published_at = _catalog_datetime(paper.get("published"))
-        pdf_url = artifact_url(record.pdf_path, output_root) if record.pdf_path.is_file() else None
+        pdf_url = (
+            artifact_url(record.pdf_path, output_root, _resolved_root=resolved_root)
+            if record.pdf_path.is_file()
+            else None
+        )
         public_pdf_url = None
         if paper.get("arxiv_id"):
             arxiv_id = str(paper["arxiv_id"])
             revision = f"v{paper['version']}" if paper.get("version") else arxiv_id[len(base_id(arxiv_id)):]
             public_pdf_url = f"https://arxiv.org/pdf/{base_id(arxiv_id)}{revision}"
+        try:
+            with os.scandir(metadata_path.parent) as entries:
+                method_figure_count = sum(
+                    1 for entry in entries if entry.name.startswith("method-figure-")
+                )
+        except OSError:
+            method_figure_count = 0
+        try:
+            report_stat = report_path.stat()
+        except OSError:
+            continue
         reports.append(
             {
                 "date": record.date,
@@ -159,15 +246,14 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 ],
                 "venue": verified.get("venue") or "会议/期刊未核实",
                 "venue_status": verified.get("venue_status", "unverified"),
-                "report_url": artifact_url(report_path, output_root),
+                "report_url": artifact_url(report_path, output_root, _resolved_root=resolved_root),
                 "pdf_url": pdf_url or public_pdf_url,
                 "public_pdf_url": public_pdf_url,
                 "report_id": record.report_id,
-                "method_figure_count": len(
-                    list(metadata_path.parent.glob("method-figure-*"))
-                ),
+                "method_figure_count": method_figure_count,
+                "report_mtime_ns": report_stat.st_mtime_ns,
                 "updated_at": datetime.fromtimestamp(
-                    report_path.stat().st_mtime
+                    report_stat.st_mtime
                 ).isoformat(timespec="minutes"),
                 "metadata_path": metadata_path,
                 "report_path": report_path,
@@ -198,7 +284,13 @@ def grouped_report_library(reports: list[dict[str, Any]],
                 version = int(item.get("version") or 0)
             except (TypeError, ValueError):
                 version = 0
-            return (version, quality_rank(item), item["report_path"].stat().st_mtime_ns)
+            mtime_ns = item.get("report_mtime_ns")
+            if mtime_ns is None:
+                try:
+                    mtime_ns = item["report_path"].stat().st_mtime_ns
+                except OSError:
+                    mtime_ns = 0
+            return (version, quality_rank(item), mtime_ns)
 
         chosen = max(attempts, key=rank).copy()
         directions: dict[str, str] = {}
@@ -234,6 +326,7 @@ def grouped_report_library(reports: list[dict[str, Any]],
 
 def weekly_library(output_root: Path, profile_id: str = "") -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
+    resolved_root = output_root.resolve()
     for metadata_path in output_root.glob("weekly/*/metadata.json"):
         payload = _safe_json(metadata_path, {}) or {}
         if not isinstance(payload, dict):
@@ -241,11 +334,13 @@ def weekly_library(output_root: Path, profile_id: str = "") -> list[dict[str, An
         if profile_id and payload.get("profile_id") not in {"", profile_id}:
             continue
         report_path = metadata_path.parent / "report.html"
-        if not report_path.exists():
+        try:
+            report_mtime = report_path.stat().st_mtime
+        except OSError:
             continue
-        report_url = artifact_url(report_path, output_root)
+        report_url = artifact_url(report_path, output_root, _resolved_root=resolved_root)
         if report_url:
-            report_url = f"{report_url}?v={int(report_path.stat().st_mtime)}"
+            report_url = f"{report_url}?v={int(report_mtime)}"
         items.append(
             {
                 "week_id": payload.get("week_id") or metadata_path.parent.name,
@@ -264,10 +359,11 @@ def weekly_library(output_root: Path, profile_id: str = "") -> list[dict[str, An
 def version_tracking_data(output_root: Path, profile_id: str) -> dict[str, Any]:
     """Add browser links and labels to the shared material snapshot."""
     tracking = tracking_snapshot(output_root, profile_id)
+    resolved_root = output_root.resolve()
     items = tracking["items"]
     for item in items:
         if "sync_report_path" in item:
-            item["sync_url"] = artifact_url(item.pop("sync_report_path"), output_root)
+            item["sync_url"] = artifact_url(item.pop("sync_report_path"), output_root, _resolved_root=resolved_root)
             item["sync_status"] = STATUS_LABELS.get(item["sync_status"], "尚未同步")
             item["sync_steps"] = [
                 {"label": STEP_LABELS.get(step["name"], step["name"]),
@@ -284,7 +380,7 @@ def version_tracking_data(output_root: Path, profile_id: str) -> dict[str, Any]:
                     "arxiv_id": item.get("arxiv_id"),
                     "title": item.get("title"),
                     "report_url": (
-                        artifact_url(report_path, output_root)
+                        artifact_url(report_path, output_root, _resolved_root=resolved_root)
                         if report_path and report_path.is_file()
                         else None
                     ),
@@ -298,6 +394,7 @@ def version_tracking_data(output_root: Path, profile_id: str) -> dict[str, Any]:
 def citation_library(output_root: Path, profile_id: str | None = None) -> list[dict[str, Any]]:
     from ..related_work.graph_store import active_graph_path, read_graph
     items = []
+    resolved_root = output_root.resolve()
     for folder in (output_root / "citations").glob("*"):
         if not folder.is_dir():
             continue
@@ -311,7 +408,9 @@ def citation_library(output_root: Path, profile_id: str | None = None) -> list[d
             if graph.get('schema_version') == 2 or not folder.name.endswith('-' + (profile_id or 'default')):
                 continue
         report_path = graph_path.with_name('index.html')
-        if not report_path.is_file():
+        try:
+            report_mtime = report_path.stat().st_mtime
+        except OSError:
             continue
         items.append({'arxiv_id': graph.get('arxiv_id') or folder.name,
                       'title': graph['seed'].get('title') or folder.name,
@@ -320,7 +419,7 @@ def citation_library(output_root: Path, profile_id: str | None = None) -> list[d
                       'citation_count': len(graph.get('citations') or []),
                       'similar_count': len(graph.get('similar') or []),
                       'node_count': len(graph['nodes']), 'status': graph.get('status', 'legacy'),
-                      'report_url': artifact_url(report_path, output_root),
-                      'updated_at': graph.get('generated_at') or datetime.fromtimestamp(report_path.stat().st_mtime).isoformat(timespec='minutes')})
+                      'report_url': artifact_url(report_path, output_root, _resolved_root=resolved_root),
+                      'updated_at': graph.get('generated_at') or datetime.fromtimestamp(report_mtime).isoformat(timespec='minutes')})
     items.sort(key=lambda item: item['updated_at'], reverse=True)
     return items

@@ -217,6 +217,8 @@ class ZoteroClient:
         papers: dict[str, dict[str, Any]] = {}
         for wrapper in self._get_items("/users/0/items/top", {"format": "json"}):
             data = wrapper.get("data", wrapper)
+            if data.get("deleted"):
+                continue
             archive_id = str(data.get("archiveID") or "").strip()
             match = pattern.search(" ".join(str(data.get(field) or "") for field in ("archiveID", "extra", "url")))
             aid = match.group(1) if match else archive_id if re.fullmatch(identity, archive_id, re.I) else ""
@@ -526,26 +528,30 @@ class ZoteroClient:
             item = self._template("preprint")
         except ZoteroError:
             item = self._template("journalArticle")
-        item.update(
-            {
-                "title": str(paper.get("title") or ""),
-                "creators": [
-                    {"creatorType": "author", "name": str(author.get("name") or "")}
-                    for author in (paper.get("authors") or [])
-                    if author.get("name")
-                ],
-                "abstractNote": str(paper.get("abstract") or ""),
-                "date": str(paper.get("published") or "")[:10],
-                "url": str(paper.get("abs_url") or ""),
-                "DOI": str(verified.get("doi") or paper.get("doi") or ""),
-                "repository": "arXiv",
-                "archive": "arXiv",
-                "archiveID": str(paper.get("arxiv_id") or ""),
-                "extra": f"arXiv: {paper.get('arxiv_id', '')}",
-                "tags": self._tags(paper, profile_name),
-                "collections": [collection_key] if collection_key else [],
-            }
-        )
+        fields = {
+            "title": str(paper.get("title") or ""),
+            "creators": [
+                {"creatorType": "author", "name": str(author.get("name") or "")}
+                for author in (paper.get("authors") or [])
+                if author.get("name")
+            ],
+            "abstractNote": str(paper.get("abstract") or ""),
+            "date": str(paper.get("published") or "")[:10],
+            "url": str(paper.get("abs_url") or ""),
+            "DOI": str(verified.get("doi") or paper.get("doi") or ""),
+            "extra": f"arXiv: {paper.get('arxiv_id', '')}",
+            "tags": self._tags(paper, profile_name),
+            "collections": [collection_key] if collection_key else [],
+        }
+        if item.get("itemType") == "preprint":
+            fields.update(
+                {
+                    "repository": "arXiv",
+                    "archive": "arXiv",
+                    "archiveID": str(paper.get("arxiv_id") or ""),
+                }
+            )
+        item.update(fields)
         for field in list(item):
             if field in {"key", "version", "dateAdded", "dateModified"}:
                 item.pop(field, None)

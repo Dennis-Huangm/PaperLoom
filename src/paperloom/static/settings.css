@@ -1,25 +1,22 @@
-/* Settings keep a comfortable reading width even on large displays. */
-.page-settings .app-main{max-width:1500px;padding:30px 32px 48px}
-.page-settings .page-heading{margin-bottom:26px}
-.page-settings .page-heading h1{font-size:1.75rem;margin:4px 0 8px}
-.page-settings .page-heading p:not(.section-kicker){font-size:.875rem;color:var(--muted)}
-.settings-heading-actions{display:flex;align-items:center;gap:20px}
-.settings-local-note{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-size:.75rem;white-space:nowrap}
+/* Settings inherit Type C focused single-column canvas (1000px) and warm paper tokens. */
+.page-settings .page-heading{margin-bottom:22px}
+.settings-heading-actions{display:flex;align-items:center;gap:14px}
+.settings-local-note{display:inline-flex;align-items:center;gap:6px;color:var(--success);font-size:var(--text-xs);font-weight:600;white-space:nowrap}
 .page-settings .settings-shell{display:block}
-.page-settings .settings-toolbar{position:sticky;top:62px;z-index:20;display:flex;align-items:center;gap:12px;padding:6px;margin-bottom:20px;border:1px solid var(--line);border-radius:8px;background:var(--surface);box-shadow:0 3px 12px #20262d05}
-.page-settings .settings-section-nav{position:static;display:flex;flex:1;min-width:0;align-items:center;gap:4px;padding:0;margin:0;border:0;border-radius:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;box-shadow:none}
+.page-settings .settings-toolbar{position:sticky;top:var(--topbar-height);z-index:20;display:flex;align-items:center;gap:10px;padding:6px;margin-bottom:18px;border:1px solid var(--line-default);border-radius:var(--radius-md);background:var(--bg-surface);box-shadow:var(--shadow-sm)}
+.page-settings .settings-section-nav{position:static;display:flex;flex:1;min-width:0;align-items:center;gap:3px;padding:0;margin:0;border:0;border-radius:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;box-shadow:none}
 .page-settings .settings-save{flex-shrink:0}
-.page-settings .settings-section-nav a{flex:0 0 auto;min-width:max-content;min-height:38px;font-size:.8125rem;padding:0 12px;border:0;border-radius:5px;white-space:nowrap}
-.page-settings .settings-section-nav a.active{box-shadow:none;background:var(--accent-soft);color:var(--accent)}
+.page-settings .settings-section-nav a{flex:0 0 auto;min-width:max-content;min-height:34px;font-size:var(--text-xs);font-weight:500;padding:0 11px;border:0;border-radius:var(--radius-sm);color:var(--ink-secondary);white-space:nowrap}
+.page-settings .settings-section-nav a.active{box-shadow:none;background:var(--accent-soft);color:var(--accent);font-weight:650}
 .page-settings .settings-content{padding:0;border:0;background:transparent;overflow:visible;min-width:0}
-.page-settings .form-section{padding:28px;margin-bottom:20px;border:1px solid var(--line);border-radius:10px;background:var(--surface);scroll-margin-top:134px}
-.page-settings .form-section h2{font-size:1.25rem;margin:3px 0 20px}
-.page-settings .form-section small{font-size:.75rem;line-height:1.65}
-.page-settings .form-section>label,.page-settings .form-columns>label,.page-settings .config-grid>label{font-size:.8125rem;gap:8px}
+.page-settings .form-section{padding:24px 26px;margin-bottom:18px;border:1px solid var(--line-default);border-radius:var(--radius-md);background:var(--bg-surface);scroll-margin-top:116px}
+.page-settings .form-section h2{font-size:var(--text-xl);margin:2px 0 16px}
+.page-settings .form-section small{font-size:var(--text-xs);line-height:1.65;color:var(--ink-muted)}
+.page-settings .form-section>label,.page-settings .form-columns>label,.page-settings .config-grid>label{font-size:var(--text-sm);gap:7px}
 .page-settings .form-section input:not([type=checkbox]):not([type=hidden]),
-.page-settings .form-section select,.page-settings .form-section textarea{font-size:.875rem;min-width:0;border-radius:6px}
-.page-settings .form-section input:not([type=checkbox]):not([type=hidden]),.page-settings .form-section select{height:44px}
-.page-settings .button{height:42px;border-radius:6px;font-size:.8125rem;white-space:nowrap}
+.page-settings .form-section select,.page-settings .form-section textarea{font-size:var(--text-md);min-width:0;border-radius:var(--radius-sm)}
+.page-settings .form-section input:not([type=checkbox]):not([type=hidden]),.page-settings .form-section select{min-height:var(--control-md);height:auto}
+.page-settings .button{min-height:var(--control-md);height:auto;padding-block:6px;border-radius:var(--radius-sm);font-size:var(--text-sm);white-space:nowrap}
 .page-settings .button:disabled{opacity:.42;cursor:not-allowed}
 .page-settings .button:disabled:hover{background:var(--surface);border-color:var(--line-strong)}
 .page-settings .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
@@ -81,8 +78,7 @@
 .page-settings .form-section legend{font-size:.8125rem;font-weight:650;padding:0 8px}
 
 @media(max-width:1100px){
-  .page-settings .app-main{padding:24px}
-  .page-settings .form-section{padding:24px}
+  .page-settings .form-section{padding:22px}
   .settings-scope{display:none}
   .connection-footer{align-items:flex-start;flex-direction:column;gap:12px}
   .connection-footer>p{max-width:none}
@@ -91,14 +87,12 @@
   .page-settings .model-preset-save-note{grid-column:1/-1}
 }
 @media(max-width:760px){
-  .page-settings .app-main{padding:22px 16px 32px}
-  .page-settings .page-heading{gap:16px;margin-bottom:20px}
-  .settings-heading-actions{gap:16px;flex-wrap:wrap}
-  .settings-local-note{font-size:.6875rem}
-  .page-settings .settings-toolbar{top:58px;gap:6px;margin-bottom:16px}
-  .page-settings .settings-save{padding:0 10px;font-size:.75rem}
-  .page-settings .form-section{scroll-margin-top:126px}
-  .page-settings .form-section{padding:20px;margin-bottom:16px;border-radius:8px}
+  .page-settings .page-heading{gap:14px;margin-bottom:18px}
+  .settings-heading-actions{gap:10px;flex-wrap:wrap}
+  .settings-local-note{font-size:var(--text-xs)}
+  .page-settings .settings-toolbar{top:var(--topbar-height);gap:6px;margin-bottom:14px}
+  .page-settings .settings-save{padding:0 10px;font-size:var(--text-xs)}
+  .page-settings .form-section{scroll-margin-top:114px;padding:18px;margin-bottom:14px}
   .page-settings .credential-grid{grid-template-columns:1fr;gap:20px}
   .page-settings .settings-card-heading{margin-bottom:20px}
   .settings-card-icon{display:none}

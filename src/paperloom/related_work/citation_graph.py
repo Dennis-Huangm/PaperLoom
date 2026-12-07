@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import asdict
 from pathlib import Path
 
 import httpx
 
 from ..config import AppConfig
+from ..papers.paper_data import ARXIV_ID_RE, base_id
 from .graph_model import combine, select_nodes, citation_edges, attach_shared_references
 from .graph_conditions import assess_conditions
 from .graph_source import GraphSource, now
@@ -33,8 +33,9 @@ class CitationExplorer:
     def generate(self, arxiv_id: str) -> Path:
         if not self.config.citations.enabled:
             raise ValueError("相关工作地图生成已关闭")
-        if not re.fullmatch(r"(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?", arxiv_id, re.I):
+        if not ARXIV_ID_RE.fullmatch(arxiv_id.strip()):
             raise ValueError("请输入有效的 arXiv ID")
+        arxiv_id = base_id(arxiv_id)
         self.config.citations.__post_init__()
         task_progress("正在读取已有图谱快照…", 5)
         folder = self.output_root / "citations" / f"{arxiv_id.replace('/', '-')}-{self.config.profile_id or 'default'}"

@@ -62,7 +62,7 @@ def stop(manager):
 @pytest.mark.parametrize("stage", ["download", "parse", "empty_text"])
 def test_pdf_failure_is_failed_even_when_abstract_report_is_saved(tmp_path, monkeypatch, stage):
     config, clients = setup(tmp_path)
-    monkeypatch.setattr("paperloom.discovery.pipeline.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
     if stage == "download":
         clients.arxiv.download_pdf.side_effect = RuntimeError("PDF download failed")
     elif stage == "parse":
@@ -101,7 +101,7 @@ def test_pdf_failure_is_failed_even_when_abstract_report_is_saved(tmp_path, monk
 
 def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_report(tmp_path, monkeypatch):
     config, clients = setup(tmp_path)
-    monkeypatch.setattr("paperloom.discovery.pipeline.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
     monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline", lambda cfg, root: DailyPipeline(cfg, root, clients=clients))
     clients.llm.chat.side_effect = ["first chunk evidence", TimeoutError("offline fixture")]
     root = Path(config.output_dir)
@@ -308,8 +308,8 @@ def test_final_artifact_write_failure_remains_resumable(tmp_path, monkeypatch, f
     config, clients = setup(tmp_path)
     checkpoint = ReportCheckpoint(config.output_dir, config, paper())
     import paperloom.reports.report_publication as publication
-    import paperloom.discovery.pipeline as pipeline
-    module = publication if filename == "metadata.json" else pipeline
+    import paperloom.reports.report_builder as report_builder
+    module = publication if filename == "metadata.json" else report_builder
     original = module.write_json
     def fail(path, value):
         if path.name == filename:

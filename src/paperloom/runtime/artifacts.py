@@ -6,10 +6,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-def artifact_url(path: Path, output_root: Path) -> str | None:
+def artifact_url(
+    path: Path, output_root: Path, *, _resolved_root: Path | None = None
+) -> str | None:
     """Return a browser URL only for files contained by the artifact root."""
     try:
-        relative = path.resolve().relative_to(output_root.resolve()).as_posix()
+        root = _resolved_root if _resolved_root is not None else output_root.resolve()
+        relative = path.resolve().relative_to(root).as_posix()
     except ValueError:
         return None
     return f"/artifacts/{quote(relative, safe='/')}"

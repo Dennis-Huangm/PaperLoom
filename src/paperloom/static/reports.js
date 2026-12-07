@@ -1,6 +1,10 @@
 (() => {
   const workspace = document.querySelector('#report-library-workspace');
   if (!workspace) return;
+  const {readJson} = window.PaperLoom || {};
+  const decodeJson = (response, fallback) => readJson
+    ? readJson(response, fallback)
+    : response.json().catch(() => ({detail: fallback}));
   const publish = document.querySelector('#publish-mobile');
   publish?.addEventListener('click', async () => {
     const status = document.querySelector('#publish-mobile-status');
@@ -9,7 +13,7 @@
     status.textContent = '正在准备报告并同步到手机报告库…';
     try {
       const response = await fetch('/reports/publish-mobile', {method: 'POST'});
-      const result = await response.json();
+      const result = await decodeJson(response, '发布失败，请重试。');
       if (!response.ok) throw new Error(result.detail || '发布失败，请重试。');
       status.textContent = result.files
         ? `手机报告库已有 ${result.reports} 篇，已更新 ${result.files} 个文件。`
@@ -82,7 +86,8 @@
       const body = new URLSearchParams({report_id: record.closest('.report-row').dataset.reportId, [field]: value});
       const response = await fetch('/api/reports/reading-record', {method: 'POST', body});
       if (!response.ok) throw new Error('保存失败，请重试。');
-      const saved = await response.json();
+      const saved = await decodeJson(response, '保存失败，请重试。');
+      if (!saved || typeof saved.mark !== 'string') throw new Error('保存失败，请重试。');
       record.dataset.mark = select.value = saved.mark;
       record.dataset.rating = saved.rating;
       record.querySelectorAll('.report-stars button').forEach(button => {
@@ -93,9 +98,9 @@
           button.setAttribute('aria-pressed', String(stars === saved.rating));
         }
       });
-      const markFilter = filters.querySelector('[name=mark]').value;
+      const markFilter = filters?.querySelector('[name=mark]')?.value || '';
       if ((markFilter && markFilter !== saved.mark) ||
-          (field === 'rating' && filters.querySelector('[name=sort]').value === 'importance_desc')) {
+          (field === 'rating' && filters?.querySelector('[name=sort]')?.value === 'importance_desc')) {
         reloadAfterSave = true;
       }
     } catch {
@@ -302,5 +307,72 @@
   window.addEventListener('pageshow', event => {
     if (event.persisted) refreshOpenOrder();
   });
+  window.PaperLoom?.disclosure?.install('.report-more');
+
+  document.querySelector('.report-table')?.addEventListener('submit', (event) => {
+    if (!event.target.matches('.report-delete-form')) return;
+    if (!window.confirm('删除这篇论文的本地报告及对应 PDF、方法图？已删除方向的报告和文献库收藏会保留。')) {
+      event.preventDefault();
+    }
+  });
+
+  const reportBulkForm = document.querySelector('#report-bulk-delete-form');
+  if (reportBulkForm) {
+    const choices = [...document.querySelectorAll('.report-selection')];
+    const selectAll = document.querySelector('#report-select-all');
+    const clear = document.querySelector('#report-selection-clear');
+    const submit = reportBulkForm.querySelector('button[type="submit"]');
+    const count = document.querySelector('#report-selection-count');
+    let deleting = false;
+    const updateSelection = () => {
+      const selected = choices.filter((choice) => choice.checked).length;
+      count.textContent = `已选择 ${selected} 篇`;
+      selectAll.checked = selected === choices.length;
+      selectAll.indeterminate = selected > 0 && selected < choices.length;
+      clear.disabled = deleting || selected === 0;
+      submit.disabled = deleting || selected === 0;
+      choices.forEach((choice) => choice.closest('.report-row').classList.toggle('is-selected', choice.checked));
+    };
+    choices.forEach((choice) => choice.addEventListener('change', updateSelection));
+    selectAll.addEventListener('change', () => {
+      choices.forEach((choice) => { choice.checked = selectAll.checked; });
+      updateSelection();
+    });
+    clear.addEventListener('click', () => {
+      choices.forEach((choice) => { choice.checked = false; });
+      updateSelection();
+    });
+    reportBulkForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const selected = choices.filter((choice) => choice.checked).length;
+      if (deleting || !selected) return;
+      if (!window.confirm(`删除所选 ${selected} 篇论文的本地报告及对应 PDF、方法图？此操作不可撤销。已删除方向的报告和文献库收藏会保留。`)) return;
+      const body = new FormData(reportBulkForm);
+      for (const choice of choices) if (choice.checked) body.append('delete_tokens', choice.dataset.deleteToken);
+      deleting = true;
+      choices.forEach((choice) => { choice.disabled = true; });
+      selectAll.disabled = true;
+      submit.textContent = '正在删除…';
+      updateSelection();
+      try {
+        const response = await window.PaperLoom.scopedFetch(reportBulkForm.action, {method: 'POST', body});
+        if (!response.ok) {
+          const payload = await window.PaperLoom.readJson(response, '无法批量删除报告');
+          throw new Error(typeof payload.detail === 'string' ? payload.detail : '无法批量删除报告');
+        }
+        window.location.assign(response.url);
+      } catch (error) {
+        window.PaperLoom.toast(error.message);
+      } finally {
+        deleting = false;
+        choices.forEach((choice) => { choice.disabled = false; });
+        selectAll.disabled = false;
+        submit.innerHTML = '<i class="far fa-trash-alt" aria-hidden="true"></i>删除所选报告';
+        updateSelection();
+      }
+    });
+    updateSelection();
+  }
+
   layout();
 })();

@@ -1,91 +1,34 @@
 """Bounded graph and arXiv metadata acquisition with per-source freshness."""
 from __future__ import annotations
 
-import os
 import math
 import re
-import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
 
-from .. import __version__
 from ..discovery.arxiv_categories import ARXIV_CATEGORIES
 from ..discovery.arxiv_client import ArxivClient, parse_feed
+from ..papers.paper_data import ARXIV_ID_RE, base_id
+from ..sources.semantic_scholar import (
+    SEMANTIC_SCHOLAR_BASE as BASE,
+    RequestBudgetExceeded,
+    SemanticScholarTransport,
+)
 from .graph_store import normalize_paper
 from .graph_model import combine
-from ..runtime.model_access.rate_limit import shared_rate_limit, defer_rate_limit
-from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
+from ..runtime.jobs.task_runtime import task_warning
 
 FIELDS = 'paperId,title,abstract,year,venue,citationCount,externalIds,url,authors'
-BASE = 'https://api.semanticscholar.org/graph/v1/paper/'
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
-class RequestBudgetExceeded(RuntimeError):
-    pass
-
-
-class GraphSource:
-    def __init__(self, client, config):
-        self.client = client
-        self.config = config
-        self.used = 0
-        self.limit = config.citations.max_requests
-
-    def request(self, method, url, params, payload=None, reserve=0, *, arxiv_client=None):
-        headers = {'User-Agent': f'PaperLoom/{__version__}'}
-        key = os.getenv(self.config.metadata.semantic_scholar_api_key_env)
-        if key and arxiv_client is None:
-            headers['x-api-key'] = key
-        for attempt in range(self.config.citations.max_retries + 1):
-            task_checkpoint()
-            if self.used >= self.limit - reserve:
-                raise RequestBudgetExceeded('已达到本次请求额度')
-            self.used += 1
-            delay = min(2 ** attempt, 30)
-            try:
-                # Release the shared service lock before backoff or cancellation.
-                service = 'arxiv-api' if arxiv_client is not None else 'semantic-scholar'
-                interval = 3.0 if arxiv_client is not None else self.config.citations.min_interval
-                with shared_rate_limit(service, interval, task_checkpoint):
-                    task_checkpoint()
-                    client = arxiv_client if arxiv_client is not None else self.client
-                    response = client.request(method, url, params=params, json=payload, headers=headers)
-                response.raise_for_status()
-                return parse_feed(response.text) if arxiv_client is not None else response.json()
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 429 and exc.response.status_code < 500:
-                    raise
-                try:
-                    delay = min(30, max(0, float(exc.response.headers.get('Retry-After', delay))))
-                except ValueError:
-                    pass
-                if exc.response.status_code == 429 and arxiv_client is None:
-                    try:
-                        requested = float(exc.response.headers.get('Retry-After', 0))
-                    except (TypeError, ValueError):
-                        requested = 0
-                    delay = max(1.2, delay, requested if math.isfinite(requested) else 0)
-                    defer_rate_limit('semantic-scholar', delay)
-                if attempt == self.config.citations.max_retries:
-                    raise
-            except httpx.TransportError:
-                if attempt == self.config.citations.max_retries:
-                    raise
-            if self.used >= self.limit - reserve:
-                raise RequestBudgetExceeded('已达到本次请求额度')
-            deadline = time.monotonic() + delay
-            while time.monotonic() < deadline:
-                task_checkpoint()
-                time.sleep(min(.1, max(0, deadline - time.monotonic())))
-        raise RuntimeError('请求未完成')
-
+class GraphSource(SemanticScholarTransport):
     @staticmethod
     def status(status='ok', **values):
         return {'status': status, 'attempted_at': now(), 'fetched_at': '', 'truncated': False, **values}
@@ -95,8 +38,8 @@ class GraphSource:
         ids = {}
         for node in nodes:
             aid = node.get('externalIds', {}).get('ArXiv', '')
-            if re.fullmatch(r'(?:[a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?', aid, re.I):
-                ids.setdefault(re.sub(r'v\d+$', '', aid), []).append(node['paperId'])
+            if ARXIV_ID_RE.fullmatch(aid):
+                ids.setdefault(base_id(aid), []).append(node['paperId'])
         found = {}
         failures = 0
         truncated = False
@@ -109,7 +52,7 @@ class GraphSource:
                 try:
                     papers = self.request('GET', 'https://export.arxiv.org/api/query',
                         {'id_list': ','.join(batch), 'max_results': len(batch)}, reserve=reserve,
-                        arxiv_client=arxiv.client)
+                        arxiv_client=arxiv.client, parse_response=lambda resp: parse_feed(resp.text))
                     for paper in papers:
                         if paper.arxiv_id in batch and paper.categories:
                             for pid in ids[paper.arxiv_id]:
@@ -126,7 +69,8 @@ class GraphSource:
 
     def seed(self, arxiv_id, existing):
         try:
-            value = self.request('GET', BASE + quote('ARXIV:' + arxiv_id, safe=':'), {'fields': FIELDS})
+            canonical = base_id(str(arxiv_id))
+            value = self.request('GET', BASE + quote('ARXIV:' + canonical, safe=':'), {'fields': FIELDS})
             if not isinstance(value, dict) or not value.get('paperId') or not value.get('title'):
                 raise ValueError('来源未返回有效起点')
             return normalize_paper(value), self.status(fetched_at=now(), count=1)

@@ -8,13 +8,12 @@ import uuid
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from ..discovery.candidate_selection import evaluate_candidates
 from ..discovery.conference_discovery import conference_topic_terms
 from ..discovery.conference_scope import scope_from_form
 from ..discovery.discovery import DiscoveryService, DiscoveryError
 from ..papers.library import PaperLibraryStore
 from ..papers.models import Paper
-from ..discovery.plan_selection import evaluate_plan, selectable
-from ..discovery.ranker import rank_papers
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
 from ..utils import read_json, write_json
@@ -122,12 +121,15 @@ def register_conference_routes(app, templates, context, current_config, jobs, ou
                     result = service.discover()
                 except DiscoveryError as exc:
                     result, error = exc.discovery_result, str(exc)
-                ranked = rank_papers(result.papers, discovery, task_config.ranking)
-                if topic_mode == 'browse':
-                    selected, rejected = ranked, []
-                else:
-                    accepted, rejected = evaluate_plan(ranked, task_config, clients.llm)
-                    selected = [p for p in accepted if selectable(p, task_config)]
+                selection = evaluate_candidates(
+                    result.papers,
+                    task_config,
+                    clients.llm,
+                    evaluate=topic_mode != 'browse',
+                    apply_selectable=topic_mode != 'browse',
+                )
+                ranked = selection.ranked
+                selected, rejected = selection.selected, selection.rejected
                 for name, state in result.sources.items():
                     if state['status'] in {'failed', 'partial', 'truncated', 'unpublished'}:
                         task_warning(name, state.get('error') or '检索范围部分完成，请查看来源统计')

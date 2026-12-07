@@ -7,6 +7,7 @@ from functools import partial
 
 from ..config import LLMConfig
 from ..runtime.model_access.llm import LLMClient
+from ..runtime.model_access.model_budget import ModelBudgetExceeded
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..utils import normalize_space
 from ..runtime.jobs.task_runtime import TaskCancelled, task_warning, task_progress, task_checkpoint
@@ -25,7 +26,7 @@ from ..sources.source_spans import (
     SYNTHESIS_ID_GUIDANCE,
 )
 from .report_metadata import metadata_link, protect_metadata
-from .report_completeness import normalize_table_titles
+from .tables.table_extraction import normalize_table_titles
 from .tables.report_tables import ReportTables, GeneratedReport
 from .report_figures import expand_experiment_groups, experiment_material, figure_reading, render_experiment_figures
 
@@ -615,7 +616,7 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
                 text = text.strip()
                 if not text or text == figure.caption or not re.search(r"[一-鿿]", text):
                     raise ValueError("missing Chinese figure reading")
-            except CheckpointWriteError:
+            except (CheckpointWriteError, ModelBudgetExceeded):
                 raise
             except Exception as exc:
                 if mode == modes[-1]:

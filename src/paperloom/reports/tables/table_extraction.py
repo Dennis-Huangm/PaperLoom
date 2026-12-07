@@ -303,3 +303,37 @@ def note_extractions(notes, *, source_pages=()):
                                re.split(r'\n\s*\n', context + '\n\n' + trailing)
                                if p.strip() and p.strip() != rows[0]['table_title']))
             yield number, rows, paragraphs
+
+
+_EXTRACTION_MISSING = {
+    '当前材料截断', '当前材料未提供', '当前片段未提供', '当前材料缺少数值',
+    '当前材料未完全保留', '当前材料缺少可定位原文依据',
+}
+
+
+def normalize_table_titles(report: str) -> str:
+    """Remove extraction-stage labels without claiming PDF completeness."""
+    for start, end, _, title in reversed(section_headings(report)):
+        if not re.search(r'\bTable\s+\d+\b|表\s*\d+', title, re.I):
+            continue
+        heading = report[start:end]
+        heading = re.sub(r'[（(](?:部分摘录|部分数据重现|具备文本引用之部分)[）)]', '', heading)
+        heading = re.sub(r'(?<=\d)\s+部分数据重现', '', heading)
+        report = report[:start] + heading + report[end:]
+    return report
+
+
+def clean_recovered_model_notes(report: str, numbers) -> str:
+    for start, end, level, title in reversed(section_headings(report)):
+        match = re.search(r'\bTable\s+(\d+)\b', title, re.I)
+        if not match or int(match[1]) not in numbers:
+            continue
+        stop = next((h[0] for h in section_headings(report) if h[0] > start and h[2] <= level), len(report))
+        body = report[end:stop]
+        if any(text_key(c[0]) in _EXTRACTION_MISSING for row in tables(body, TOKEN)
+               for h, c in zip(row['headers'], row['cells']) if label(h) not in SOURCE_HEADERS):
+            continue
+        body = re.sub(r'(?m)^\*\(注[：:][^\n]*由于分片取回[^\n]*主表中作缺失说明[^\n]*$', '', body)
+        body = re.sub(r'当前材料中部分[^。\n]*数据行未在有效证据片段中重现数值[^。\n]*。', '', body)
+        report = report[:end] + body + report[stop:]
+    return report

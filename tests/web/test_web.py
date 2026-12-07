@@ -538,6 +538,78 @@ def test_non_generating_localization_is_fast_and_does_not_write_cache(
     assert not (output_root / "abstract-translations.json").exists()
 
 
+def test_non_generating_localization_scans_reports_once_for_batch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from paperloom.reports.report_store import iter_report_records as real_iter
+
+    output_root = tmp_path / "run"
+    report_dir = output_root / "2026-09-23" / "reports" / "2609.00001"
+    report_dir.mkdir(parents=True)
+    write_json(
+        report_dir / "metadata.json",
+        {"profile_id": "default", "paper": {"arxiv_id": "2609.00001", "version": 1}},
+    )
+    (report_dir / "report.md").write_text(
+        "## 一句话总结\n来自报告的摘要。\n\n## 为什么值得阅读\n来自报告的理由。\n",
+        encoding="utf-8",
+    )
+
+    calls = 0
+
+    def counting_iter(root: Path, *, catalog: bool = False):
+        nonlocal calls
+        calls += 1
+        return real_iter(root, catalog=catalog)
+
+    monkeypatch.setattr("paperloom.discovery.abstracts.iter_report_records", counting_iter)
+    recommendations = [
+        {"paper": {"arxiv_id": f"2609.0000{i}", "version": 1, "title": f"Paper {i}", "abstract": f"Abstract {i}"}}
+        for i in range(1, 6)
+    ]
+
+    localize_abstracts(AppConfig(), output_root, recommendations, generate=False)
+
+    assert calls == 1
+    assert recommendations[0]["paper"]["abstract_zh"] == "来自报告的摘要。"
+    assert recommendations[0]["paper"]["recommendation_detail"] == "来自报告的理由。"
+
+
+def test_non_generating_localization_preserves_saved_summary_and_keeps_fallback_distinct(
+    tmp_path: Path,
+) -> None:
+    output_root = tmp_path / "run"
+    output_root.mkdir()
+    saved_item = {
+        "paper": {
+            "arxiv_id": "2611.05108",
+            "version": 1,
+            "title": "Continual AutoResearch",
+            "abstract": "English source abstract about continual autoresearch.",
+            "recommendation_reason": "短推荐理由。",
+            "abstract_zh": "已保存的完整中文摘要精要。",
+            "recommendation_detail": "已保存的详细推荐依据。",
+        }
+    }
+    fallback_item = {
+        "paper": {
+            "arxiv_id": "2611.05109",
+            "version": 1,
+            "title": "Fallback Paper",
+            "abstract": "English source abstract describing method and results.",
+            "recommendation_reason": "命中核心关键词。",
+        }
+    }
+
+    localize_abstracts(AppConfig(), output_root, [saved_item, fallback_item], generate=False)
+
+    assert saved_item["paper"]["abstract_zh"] == "已保存的完整中文摘要精要。"
+    assert saved_item["paper"]["recommendation_detail"] == "已保存的详细推荐依据。"
+    assert fallback_item["paper"]["abstract_zh"] == "English source abstract describing method and results."
+    assert fallback_item["paper"]["recommendation_detail"] == "命中核心关键词。"
+    assert fallback_item["paper"]["abstract_zh"] != fallback_item["paper"]["recommendation_detail"]
+
+
 def test_localization_network_call_does_not_hold_cache_lock(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -852,6 +924,7 @@ def test_redesigned_ui_uses_research_workspace_and_local_icon_library(tmp_path: 
         reports = client.get("/reports")
         settings = client.get("/settings")
         icon_css = client.get("/static/vendor/fontawesome/css/all.min.css")
+        tokens_css = client.get("/static/tokens.css")
         app_css = client.get("/static/app.css")
         scale_css = client.get("/static/ui-scale.css")
         app_icon = client.get("/static/app-icon.ico")
@@ -859,16 +932,20 @@ def test_redesigned_ui_uses_research_workspace_and_local_icon_library(tmp_path: 
     assert "primary-nav" in home.text
     assert "vendor/fontawesome/css/all.min.css" in home.text
     assert "app-icon.ico" in home.text
-    assert "app.css?v=" in home.text and "app.js?v=" in home.text
+    assert "tokens.css?v=" in home.text and "app.css?v=" in home.text and "app.js?v=" in home.text
     assert "literature-workspace" not in home.text  # empty test data uses the intentional empty state
     assert "paper-grid" not in home.text
     assert "report-table" not in reports.text  # empty report library uses the intentional empty state
     assert "settings-shell" in settings.text
     assert "settings-jump" not in settings.text
     assert icon_css.status_code == 200
+    assert tokens_css.status_code == 200
+    assert "@layer tokens, legacy, shell, primitives;" in tokens_css.text
+    assert "--interface-font-size" in tokens_css.text
     assert app_css.status_code == 200
+    assert app_css.text.lstrip().startswith("@layer legacy")
+    assert ":root{" not in app_css.text
     assert "@media(min-width:2000px)" in app_css.text
-    assert "ui-scale.css" in app_css.text
     assert scale_css.status_code == 200
     assert "Font Awesome 5 Free" in icon_css.text
     assert app_icon.status_code == 200
@@ -1439,3 +1516,63 @@ def test_update_dotenv_preserves_unrelated_entries_and_clear_is_explicit(tmp_pat
     assert "KEEP=value" in text
     assert "NEW_KEY=new-value" in text
     assert "SECRET=" not in text
+
+
+def test_artifacts_allowlist_blocks_internal_state_and_protects_html_with_csp(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path)
+    output_root = tmp_path / "run"
+    (output_root / ".desktop-gui").mkdir(parents=True, exist_ok=True)
+    (output_root / ".desktop-gui" / "gui-8765.json").write_text('{"nonce": "secret"}', encoding="utf-8")
+    (output_root / "collaboration.json").write_text('{"secret": true}', encoding="utf-8")
+    (output_root / "reading-state-default.json").write_text('{"version": 1}', encoding="utf-8")
+    (output_root / "2026-12-07" / "reports" / "sample").mkdir(parents=True, exist_ok=True)
+    (output_root / "2026-12-07" / "reports" / "sample" / "report.md").write_text("# Sample", encoding="utf-8")
+    (output_root / "2026-12-07" / "reports" / "sample" / "report.html").write_text("<h1>Sample</h1>", encoding="utf-8")
+    (output_root / "versions").mkdir(parents=True, exist_ok=True)
+    (output_root / "versions" / "index-demo.html").write_text("<h1>Demo</h1>", encoding="utf-8")
+
+    app = create_app(config_path)
+    with TestClient(app) as client:
+        assert client.get("/artifacts/.desktop-gui/gui-8765.json").status_code == 404
+        assert client.get("/artifacts/collaboration.json").status_code == 404
+        assert client.get("/artifacts/reading-state-default.json").status_code == 404
+        report_res = client.get("/artifacts/2026-12-07/reports/sample/report.html")
+        assert report_res.status_code == 200
+        assert "script-src 'self'" in report_res.headers["content-security-policy"]
+        version_res = client.get("/artifacts/versions/index-demo.html")
+        assert version_res.status_code == 200
+        assert "script-src 'self'" in version_res.headers["content-security-policy"]
+
+
+def test_activate_profile_rejects_backslash_open_redirect(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path)
+    app = create_app(config_path)
+    active_id = app.state.profiles.list()[0]["id"]
+    with TestClient(app) as client:
+        response = client.post(
+            f"/profiles/{active_id}/activate",
+            data={"next": r"/\evil.example"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"].startswith("/profiles?switched=")
+
+
+def test_reading_state_lock_is_reentrant_within_same_thread_and_marks_reject_bool(tmp_path: Path) -> None:
+    from paperloom.papers.reading_state import _locked
+    from paperloom.reports.report_marks import ReportMarkStore
+
+    lock_file = tmp_path / "state.lock"
+    with _locked(lock_file):
+        with _locked(lock_file):
+            entered = True
+    assert entered is True
+
+    marks = ReportMarkStore(tmp_path)
+    with pytest.raises(ValueError):
+        marks.update("arxiv:2407.05600", None, True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        marks.update("arxiv:2407.05600", None, 2.5)  # type: ignore[arg-type]
+    assert marks.update("arxiv:2407.05600", "focus", 4) == {"mark": "focus", "rating": 4}

@@ -58,6 +58,7 @@ def make_context(value, user, *, images, summarize):
     if selection.strip():
         text += '\n报告选区（非原文）：' + selection
     content = [{'type': 'text', 'text': text}]
-    content.extend({'type': 'image_url', 'image_url': {'url': pic}} for pic in user['images'])
+    if images:
+        content.extend({'type': 'image_url', 'image_url': {'url': pic}} for pic in user['images'])
     messages.append({'role': 'user', 'content': content})
     return messages, memory

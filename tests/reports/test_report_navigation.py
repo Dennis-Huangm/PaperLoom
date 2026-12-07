@@ -81,7 +81,7 @@ def test_reader_assets_change_url_after_a_script_update(tmp_path, monkeypatch):
     # Model two installed releases without changing the application's real assets.
     static = tmp_path / "static"
     static.mkdir()
-    for filename in ("display-preferences.js", "math.js", "report.js", "report-browser.js", "report-browser.css",
+    for filename in ("tokens.css", "display-preferences.js", "math.js", "report.js", "report-browser.js", "report-browser.css",
                      "reading-chat.js", "reading-chat.css"):
         (static / filename).write_text("first release", encoding="utf-8")
     monkeypatch.setattr(render, "PACKAGE_ROOT", tmp_path)

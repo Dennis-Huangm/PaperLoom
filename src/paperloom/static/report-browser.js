@@ -100,7 +100,8 @@
     try {
       const response = await fetch('/api/reports', {cache: 'no-store'});
       if (!response.ok) throw new Error('catalog unavailable');
-      const result = await response.json();
+      const result = await response.json().catch(() => null);
+      if (!result || !Array.isArray(result.reports)) throw new Error('catalog unavailable');
       if (currentRequest !== requestNumber) return;
       entries = result.reports;
       loaded = true;

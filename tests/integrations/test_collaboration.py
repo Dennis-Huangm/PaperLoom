@@ -334,8 +334,8 @@ def test_historical_report_selection_is_exact(workspace, monkeypatch):
         assert result['targets']['obsidian']['status'] == 'succeeded', result
         content = (vault / result['targets']['obsidian']['path']).read_text('utf-8')
         assert 'SELECTED REPORT' in content and 'UNSELECTED REPORT' not in content
-        # The chosen metadata and materials must share one directory discovery.
-        assert len(scans) == 1
+        # Direct report_id lookup avoids repeated (or any) directory glob scans.
+        assert len(scans) <= 1
 
 
 @pytest.mark.parametrize('change, expected_status', [

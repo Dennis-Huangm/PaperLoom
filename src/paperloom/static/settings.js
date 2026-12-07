@@ -1,5 +1,5 @@
 (() => {
-const {scopedFetch, toast} = window.PaperLoom;
+const {scopedFetch, readJson, toast} = window.PaperLoom;
 
 const restartButton = document.querySelector('#restart-service');
 restartButton?.addEventListener('click', async () => {
@@ -14,7 +14,7 @@ restartButton?.addEventListener('click', async () => {
       method:'POST', headers:{'x-paperloom-instance':instance}, signal:AbortSignal.timeout(6000)
     });
     if (!response.ok) {
-      const payload = await response.json();
+      const payload = await readJson(response, '服务未接受重启请求。');
       status.textContent = payload.detail || '服务未接受重启请求。';
       restartButton.disabled = false;
       return;
@@ -31,7 +31,7 @@ restartButton?.addEventListener('click', async () => {
     try {
       const response = await fetch('/api/service/instance', {cache:'no-store',signal:AbortSignal.timeout(2500)});
       if (response.ok) {
-        const result = await response.json();
+        const result = await readJson(response, '');
         if (result.instance && result.instance !== instance) {
           window.location.reload();
           return;
@@ -76,7 +76,7 @@ document.querySelectorAll('.credential-visibility').forEach((button) => {
         const body = new FormData();
         body.set('field', stored.name);
         const response = await scopedFetch('/settings/credentials/reveal', {method: 'POST', body});
-        const payload = await response.json();
+        const payload = await readJson(response, '无法读取当前配置');
         if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : '无法读取当前配置');
         // Keep edits made while the request was in flight.
         if (input.dataset.edited !== 'true') stored.value = payload.value;
@@ -178,11 +178,11 @@ async function submitPreset(event) {
   try {
     const response = await scopedFetch(action, {method: 'POST', body});
     if (!response.ok) {
-      const payload = await response.json();
+      const payload = await readJson(response, '无法保存模型配置，请稍后重试。');
       throw new Error(typeof payload.detail === 'string' ? payload.detail : '无法保存模型配置，请稍后重试。');
     }
     if (form === renameForm) {
-      const {name} = await response.json();
+      const {name} = await readJson(response, '无法读取新的配置名称。');
       const option = presetSelect.selectedOptions[0];
       option.textContent = name + option.textContent.slice(option.dataset.name.length);
       option.dataset.name = name;
@@ -233,7 +233,7 @@ if (connectionForm && connectionTest) {
       const response = await scopedFetch('/settings/connection-test', {
         method: 'POST', body: new FormData(connectionForm), signal: controller.signal,
       });
-      const payload = await response.json();
+      const payload = await readJson(response, '测试失败，请稍后重试。');
       if (version !== generation) return;
       result.className = `notice ${payload.ok ? 'success' : ''}`;
       result.textContent = (payload.message || '测试失败，请稍后重试。')
@@ -256,7 +256,7 @@ zoteroConnect?.addEventListener('click', async () => {
   zoteroConnect.textContent = '等待 Zotero 确认…';
   try {
     const response = await scopedFetch(zoteroConnect.dataset.action, {method: 'POST'});
-    const payload = await response.json();
+    const payload = await readJson(response, 'Zotero 授权失败');
     if (!response.ok) throw new Error(payload.detail || 'Zotero 授权失败');
     toast(payload.message);
     window.setTimeout(() => window.location.reload(), 800);
@@ -305,7 +305,7 @@ if (settingsLinks.length) {
     const frame = nav.getBoundingClientRect();
     if (item.left < frame.left || item.right > frame.right) {
       const delta = item.left < frame.left ? item.left - frame.left - 6 : item.right - frame.right + 6;
-      const scale = frame.width / nav.offsetWidth;
+      const scale = (nav.offsetWidth ? frame.width / nav.offsetWidth : 1) || 1;
       nav.scrollLeft += delta / scale;
     }
   };

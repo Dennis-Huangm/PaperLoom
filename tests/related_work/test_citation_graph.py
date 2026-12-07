@@ -13,8 +13,8 @@ def isolate_mock_graph_requests_from_real_process_quota(monkeypatch):
     from contextlib import nullcontext
     # Mock transports consume no service quota. Real limiter timing and locking
     # have separate tests; an unrelated outstanding cooldown must not delay these.
-    monkeypatch.setattr('paperloom.related_work.graph_source.shared_rate_limit', lambda *_: nullcontext())
-    monkeypatch.setattr('paperloom.related_work.graph_source.defer_rate_limit', lambda *_: None)
+    monkeypatch.setattr('paperloom.sources.semantic_scholar.shared_rate_limit', lambda *_: nullcontext())
+    monkeypatch.setattr('paperloom.sources.semantic_scholar.defer_rate_limit', lambda *_: None)
 
 
 @pytest.mark.parametrize('kind,http_status,budget', [

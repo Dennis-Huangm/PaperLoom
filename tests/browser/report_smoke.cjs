@@ -54,7 +54,23 @@ const fs = require('node:fs');
   });
   assert.deepEqual(sharedAppearance.left, sharedAppearance.right, 'collapse buttons have matching appearance');
   assert.deepEqual(sharedAppearance.leftPanel, sharedAppearance.rightPanel, 'panels have matching appearance');
+  const toc = page.locator('#report-toc-sidebar');
+  const tocResize = page.getByRole('separator', {name: '调整报告目录宽度'});
+  const tocWidth = async () => (await toc.boundingBox()).width;
   const originalArticleWidth = (await page.locator('.report-article').boundingBox()).width;
+  const tocHandle = await tocResize.boundingBox();
+  const tocEdge = tocHandle.x + tocHandle.width / 2;
+  const startWidth = await tocWidth();
+  await page.mouse.move(tocEdge, tocHandle.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(tocEdge + 80, tocHandle.y + 100);
+  assert.equal(await tocWidth(), startWidth + 80);
+  await page.mouse.move(tocEdge + 60, tocHandle.y + 100);
+  await page.mouse.up();
+  assert.equal(await tocWidth(), startWidth + 60);
+  assert.equal((await page.locator('.report-article').boundingBox()).width, originalArticleWidth - 60);
+  await tocResize.press('ArrowRight');
+  assert.equal(await tocWidth(), startWidth + 70);
   await page.locator('#report-toc-close').click();
   assert.equal(await page.locator('.report-sidebar').isVisible(), false);
   assert((await page.locator('.report-article').boundingBox()).width > originalArticleWidth);
@@ -68,6 +84,11 @@ const fs = require('node:fs');
   assert.equal(await page.locator('.report-sidebar').isVisible(), false, 'right sidebar leaves TOC preference intact');
   await page.locator('#report-toc-toggle').click();
   assert.equal(await page.locator('.report-sidebar').isVisible(), true);
+  assert.equal(await tocWidth(), startWidth + 70, 'TOC width survives collapse and reload');
+  await tocResize.press('Home');
+  assert.equal(await tocWidth(), Number(await tocResize.getAttribute('aria-valuemin')));
+  await tocResize.press('End');
+  assert.equal(await tocWidth(), Number(await tocResize.getAttribute('aria-valuemax')));
   const handle = await page.locator('#report-papers-resize').boundingBox();
   await page.mouse.move(handle.x + 6, handle.y + 100);
   await page.mouse.down();
@@ -99,6 +120,10 @@ const fs = require('node:fs');
   await page.waitForSelector('.report-paper-link');
   for (const width of [1440, 1100, 768, 390, 320]) {
     await page.setViewportSize({width, height: 900});
+    if (width === 768) {
+      await page.waitForFunction(() => document.querySelector('#report-toc-sidebar').offsetWidth < 400);
+      assert.equal(await tocWidth(), Number(await tocResize.getAttribute('aria-valuemax')));
+    }
     if (width < 1440) {
       await page.waitForFunction(() => !document.querySelector('.report-shell').classList.contains('papers-open'));
       if (!await page.locator('#report-papers').isVisible()) await page.locator('#report-papers-toggle').click();
@@ -116,6 +141,7 @@ const fs = require('node:fs');
   await page.locator('.toc-toggle').click();
   assert.equal(await page.locator('#report-papers').isVisible(), false);
   assert.equal(await page.locator('.report-sidebar').evaluate(node => node.classList.contains('open')), true);
+  assert.equal(await tocResize.isVisible(), false);
   assert.equal(await page.locator('.report-article').evaluate(node => node.inert), true);
   const tocScroll = await page.locator('.report-toc').evaluate(node => {
     node.scrollTop = node.scrollHeight;

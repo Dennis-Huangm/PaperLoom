@@ -15,15 +15,11 @@ from ...discovery.abstracts import localize_abstracts
 from ...papers.feedback import FeedbackStore
 from ...papers.library import PaperLibraryStore
 from ...papers.storage import clear_recommendations
+from ...reports.report_store import iter_report_records
 from ..web_catalog import (
     DATE_DIR_RE,
-    latest_recommendations,
-    recommendation_history,
-    recommendations_for_date,
-    report_library,
-    grouped_report_library,
-    preferred_report_index,
-    weekly_library,
+    preferred_report_urls,
+    recommendation_snapshot,
 )
 
 
@@ -39,34 +35,42 @@ def register_routes(
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, date: str = "") -> HTMLResponse:
         current = current_config()
-        history = recommendation_history(output_root, current.profile_id)
         requested_date = date.strip()
         if requested_date and not DATE_DIR_RE.fullmatch(requested_date):
             raise HTTPException(status_code=400, detail="日期格式必须为 YYYY-MM-DD")
-        if requested_date:
-            date_label = requested_date
-            recommendations = recommendations_for_date(
-                output_root, requested_date, current.profile_id
-            )
-        else:
-            date_label, recommendations = latest_recommendations(
-                output_root, current.profile_id
-            )
-        is_latest = bool(date_label) and bool(history) and date_label == history[0]["date"]
-        abstracts.localize_abstracts(
-            current, output_root, recommendations, generate=False
+        history, date_label, recommendations = recommendation_snapshot(
+            output_root, current.profile_id, requested_date
         )
+        is_latest = bool(date_label) and bool(history) and date_label == history[0]["date"]
         feedback = FeedbackStore(output_root, current.profile_id).all()
-        saved_papers = PaperLibraryStore(output_root, current.profile_id).all()
-        local_reports = report_library(output_root)
-        reports_by_id = preferred_report_index(local_reports, current.profile_id)
-        for item in recommendations:
-            arxiv_id = str((item.get("paper") or {}).get("arxiv_id") or "")
-            item["feedback"] = feedback.get(arxiv_id)
-            item["in_library"] = arxiv_id in saved_papers
-            report = reports_by_id.get((arxiv_id, (item.get("paper") or {}).get("version")))
-            item["report_url"] = report.get("report_url") if report else None
-            item["has_report"] = bool(report)
+        if recommendations:
+            report_records = list(iter_report_records(output_root, catalog=True))
+            abstracts.localize_abstracts(
+                current,
+                output_root,
+                recommendations,
+                generate=False,
+                report_records=report_records,
+            )
+            saved_papers = PaperLibraryStore(output_root, current.profile_id).all()
+            needed_keys = {
+                (
+                    str((item.get("paper") or {}).get("arxiv_id") or ""),
+                    (item.get("paper") or {}).get("version"),
+                )
+                for item in recommendations
+            }
+            report_urls = preferred_report_urls(
+                output_root, current.profile_id, needed_keys, records=report_records
+            )
+            for item in recommendations:
+                paper = item.get("paper") or {}
+                arxiv_id = str(paper.get("arxiv_id") or "")
+                item["feedback"] = feedback.get(arxiv_id)
+                item["in_library"] = arxiv_id in saved_papers
+                report_url = report_urls.get((arxiv_id, paper.get("version")))
+                item["report_url"] = report_url
+                item["has_report"] = bool(report_url)
         return templates.TemplateResponse(
             request,
             "dashboard.html",
@@ -80,8 +84,7 @@ def register_routes(
                 recommendation_history=history,
                 selected_date=date_label or "",
                 is_latest=is_latest,
-                recent_reports=grouped_report_library(local_reports, deleted_profiles=profiles.deleted_ids())[:4],
-                recent_weekly=weekly_library(output_root, current.profile_id)[:2],
+                feedback=feedback,
             ),
         )
 

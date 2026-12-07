@@ -5,11 +5,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from ..config import DiscoveryConfig, RankingConfig
+from ..discovery.candidate_selection import evaluate_candidates
 from ..discovery.discovery import DiscoveryService, DiscoveryError
 from ..papers.models import Paper
-from ..discovery.plan_selection import evaluate_plan, selectable
-from ..discovery.ranker import rank_papers
-from ..discovery.recent_interest import prefilter_candidates
 from ..runtime.research_clients import ResearchClients
 
 
@@ -50,9 +48,17 @@ def preview_profile(draft, config, *, references_only=False, lookback_days=90):
                         "created_at": now.isoformat(), "scope": scope, "references_only": references_only,
                         "sources": exc.discovery_result.sources, "selected": [], "rejected": []}
             papers, sources = result.papers, result.sources
-        ranked = rank_papers(papers, discovery, config.ranking)
-        candidates = ranked if references_only else prefilter_candidates(ranked, discovery.prefilter_count)
-        accepted, rejected = evaluate_plan(candidates, config, clients.llm)
+        selection = evaluate_candidates(
+            papers,
+            config,
+            clients.llm,
+            prefilter_count=None if references_only else discovery.prefilter_count,
+            apply_selectable=not references_only,
+            record_score_rejections=not references_only,
+            record_prefilter_rejections=not references_only,
+        )
+        candidates = selection.candidates
+        rejected = selection.rejected
         reference_verdicts = []
         if references_only:
             selected = []
@@ -71,12 +77,7 @@ def preview_profile(draft, config, *, references_only=False, lookback_days=90):
                 elif p.arxiv_id not in blocked:
                     rejected.append({"paper": p.to_dict(), "reasons": [{"reason": topic["reason"], "topic": topic}]})
         else:
-            selected = [p for p in accepted if selectable(p, config)]
-            for p in accepted:
-                if not selectable(p, config):
-                    rejected.append({"paper": p.to_dict(), "reasons": [{"reason": "低于相关性或综合分门槛"}]})
-        candidate_ids = {p.arxiv_id for p in candidates}
-        rejected.extend({"paper": p.to_dict(), "reasons": [{"reason": "超出预筛数量"}]} for p in ranked if p.arxiv_id not in candidate_ids)
+            selected = selection.selected
         uncertain = sum(any(r.get("condition", {}).get("verdict") == "unknown" or r.get("topic", {}).get("verdict") == "unknown"
                             for r in p["reasons"]) for p in rejected)
         partial = any(s["status"] in {"failed", "partial", "skipped", "truncated", "unpublished"} for s in sources.values())

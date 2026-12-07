@@ -1,10 +1,8 @@
 """Durable, revision-pinned synchronization of one paper and its optional exports."""
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
-import re
 from datetime import datetime, timezone
 from dataclasses import asdict
 from pathlib import Path
@@ -16,8 +14,7 @@ from ..config import AppConfig
 from ..papers.library import PaperLibraryStore
 from ..papers.models import Paper
 from ..runtime.model_access.model_budget import current_model_budget
-from ..integrations.obsidian import ObsidianExporter
-from ..papers.paper_data import PaperResolver, matches, versioned, with_sources
+from ..papers.paper_data import BASE_ARXIV_ID_RE, PaperResolver, matches, versioned, with_sources
 from ..papers.reading_state import _locked
 from ..runtime.task_result import render_task_result
 from ..runtime.research_clients import ResearchClients
@@ -31,7 +28,6 @@ STEP_LABELS = {"download": "元数据与 PDF", "library": "文献库", "report":
 STATUS_LABELS = {"succeeded": "已完成", "failed": "失败，可重试", "degraded": "摘要级回退，可重试",
                  "running": "处理中", "interrupted": "已中断，可重试", "skipped": "无需更新",
                  "partial": "部分完成，可重试"}
-BASE_ARXIV_ID_RE = re.compile(r"(?:[a-z-]+(?:\.[a-z]{2})?/\d{7}|\d{4}\.\d{4,5})", re.I)
 
 
 class PaperVersionSync:
@@ -226,13 +222,15 @@ class PaperVersionSync:
         return {}
 
     def _report(self, paper, folder):
-        from ..discovery.pipeline import DailyPipeline
+        from ..reports.report_builder import PaperReportBuilder
 
-        config = copy.deepcopy(self.config)
-        config.obsidian.auto_sync = False  # Exports have their own durable stages.
-        with DailyPipeline(config, self.project_root, clients=self.clients) as pipeline:
-            path = pipeline.report_arxiv_id(f"{paper.arxiv_id}v{paper.version}",
-                                            snapshot=paper, local_pdf=folder / "paper.pdf")
+        with PaperReportBuilder(self.config, self.project_root, clients=self.clients) as builder:
+            path = builder.build_arxiv_id(
+                f"{paper.arxiv_id}v{paper.version}",
+                snapshot=paper,
+                local_pdf=folder / "paper.pdf",
+                auto_sync_obsidian=False,  # Exports have their own durable stages.
+            )
         metadata = read_json(path.with_name("metadata.json"), {})
         return {"path": path.relative_to(self.output_root).as_posix(),
                 "status": "succeeded" if metadata.get("report_quality") == "full" else "degraded"}
@@ -245,19 +243,24 @@ class PaperVersionSync:
             return path
         return None
 
-    def _collect(self, paper, folder, report_path, signature, target):
+    def _collect(self, paper, folder, report_path, signature, target, *, pinned_zotero=None):
         from ..integrations.collaboration import PaperCollection
         metadata = read_json(report_path.with_name("metadata.json"), {}) if report_path else {}
         operation = PaperCollection(self.config, self.project_root, clients=self.clients).collect(
             {"paper": paper.to_dict(), "verified": metadata.get("verified") or {}},
             zotero=target == "zotero", obsidian=target == "obsidian", report_path=report_path,
-            pdf_path=folder / "paper.pdf", zotero_factory=ZoteroClient)
+            pdf_path=folder / "paper.pdf", zotero_factory=ZoteroClient,
+            pinned_zotero=pinned_zotero)
         step = operation['targets'][target]
         if step['status'] != 'succeeded':
             raise ValueError(step.get('error') or '收录未完成，请查看收录回执')
         result = {"signature": signature, "operation_id": operation['operation_id']}
         if target == 'zotero':
             result['item_key'] = step['item_key']
+            result['version'] = paper.version
+            if step.get('library_id'):
+                result['library'] = step['library_id']
+            result['verified_at'] = self._now()
         else:
             result['path'] = str(Path(self.config.obsidian.vault_path) / step['path'])
         return result
@@ -266,26 +269,15 @@ class PaperVersionSync:
         if not self.config.zotero.attach_pdf:
             raise ValueError("请先在 Zotero 设置中启用 PDF 附件同步")
         existing = self.operation.get("existing_zotero")
+        pinned = None
         if existing is not None:
             keys = existing.get("keys", [])
             if len(keys) != 1 or not existing.get("library"):
                 raise ValueError("Zotero 关联未明确，请重新检查来源后预览")
-            client = ZoteroClient(self.config.zotero)
-            try:
-                if client.library_identity() != existing["library"]:
-                    raise ValueError("Zotero 文献库已切换，请重新预览")
-                wrapper = client.get_item(keys[0])
-                if not wrapper or paper.arxiv_id not in client._arxiv_ids(wrapper.get("data", wrapper)):
-                    raise ValueError("Zotero 原条目已移除或关联改变，请重新核实")
-                receipt = self.operation.setdefault("zotero_receipt", {})
-                result = client.save_paper(paper.to_dict(), {}, self.config.profile_name,
-                    pdf_path=folder / "paper.pdf", collection_key="__root__", selected_key=keys[0],
-                    receipt=receipt, checkpoint=self._save)
-                return {**result.to_dict(), "signature": signature, "version": paper.version,
-                        "library": existing["library"], "verified_at": self._now()}
-            finally:
-                client.client.close()
-        return self._collect(paper, folder, report_path, signature, 'zotero')
+            pinned = {"library": existing["library"], "item_key": keys[0]}
+        # ADR 0006: pinned Zotero updates only replace/add PDF attachments, never reports or Obsidian links.
+        effective_report = None if pinned is not None else report_path
+        return self._collect(paper, folder, effective_report, signature, 'zotero', pinned_zotero=pinned)
 
     def _obsidian(self, paper, folder, report_path, signature):
         return self._collect(paper, folder, report_path, signature, 'obsidian')

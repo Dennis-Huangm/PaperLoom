@@ -1,4 +1,4 @@
-from paperloom.reports.evidence import attach_evidence, source_table_inventory, report_table_coverage
+from paperloom.reports.evidence import attach_evidence, source_table_inventory
 from paperloom.papers.models import Paper, VerifiedMetadata, ParsedPaper
 from paperloom.reports.report_metadata import protect_metadata
 from paperloom.reports.tables.report_tables import ReportTables
@@ -44,9 +44,7 @@ def test_visual_tables_are_a_distinct_coverage_kind():
     parsed = ParsedPaper('source', ['Table 8: SVG Editing qualitative examples. Results from models.'])
     inventory = source_table_inventory(parsed)
     assert inventory[0]['kind'] == 'visual'
-    coverage = report_table_coverage('## 关键结果\nText', inventory)
-    assert not coverage['missing']
-    assert coverage['visual'][0]['number'] == 8
+    assert inventory[0]['number'] == 8
 
 
 def test_column_roles_are_explicit_and_old_catalogues_remain_readable():

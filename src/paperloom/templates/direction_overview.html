@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ overview_profile.name }} · 方向小综述{% endblock %}
-{% block content %}
+{% block head_extra %}
 <link rel="stylesheet" href="{{ url_for('static', path='/direction-overview.css') }}?v={{ asset_version('direction-overview.css') }}">
+{% endblock %}
+{% block content %}
 <div class="draft-workspace overview-workspace">
-  <header class="page-heading"><div><p class="section-kicker">研究方向 / 小综述</p><h1>{{ overview_profile.name }}</h1><p>从背景、技术路线到入门阅读顺序。</p></div><a href="{{ '/profiles/drafts/' ~ overview_profile.id if overview_source == 'draft' else '/profiles/' ~ overview_profile.id ~ '/edit' }}">返回方向</a></header>
+  <header class="page-heading"><div><p class="section-kicker">研究方向 / 小综述</p><h1>{{ overview_profile.name }}</h1><p>从背景、技术路线到入门阅读顺序。</p></div><a class="button secondary" href="{{ '/profiles/drafts/' ~ overview_profile.id if overview_source == 'draft' else '/profiles/' ~ overview_profile.id ~ '/edit' }}"><i class="fas fa-arrow-left" aria-hidden="true"></i>返回方向</a></header>
   {% include 'direction_overview_panel.html' %}
   {% if overview.attempt_search_log %}
   {% with search_log = overview.attempt_search_log, log_title = '查看本次生成的检索记录' %}{% include 'active_search_log.html' %}{% endwith %}

@@ -15,7 +15,7 @@ from paperloom.reports.evidence import attach_evidence
 from paperloom.papers.models import ParsedPaper
 from paperloom.reports.quality import normalized_excerpt
 from paperloom.reports.render import _local_asset_base, report_document
-from paperloom.reports.report_completeness import _headings
+from paperloom.reports.tables.table_extraction import section_headings as _headings
 from paperloom.reports.report_checkpoint import CheckpointWriteError
 from paperloom.reports.tables.report_tables import ReportTables
 from paperloom.sources.source_spans import exact_span, source_spans

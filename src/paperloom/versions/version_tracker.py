@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pymupdf as fitz
 
 from ..config import AppConfig
+from ..discovery.arxiv_client import ArxivUnavailable
 from ..papers.feedback import FeedbackStore
 from ..papers.reading_state import _locked
 from ..runtime.research_clients import ResearchClients
@@ -106,6 +107,11 @@ class VersionTracker:
         failures = {}
         try:
             current = {paper.arxiv_id: paper for paper in self.clients.arxiv.get_many(batch)} if batch else {}
+        except ArxivUnavailable as exc:
+            # Avoid a 50x retry storm when arXiv is rate-limiting or unreachable.
+            current = {}
+            reason = f"{type(exc).__name__}: {exc}"
+            failures = {aid: reason for aid in batch}
         except Exception:
             current = {}
             for aid in batch:

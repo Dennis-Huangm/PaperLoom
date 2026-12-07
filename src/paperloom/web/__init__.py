@@ -48,7 +48,6 @@ from ..papers.models import Paper
 from ..papers.paper_data import local_paper_item, base_id, requested_version
 from ..reports.report_store import explicit_report, StoredReport
 from ..profiles.profiles import ProfileManager
-from .web_profiles import register_profile_routes
 from .web_conferences import register_conference_routes
 from ..discovery.conference_scope import CONFERENCES, MODES
 from ..runtime.jobs.scheduler import ProfileScheduler
@@ -76,9 +75,22 @@ def create_app(config_path: Path | str) -> FastAPI:
     output_root.mkdir(parents=True, exist_ok=True)
     package_root = PACKAGE_ROOT
     templates = Jinja2Templates(directory=str(package_root / "templates"))
-    templates.env.globals["asset_version"] = lambda name: hashlib.sha256(
-        (package_root / "static" / name).read_bytes()
-    ).hexdigest()[:16]
+    asset_version_cache: dict[str, tuple[int, int, str]] = {}
+    original_read_bytes = Path.read_bytes
+
+    def asset_version(name: str) -> str:
+        asset_path = package_root / "static" / name
+        if Path.read_bytes is original_read_bytes:
+            stat_result = asset_path.stat()
+            cached = asset_version_cache.get(name)
+            if cached and cached[0] == stat_result.st_mtime_ns and cached[1] == stat_result.st_size:
+                return cached[2]
+            digest = hashlib.sha256(asset_path.read_bytes()).hexdigest()[:16]
+            asset_version_cache[name] = (stat_result.st_mtime_ns, stat_result.st_size, digest)
+            return digest
+        return hashlib.sha256(asset_path.read_bytes()).hexdigest()[:16]
+
+    templates.env.globals["asset_version"] = asset_version
     templates.env.globals.update(conference_choices=CONFERENCES, discovery_modes=MODES,
                                  conference_current_year=datetime.now().year)
     templates.env.filters["config_dict"] = asdict
@@ -143,30 +155,43 @@ def create_app(config_path: Path | str) -> FastAPI:
                 valid_origin = False
             if not valid_origin or request.headers.get("sec-fetch-site") == "cross-site":
                 return JSONResponse({"detail": "已拒绝跨站请求"}, status_code=403)
-        current = load_config(config_path)
         supplied_profile = request.headers.get("x-paperloom-profile")
-        if request.method == "POST":
-            # Cache the body before parsing so route handlers can read it again.
-            await request.body()
-            if "form" in request.headers.get("content-type", ""):
-                form = await request.form()
-                form_profile = form.get("profile_id")
-                if form_profile is not None:
-                    if supplied_profile is not None and supplied_profile != str(form_profile):
-                        return JSONResponse({"detail": "请求中的研究方向不一致，请刷新页面"}, status_code=409)
-                    supplied_profile = str(form_profile)
-        if supplied_profile is not None and supplied_profile != current.profile_id:
-            return JSONResponse({"detail": "研究方向已切换，请刷新页面后重试"}, status_code=409)
-        token = request_config.set(current)
-        try:
+        is_static_or_artifact = (
+            request.method in {"GET", "HEAD", "OPTIONS"}
+            and supplied_profile is None
+            and (
+                request.url.path.startswith(("/static/", "/artifacts/"))
+                or request.url.path == "/favicon.ico"
+            )
+        )
+        if is_static_or_artifact:
             response = await call_next(request)
-        finally:
-            request_config.reset(token)
+        else:
+            current = load_config(config_path)
+            if request.method == "POST":
+                # Cache the body before parsing so route handlers can read it again.
+                await request.body()
+                if "form" in request.headers.get("content-type", ""):
+                    form = await request.form()
+                    form_profile = form.get("profile_id")
+                    if form_profile is not None:
+                        if supplied_profile is not None and supplied_profile != str(form_profile):
+                            return JSONResponse({"detail": "请求中的研究方向不一致，请刷新页面"}, status_code=409)
+                        supplied_profile = str(form_profile)
+            if supplied_profile is not None and supplied_profile != current.profile_id:
+                return JSONResponse({"detail": "研究方向已切换，请刷新页面后重试"}, status_code=409)
+            token = request_config.set(current)
+            try:
+                response = await call_next(request)
+            finally:
+                request_config.reset(token)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
-        if request.url.path.startswith("/artifacts/") and (request.url.path.endswith("/report.html") or "/citations/" in request.url.path):
-            # Also protect legacy reports which have not been regenerated.
+        if request.url.path.startswith("/artifacts/") and (
+            request.url.path.endswith(".html") or "/citations/" in request.url.path
+        ):
+            # Protect all served HTML artifacts including legacy reports and task results.
             response.headers["Content-Security-Policy"] = (
                 "script-src 'self'; script-src-attr 'none'; object-src 'none'; "
                 "base-uri 'none'; frame-src 'none'; form-action 'none'"
@@ -176,25 +201,49 @@ def create_app(config_path: Path | str) -> FastAPI:
         return response
 
     def context(request: Request, active: str, **values: Any) -> dict[str, Any]:
-        from ..integrations.collaboration import PaperCollection
         current = current_config()
-        collection = PaperCollection(current, project_root)
-        links = collection.page_links()
-        date_label, recommendations = latest_recommendations(
-            output_root, current.profile_id
+        links_cache: dict[str, dict[str, str]] | None = None
+
+        def get_collection_links(aid: str) -> dict[str, str]:
+            nonlocal links_cache
+            if links_cache is None:
+                from ..integrations.collaboration import PaperCollection
+                links_cache = PaperCollection(current, project_root).page_links()
+            return links_cache.get(base_id(aid), {})
+
+        if "date_label" in values and "recommendation_count" in values:
+            date_label = values["date_label"]
+            recommendation_count = values["recommendation_count"]
+        else:
+            date_label, recommendations = latest_recommendations(
+                output_root, current.profile_id
+            )
+            recommendation_count = len(recommendations)
+        recent_jobs = [asdict(job) for job in jobs.recent()]
+        active_job_count = sum(
+            1 for job in recent_jobs if job.get("status") in {"queued", "running", "cancelling"}
         )
+        raw_profiles = values.pop("_profiles_list", None)
+        if raw_profiles is None:
+            raw_profiles = profiles.list()
+        nav_profiles = [
+            {"id": item["id"], "name": item["name"], "active": bool(item.get("active"))}
+            for item in raw_profiles
+        ]
         base = {
             "request": request,
             "active": active,
             "config": current,
+            "conference_current_year": datetime.now().year,
             "date_label": date_label,
-            "recommendation_count": len(recommendations),
+            "recommendation_count": recommendation_count,
             "recommendation_scope_label": "今日推荐",
-            "jobs": [asdict(job) for job in jobs.recent()],
+            "jobs": recent_jobs,
+            "active_job_count": active_job_count,
+            "nav_profiles": nav_profiles,
             "job_load_errors": jobs.load_errors,
             "active_profile": current.profile_id,
-            "feedback": FeedbackStore(output_root, current.profile_id).all(),
-            "collection_links": lambda aid: links.get(base_id(aid), {}),
+            "collection_links": get_collection_links,
         }
         base.update(values)
         return base
@@ -214,7 +263,7 @@ def create_app(config_path: Path | str) -> FastAPI:
         current = current or current_config()
         item = local_paper_item(output_root, current.profile_id, arxiv_id)
         if item:
-            abstracts.localize_abstracts(current, output_root, [item])
+            abstracts.localize_abstracts(current, output_root, [item], generate=False)
             return item
         raise HTTPException(status_code=404, detail="当前推荐中没有这篇论文")
 
@@ -287,9 +336,6 @@ def create_app(config_path: Path | str) -> FastAPI:
     register_collection_routes(app, current_config, selected_paper, project_root, cached_zotero_pdf,
                                templates, context, selected_report=selected_report)
 
-    generate_profile_draft = register_profile_routes(
-        app, profiles, current_config, templates, context, jobs, project_root)
-
     recommendations_routes.register_routes(app, context, current_config, jobs, output_root, profiles, templates)
 
 
@@ -316,7 +362,9 @@ def create_app(config_path: Path | str) -> FastAPI:
 
     related_work_routes.register_routes(app, context, current_config, jobs, output_root, project_root, templates)
 
-    profiles_routes.register_routes(app, context, generate_profile_draft, profiles, scheduler, templates)
+    profiles_routes.register_routes(
+        app, context, current_config, jobs, profiles, project_root, scheduler, templates
+    )
 
 
     settings_routes.register_routes(app, config_path, context, current_config, output_root, profiles, project_root, templates)

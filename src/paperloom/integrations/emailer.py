@@ -43,11 +43,11 @@ def send_digest(config: DeliveryConfig, subject: str, html_body: str) -> None:
 def _send_message(config: DeliveryConfig, username: str, password: str, message: EmailMessage) -> None:
     try:
         if config.smtp_ssl:
-            with smtplib.SMTP_SSL(config.smtp_host, config.smtp_port, context=ssl.create_default_context()) as smtp:
+            with smtplib.SMTP_SSL(config.smtp_host, config.smtp_port, timeout=30, context=ssl.create_default_context()) as smtp:
                 smtp.login(username, password)
                 smtp.send_message(message)
         else:
-            with smtplib.SMTP(config.smtp_host, config.smtp_port) as smtp:
+            with smtplib.SMTP(config.smtp_host, config.smtp_port, timeout=30) as smtp:
                 smtp.starttls(context=ssl.create_default_context())
                 smtp.login(username, password)
                 smtp.send_message(message)

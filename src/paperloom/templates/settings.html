@@ -13,6 +13,11 @@
         </div>
 {% endmacro %}
 {% block content %}
+  <nav class="system-subnav" aria-label="系统管理分区">
+    <a href="/settings" aria-current="page"><i class="fas fa-sliders-h" aria-hidden="true"></i>系统设置</a>
+    <a href="/status"><i class="fas fa-heartbeat" aria-hidden="true"></i>系统状态</a>
+    <a href="/backups"><i class="fas fa-history" aria-hidden="true"></i>备份与恢复</a>
+  </nav>
   <header class="page-heading compact-heading">
     <div><p class="section-kicker">PREFERENCES</p><h1>设置</h1><p>管理模型连接，按你的研究习惯调整工作环境。</p></div>
     <div class="settings-heading-actions">

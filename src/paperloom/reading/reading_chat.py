@@ -138,7 +138,10 @@ class ReadingService:
             value['updated_at'] = now
             write_json(self.path(value['id']), value)
             for notify in tuple(self.listeners.get(value['id'], ())):
-                notify()
+                try:
+                    notify()
+                except RuntimeError:
+                    pass
 
     def subscribe(self, sid, notify):
         with self.lock:
@@ -375,9 +378,11 @@ class ReadingService:
                 original = next((m for m in value['messages'] if m['id'] == retry_of and m['role'] == 'user'), None)
                 if not original:
                     raise ValueError('找不到需要重试的问题')
-                # Retry the original question; report eligibility is rechecked below.
+                # Retry the original question; report eligibility and image capability are rechecked below.
                 web_enabled = original.get('web_enabled', False)
                 text, selection, validated = original['text'], original['selection'], original['images']
+                if validated and not settings['images']:
+                    raise ValueError('当前模型未启用图片能力，请更换配置')
             if any(m['status'] in {'queued', 'running'} for m in value['messages']):
                 raise RuntimeError('当前会话正在回答，请等待或停止后发送')
             references = self.materials.references(value)

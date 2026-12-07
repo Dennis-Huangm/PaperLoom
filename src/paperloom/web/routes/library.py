@@ -14,7 +14,8 @@ from ...papers.feedback import FeedbackStore
 from ...papers.library import PaperLibraryStore
 from ...papers.reading_state import READING_STATUSES, ReadingConflict
 from ...papers.paper_data import base_id
-from ..web_catalog import report_library, preferred_report_index
+from ...reports.report_store import iter_report_records
+from ..web_catalog import preferred_report_urls
 from ...runtime.model_access.settings import _list_field
 
 from ..validation import ARXIV_ID_RE
@@ -34,10 +35,11 @@ def register_routes(
         store = PaperLibraryStore(output_root, current.profile_id)
         if reading_status and reading_status not in READING_STATUSES:
             raise HTTPException(status_code=400, detail="无效的阅读进度")
-        reading_records = store.state.snapshot().get("reading", {})
-        feedback = FeedbackStore(output_root, current.profile_id).all()
-        reports_by_id = preferred_report_index(report_library(output_root), current.profile_id)
-        entries = list(store.all().values())
+        state = store.state.snapshot()
+        reading_records = state.get("reading", {})
+        feedback = state.get("feedback", {})
+        entries = list(state.get("library", {}).values())
+        report_records = list(iter_report_records(output_root, catalog=True)) if entries else []
         incomplete = [
             entry
             for entry in entries
@@ -55,19 +57,29 @@ def register_routes(
             # GET /library must stay responsive: use cached/report-derived text
             # only and reserve network generation for explicit write actions.
             abstracts.localize_abstracts(
-                current, output_root, localization_items, generate=False
+                current,
+                output_root,
+                localization_items,
+                generate=False,
+                report_records=report_records,
             )
-            for entry, item in zip(incomplete, localization_items):
-                store.refresh(entry, item)
-            entries = list(store.all().values())
+            if store.refresh_many(list(zip(incomplete, localization_items))):
+                entries = list(store.all().values())
+        needed_keys = {
+            (str(entry.get("arxiv_id") or ""), (entry.get("paper") or {}).get("version"))
+            for entry in entries
+        }
+        report_urls = preferred_report_urls(
+            output_root, current.profile_id, needed_keys, records=report_records
+        )
         for entry in entries:
             arxiv_id = str(entry.get("arxiv_id") or "")
             entry["reading"] = reading_records.get(arxiv_id, {"status": "unread", "notes": "", "tags": [],
                                                             "updated_at": "", "read_version": None})
             entry["feedback"] = feedback.get(arxiv_id)
-            report = reports_by_id.get((arxiv_id, (entry.get("paper") or {}).get("version")))
-            entry["report_url"] = report.get("report_url") if report else None
-            entry["has_report"] = bool(report)
+            report_url = report_urls.get((arxiv_id, (entry.get("paper") or {}).get("version")))
+            entry["report_url"] = report_url
+            entry["has_report"] = bool(report_url)
         library_counts = {value: sum(entry['reading']['status'] == value for entry in entries)
                           for value in READING_STATUSES}
         if q.strip():
@@ -103,6 +115,7 @@ def register_routes(
                 query=q.strip(),
                 reading_status=reading_status,
                 reading_statuses=READING_STATUSES,
+                feedback=feedback,
             ),
         )
 
@@ -176,5 +189,5 @@ def register_routes(
     @app.post("/library/remove")
     def remove_from_paper_library(arxiv_id: str = Form(...)) -> RedirectResponse:
         current = current_config()
-        PaperLibraryStore(output_root, current.profile_id).remove(arxiv_id.strip())
+        PaperLibraryStore(output_root, current.profile_id).remove(base_id(arxiv_id.strip()))
         return RedirectResponse("/library", status_code=status.HTTP_303_SEE_OTHER)

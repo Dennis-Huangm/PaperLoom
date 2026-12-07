@@ -185,7 +185,8 @@ class ProfileScheduler:
                     if key in state["occurrences"]:
                         continue
                     slot = slot_for(local.date(), spec)
-                    effective = max(datetime.fromisoformat(saved["effective_from"]), datetime.fromisoformat(settings["enabled_at"]))
+                    enabled_at = datetime.fromisoformat(settings["enabled_at"]) if settings.get("enabled_at") else now
+                    effective = max(datetime.fromisoformat(saved["effective_from"]), enabled_at)
                     if slot is None:
                         if local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc) < effective:
                             continue

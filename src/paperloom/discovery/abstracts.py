@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,13 @@ from ..config import AppConfig
 from ..runtime.model_access.llm import LLMClient
 from ..utils import extract_json_object, normalize_space, read_json, write_json
 from ..runtime.jobs.task_runtime import task_warning
-from ..reports.report_store import matching_report
+from ..reports.report_store import (
+    StoredReport,
+    iter_report_records,
+    matching_record,
+    matching_report,
+    profile_matches,
+)
 from ..reports.summary_cleaning import clean_summary_text
 
 
@@ -42,22 +49,80 @@ def _signature(config: AppConfig, paper: dict[str, Any]) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
+def _extract_section(markdown: str, heading: str) -> str:
+    match = re.search(
+        rf"(?ms)^##\s+{re.escape(heading)}\s*\n(.*?)(?=^##\s+|\Z)",
+        markdown,
+    )
+    if match:
+        summary = clean_summary_text(normalize_space(
+            re.sub(r"(?m)^\s*[-*]\s+", "", re.sub(r"[*_`>]", "", match.group(1)))
+        ))
+        if summary:
+            return summary
+    return ""
+
+
 def _report_section(output_root: Path, profile_id: str, paper: dict, heading: str) -> str:
     report = matching_report(output_root, profile_id, paper)
-    candidates = [report] if report else []
-    for path in candidates:
-        markdown = path.read_text(encoding="utf-8")
-        match = re.search(
-            rf"(?ms)^##\s+{re.escape(heading)}\s*\n(.*?)(?=^##\s+|\Z)",
-            markdown,
-        )
-        if match:
-            summary = clean_summary_text(normalize_space(
-                re.sub(r"(?m)^\s*[-*]\s+", "", re.sub(r"[*_`>]", "", match.group(1)))
-            ))
-            if summary:
-                return summary
-    return ""
+    if not report:
+        return ""
+    return _extract_section(report.read_text(encoding="utf-8"), heading)
+
+
+class _ReportSectionLookup:
+    """Lazy single-scan index for fallback report excerpts within one localization pass."""
+
+    def __init__(
+        self,
+        output_root: Path,
+        profile_id: str,
+        records: Iterable[StoredReport] | None = None,
+    ) -> None:
+        self._output_root = output_root
+        self._profile_id = profile_id
+        self._source_records = records
+        self._by_paper: dict[tuple[Any, Any], list[StoredReport]] | None = None
+        self._matched_paths: dict[tuple[Any, Any], Path | None] = {}
+        self._markdown_cache: dict[Path, str] = {}
+
+    def _ensure_index(self) -> dict[tuple[Any, Any], list[StoredReport]]:
+        if self._by_paper is None:
+            indexed: dict[tuple[Any, Any], list[StoredReport]] = {}
+            records = (
+                self._source_records
+                if self._source_records is not None
+                else iter_report_records(self._output_root)
+            )
+            for record in records:
+                try:
+                    if not profile_matches(record.metadata, self._profile_id):
+                        continue
+                    stored = record.paper
+                    key = (stored.get("arxiv_id"), stored.get("version"))
+                except (AttributeError, TypeError):
+                    continue
+                indexed.setdefault(key, []).append(record)
+            self._by_paper = indexed
+        return self._by_paper
+
+    def section(self, paper: dict[str, Any], heading: str) -> str:
+        key = (paper.get("arxiv_id"), paper.get("version"))
+        if key not in self._matched_paths:
+            bucket = self._ensure_index().get(key)
+            if bucket:
+                match = matching_record(bucket, self._profile_id, paper)
+                self._matched_paths[key] = match.markdown_path if match else None
+            else:
+                self._matched_paths[key] = None
+        report_path = self._matched_paths[key]
+        if report_path is None:
+            return ""
+        markdown = self._markdown_cache.get(report_path)
+        if markdown is None:
+            markdown = report_path.read_text(encoding="utf-8")
+            self._markdown_cache[report_path] = markdown
+        return _extract_section(markdown, heading)
 
 
 def _clip(value: str, maximum: int) -> str:
@@ -76,6 +141,8 @@ def localize_abstracts(
     output_root: Path,
     recommendations: list[dict[str, Any]],
     generate: bool = True,
+    *,
+    report_records: Iterable[StoredReport] | None = None,
 ) -> None:
     """Attach cached, polished Chinese abstracts to recommendation paper payloads."""
     if not recommendations:
@@ -83,12 +150,15 @@ def localize_abstracts(
     cache_path = output_root / "abstract-translations.json"
     with _CACHE_LOCK:
         cache = read_json(cache_path, {}) or {}
+    report_lookup = _ReportSectionLookup(output_root, config.profile_id, report_records)
     missing: list[dict[str, Any]] = []
     for item in recommendations:
         paper = item.get("paper") or {}
         arxiv_id = str(paper.get("arxiv_id") or "")
         cache_key = _cache_key(config, arxiv_id)
         cached = cache.get(cache_key) or {}
+        existing_abstract_zh = clean_summary_text(str(paper.get("abstract_zh") or ""))
+        existing_detail = clean_summary_text(str(paper.get("recommendation_detail") or ""))
         if (
             cached.get("version") == _CACHE_VERSION
             and cached.get("signature") == _signature(config, paper)
@@ -98,10 +168,15 @@ def localize_abstracts(
         ):
             paper["abstract_zh"] = clean_summary_text(str(cached["abstract_zh"]))
             paper["recommendation_detail"] = clean_summary_text(str(cached["recommendation_detail"]))
+        elif not generate and existing_abstract_zh and existing_detail:
+            paper["abstract_zh"] = existing_abstract_zh
+            paper["recommendation_detail"] = existing_detail
         elif (
             paper.get("abstract")
-            or _report_section(output_root, config.profile_id, paper, "一句话总结")
-            or _report_section(output_root, config.profile_id, paper, "为什么值得阅读")
+            or existing_abstract_zh
+            or existing_detail
+            or report_lookup.section(paper, "一句话总结")
+            or report_lookup.section(paper, "为什么值得阅读")
         ):
             missing.append(paper)
 
@@ -167,21 +242,31 @@ def localize_abstracts(
     for paper in missing:
         arxiv_id = str(paper.get("arxiv_id") or "")
         generated = translated.get(arxiv_id) or {}
-        abstract_zh = str(generated.get("abstract_zh") or "") or _clip(
-            _report_section(output_root, config.profile_id, paper, "一句话总结"), 220
+        existing_abstract_zh = (
+            clean_summary_text(str(paper.get("abstract_zh") or "")) if not generate else ""
+        )
+        existing_detail = (
+            clean_summary_text(str(paper.get("recommendation_detail") or "")) if not generate else ""
+        )
+        abstract_zh = (
+            str(generated.get("abstract_zh") or "")
+            or existing_abstract_zh
+            or _clip(report_lookup.section(paper, "一句话总结"), 220)
         )
         if not abstract_zh:
             abstract_zh = _clip(
                 str(
-                    paper.get("recommendation_reason")
-                    or paper.get("abstract")
+                    paper.get("abstract")
+                    or paper.get("recommendation_reason")
                     or ""
                 ),
                 220,
             )
-        recommendation_detail = str(
-            generated.get("recommendation_detail") or ""
-        ) or _clip(_report_section(output_root, config.profile_id, paper, "为什么值得阅读"), 180)
+        recommendation_detail = (
+            str(generated.get("recommendation_detail") or "")
+            or existing_detail
+            or _clip(report_lookup.section(paper, "为什么值得阅读"), 180)
+        )
         if not recommendation_detail:
             recommendation_detail = _clip(
                 str(paper.get("recommendation_reason") or abstract_zh), 180

@@ -7,9 +7,15 @@ from xml.etree.ElementTree import ParseError
 import httpx
 
 from ..discovery.active_search import ActiveSearch
-from ..papers.paper_data import requested_version
-from ..runtime.model_access.settings import ARXIV_ID_RE
+from ..papers.paper_data import ARXIV_ID_RE, requested_version
 from .public_sources import read_document
+
+EXTERNAL_TOOL_LABELS = {
+    'search_web': '搜索网页',
+    'search_papers': '检索文献',
+    'find_in_source': '定位来源片段',
+    'open_source': '打开来源',
+}
 
 
 class ExternalTools:

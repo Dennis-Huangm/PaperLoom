@@ -1,15 +1,17 @@
-body { max-width: 68rem; margin: auto; padding: 1rem; }
-header, main, .report-article { background: white; border: 1px solid var(--line); border-radius: 6px; }
-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .75rem 2rem; padding: .75rem 1rem; margin-bottom: 1rem; }
-header summary { cursor: pointer; }
-main { max-width: 52rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
-main h1 { margin: 0; }
-main p, main small { color: var(--muted); }
+/* Mobile report archive: Warm Academic Editorial alignment. */
+body { max-width: 64rem; margin: 0 auto; padding: 1rem; background: var(--bg, #f6f4ef); color: var(--ink, #1e2328); }
+header, main, .report-article { background: var(--surface, #fff); border: 1px solid var(--line, #ddd7cc); border-radius: 10px; }
+header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .75rem 2rem; padding: .85rem 1.1rem; margin-bottom: 1rem; }
+header summary { cursor: pointer; font-weight: 600; }
+main { max-width: 52rem; margin: 0 auto; padding: clamp(1.1rem, 4vw, 2.75rem); }
+main h1 { margin: 0; font-family: Georgia, "Songti SC", "Noto Serif SC", serif; }
+main p, main small { color: var(--muted, #66707a); }
 main ul { list-style: none; padding: 0; }
-main li { padding: .85rem 0; border-top: 1px solid var(--line); }
-main li a { display: block; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+main li { padding: .9rem 0; border-top: 1px solid var(--line, #ddd7cc); }
+main li a { display: block; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; color: var(--ink, #1e2328); }
+main li a:hover { color: var(--accent, #b8560a); }
 main small { display: block; margin-top: .25rem; }
 @media (max-width: 760px) {
-  body { padding: .5rem; }
-  .report-article { padding: 1.25rem .85rem; }
+  body { padding: .6rem; }
+  .report-article { padding: 1.25rem .9rem; }
 }

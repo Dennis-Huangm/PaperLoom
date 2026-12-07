@@ -90,11 +90,44 @@ def html_reports(output_root: Path) -> Iterator[StoredReport]:
             if record.html_path.exists())
 
 
+_REPORT_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}/reports/[^/\\]+/report\.html$")
+
+
+def find_report_by_id(output_root: Path, report_id: str, *, catalog: bool = True) -> StoredReport | None:
+    """Resolve one report directly in O(1) without scanning every metadata.json on disk."""
+    normalized = str(report_id or "").strip().replace("\\", "/")
+    if not _REPORT_ID_RE.fullmatch(normalized):
+        return None
+    resolved_root = output_root.resolve()
+    html_path = (output_root / normalized).resolve()
+    if not html_path.is_relative_to(resolved_root) or not html_path.is_file():
+        return None
+    metadata_path = html_path.with_name("metadata.json")
+    if not metadata_path.is_file():
+        return None
+    try:
+        payload = read_json(metadata_path, {})
+    except (OSError, ValueError) as exc:
+        if not catalog:
+            return None
+        if not isinstance(exc, (OSError, json.JSONDecodeError)):
+            raise
+        payload = {}
+    if catalog:
+        payload = payload or {}
+    if not isinstance(payload, dict):
+        return None
+    return StoredReport(output_root / Path(normalized).with_name("metadata.json"), payload)
+
+
 def explicit_report(output_root: Path, arxiv_id: str, report_id: str) -> StoredReport | None:
     """Resolve an explicitly selected HTML report; never choose a substitute."""
-    return next((report for report in html_reports(output_root)
-                 if report.report_id == report_id
-                 and report.paper.get("arxiv_id", "") == arxiv_id), None)
+    record = find_report_by_id(output_root, report_id, catalog=True)
+    if record is None:
+        return None
+    if record.paper.get("arxiv_id", "") != arxiv_id:
+        return None
+    return record
 
 
 def preferred_report_index(reports: list[dict], profile_id: str) -> dict[tuple, dict]:

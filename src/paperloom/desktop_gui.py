@@ -77,22 +77,33 @@ def serve(config, port, directory, state, nonce):
             def monitor():
                 published = False
                 def publish(stopping=False):
+                    payload = json.dumps({'pid': os.getpid(), 'nonce': nonce,
+                                          'config': str(config), 'port': port,
+                                          'stopping': stopping})
                     temporary = state.with_suffix('.tmp')
-                    temporary.write_text(json.dumps({'pid': os.getpid(), 'nonce': nonce,
-                                                     'config': str(config), 'port': port,
-                                                     'stopping': stopping}), encoding='utf-8')
-                    temporary.replace(state)
+                    for attempt in range(8):
+                        try:
+                            temporary.write_text(payload, encoding='utf-8')
+                            temporary.replace(state)
+                            return
+                        except PermissionError:
+                            if attempt == 7:
+                                raise
+                            time.sleep(0.05)
                 while not finished.wait(0.1):
-                    if server.started and not published:
-                        publish()
-                        published = True
-                    if request.exists() and not server.should_exit:
-                        publish(stopping=True)
-                        app.state.shutdown_requested.set()
-                        jobs = getattr(app.state, 'jobs', None)
-                        if jobs is not None and not getattr(jobs, 'closed', False):
-                            jobs.close()
-                        server.should_exit = True
+                    try:
+                        if server.started and not published:
+                            publish()
+                            published = True
+                        if request.exists() and not server.should_exit:
+                            publish(stopping=True)
+                            app.state.shutdown_requested.set()
+                            jobs = getattr(app.state, 'jobs', None)
+                            if jobs is not None and not getattr(jobs, 'closed', False):
+                                jobs.close()
+                            server.should_exit = True
+                    except OSError:
+                        continue
 
             watcher = threading.Thread(target=monitor, daemon=True)
             watcher.start()

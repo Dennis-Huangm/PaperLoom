@@ -37,6 +37,10 @@ def test_application_asset_urls_change_with_content(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(('route', 'script', 'other'), [
+    ('/', 'dashboard.js', 'profiles.js'),
+    ('/profiles', 'profiles.js', 'dashboard.js'),
+    ('/library', 'library.js', 'versions.js'),
+    ('/versions', 'versions.js', 'library.js'),
     ('/settings', 'settings.js', 'conferences.js'),
     ('/conferences', 'conferences.js', 'settings.js'),
     ('/reports', 'reports.js', 'settings.js'),

@@ -43,7 +43,7 @@ class ReportMarkStore:
             raise ValueError("请选择阅读标记或重要程度")
         if mark is not None and mark not in READING_MARKS:
             raise ValueError("无效的阅读标记")
-        if rating is not None and not 0 <= rating <= 5:
+        if rating is not None and (type(rating) is not int or not 0 <= rating <= 5):
             raise ValueError("重要程度应为一至五星，或清空评分")
         with _locked(self.path.with_suffix(".lock")):
             records = self._read()

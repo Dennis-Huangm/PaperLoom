@@ -101,7 +101,7 @@
       <footer><button class="button secondary" value="cancel" autofocus>取消</button><button class="button danger" value="delete">确认删除</button></footer>
     </form>
   </dialog>
-  <section class="literature-workspace">
+  <section class="literature-workspace" id="literature-workspace">
     <div class="paper-list-panel">
       <header class="list-head">
         <span>{{ selected_date }} 推荐</span><span>相关性</span><span>日期</span>
@@ -130,6 +130,19 @@
       </div>
       <div class="list-empty" id="paper-list-empty" hidden><i class="far fa-folder-open" aria-hidden="true"></i><p>没有符合当前筛选条件的论文。</p></div>
     </div>
+
+    <div
+      class="workspace-resizer"
+      id="literature-workspace-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整左侧列表与右侧详情宽度"
+      aria-valuemin="32"
+      aria-valuemax="72"
+      aria-valuenow="50"
+      tabindex="0"
+      title="拖动调整左右宽度，双击恢复默认"
+    ></div>
 
     <article class="paper-inspector" aria-live="polite">
       <header class="inspector-head">

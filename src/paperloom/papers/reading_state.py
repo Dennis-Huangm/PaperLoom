@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 import threading
 import time
 import uuid
@@ -14,6 +15,7 @@ from ..utils import read_json, write_json
 
 _locks: dict[str, threading.RLock] = {}
 _guard = threading.Lock()
+_thread_depths = threading.local()
 
 READING_STATUSES = {"unread": "待读", "reading": "阅读中", "read": "已读", "paused": "暂缓"}
 
@@ -24,11 +26,24 @@ class ReadingConflict(ValueError):
 
 @contextmanager
 def _locked(path: Path):
-    """Serialize all instances and processes; the OS releases locks on exit."""
+    """Serialize all instances and processes; safely reentrant within one thread."""
     key = os.path.normcase(str(path.resolve()))
     with _guard:
         lock = _locks.setdefault(key, threading.RLock())
     with lock:
+        depths: dict[str, int] = getattr(_thread_depths, "counts", None)
+        if depths is None:
+            depths = {}
+            _thread_depths.counts = depths
+        depth = depths.get(key, 0)
+        if depth > 0:
+            # This thread already owns both the in-process RLock and OS file lock.
+            depths[key] = depth + 1
+            try:
+                yield
+            finally:
+                depths[key] = depth
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+b") as handle:
             if os.name == "nt":
@@ -46,18 +61,22 @@ def _locked(path: Path):
                         if time.monotonic() >= deadline:
                             raise TimeoutError("阅读状态正在被其他进程更新，请重试")
                         time.sleep(0.02)
+                depths[key] = 1
                 try:
                     yield
                 finally:
+                    depths.pop(key, None)
                     handle.seek(0)
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 import fcntl
 
                 fcntl.flock(handle, fcntl.LOCK_EX)
+                depths[key] = 1
                 try:
                     yield
                 finally:
+                    depths.pop(key, None)
                     fcntl.flock(handle, fcntl.LOCK_UN)
 
 
@@ -226,17 +245,42 @@ class ReadingStateStore:
             aid = previous["arxiv_id"]
             if state["library"].get(aid) != previous:
                 return False
-            state["library"][aid] = {**previous, "paper": item.get("paper") or {},
-                                     "verified": item.get("verified") or {}}
-            write_json(self.path, state)
+            updated = {**previous, "paper": item.get("paper") or {},
+                       "verified": item.get("verified") or {}}
+            if updated != previous:
+                state["library"][aid] = updated
+                write_json(self.path, state)
             return True
+
+    def refresh_saved_many(self, updates: list[tuple[dict, dict]]) -> int:
+        """Batch metadata repairs into a single locked read-modify-write."""
+        if not updates:
+            return 0
+        with _locked(self.lock_path):
+            state = self._read()
+            changed = 0
+            for previous, item in updates:
+                aid = previous["arxiv_id"]
+                if state["library"].get(aid) != previous:
+                    continue
+                updated = {**previous, "paper": item.get("paper") or {},
+                           "verified": item.get("verified") or {}}
+                if updated != previous:
+                    state["library"][aid] = updated
+                    changed += 1
+            if changed:
+                write_json(self.path, state)
+            return changed
 
     def remove(self, collection: str, arxiv_id: str) -> bool:
         if collection not in {"library", "feedback"}:
             raise ValueError("无效的阅读状态集合")
+        aid = re.sub(r"v\d+$", "", arxiv_id.strip(), flags=re.I)
         with _locked(self.lock_path):
             state = self._read()
-            removed = state[collection].pop(arxiv_id, None)
+            removed = state[collection].pop(aid, None)
+            if removed is None and aid != arxiv_id:
+                removed = state[collection].pop(arxiv_id, None)
             if removed is not None:
                 if collection == "library":
                     self._activity(state, "removed", removed.get("paper") or {}, datetime.now(timezone.utc).isoformat())

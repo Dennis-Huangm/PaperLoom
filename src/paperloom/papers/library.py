@@ -50,3 +50,6 @@ class PaperLibraryStore:
 
     def refresh(self, previous: dict[str, Any], item: dict[str, Any]) -> bool:
         return self.state.refresh_saved(previous, item)
+
+    def refresh_many(self, updates: list[tuple[dict[str, Any], dict[str, Any]]]) -> int:
+        return self.state.refresh_saved_many(updates)

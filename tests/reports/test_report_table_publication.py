@@ -28,12 +28,12 @@ def test_pipeline_publishes_frozen_tables_or_preserves_them_after_failed_review(
         parser=SimpleNamespace(parse=lambda *args: ParsedPaper('Sparse source', ['Sparse source'])),
         arxiv_html=SimpleNamespace(fetch=lambda *args: []))
     if stage == 'outline':
-        import paperloom.discovery.pipeline as module
+        import paperloom.reports.report_builder as module
         finalize = module.finalize_report_structure
         monkeypatch.setattr(module, 'finalize_report_structure',
                             lambda *args: finalize(*args).replace('91.2', '9.12'))
     if stage == 'evidence':
-        import paperloom.discovery.pipeline as module
+        import paperloom.reports.report_builder as module
         attach = module.attach_evidence
         def damage_evidence(*args, **kwargs):
             report, evidence = attach(*args, **kwargs)

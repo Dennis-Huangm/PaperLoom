@@ -49,6 +49,11 @@ def parse_feed(xml_text: str) -> list[Paper]:
     papers: list[Paper] = []
     for entry in root.findall(f"{ATOM}entry"):
         abs_url = _text(entry, f"{ATOM}id")
+        published_raw = _text(entry, f"{ATOM}published")
+        updated_raw = _text(entry, f"{ATOM}updated")
+        title = _text(entry, f"{ATOM}title")
+        if not published_raw or not updated_raw or (title == "Error" and "/abs/" not in abs_url):
+            continue
         links = {
             item.attrib.get("title", item.attrib.get("rel", "")): item.attrib.get("href", "")
             for item in entry.findall(f"{ATOM}link")
@@ -60,13 +65,13 @@ def parse_feed(xml_text: str) -> list[Paper]:
         papers.append(
             Paper(
                 arxiv_id=_arxiv_id(abs_url),
-                title=_text(entry, f"{ATOM}title"),
+                title=title,
                 authors=authors,
                 abstract=_text(entry, f"{ATOM}summary"),
                 categories=categories,
                 primary_category=primary_category,
-                published=_parse_time(_text(entry, f"{ATOM}published")),
-                updated=_parse_time(_text(entry, f"{ATOM}updated")),
+                published=_parse_time(published_raw),
+                updated=_parse_time(updated_raw),
                 abs_url=abs_url,
                 pdf_url=links.get("pdf", f"https://arxiv.org/pdf/{_arxiv_id(abs_url)}"),
                 version=_arxiv_version(abs_url),
@@ -113,6 +118,7 @@ class ArxivClient:
         """Retry transient failures while respecting arXiv's API rate limits."""
         attempts = self.max_retries + 1
         for attempt in range(attempts):
+            delay = 0.0
             try:
                 with shared_rate_limit(self.rate_limit_key, self.min_interval):
                     response = self.client.get(url)
@@ -153,7 +159,7 @@ class ArxivClient:
                         f"arXiv API 暂时不可用（HTTP {response.status_code}），已自动重试 {self.max_retries} 次"
                     )
                 if response.status_code == 429:
-                    delay = max(10.0 * (2**attempt), self.retry_base_delay)
+                    delay = max(delay, 10.0 * (2**attempt), self.retry_base_delay)
                 else:
                     delay = self.retry_base_delay * (2**attempt)
             time.sleep(max(0.0, min(delay, 30.0)))
@@ -171,7 +177,7 @@ class ArxivClient:
         start = now - timedelta(days=lookback_days)
         category_query = " OR ".join(f"cat:{category}" for category in categories)
         date_query = f"submittedDate:[{start:%Y%m%d%H%M} TO {now:%Y%m%d%H%M}]"
-        search_query = f"({category_query}) AND {date_query}"
+        search_query = f"({category_query}) AND {date_query}" if category_query else date_query
         if query_groups is not None:
             if not query_groups or any(not group for group in query_groups):
                 raise ValueError("结构化查询必须包含非空概念组")

@@ -47,7 +47,7 @@ class JobStore:
         write_json(self.root / f"{value['job']['id']}.json", value)
 
     def delete(self, job_id: str):
-        (self.root / f"{job_id}.json").unlink()
+        (self.root / f"{job_id}.json").unlink(missing_ok=True)
 
     def close(self):
         if not self.handle.closed:

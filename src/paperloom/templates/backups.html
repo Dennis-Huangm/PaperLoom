@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}备份与恢复 · PaperLoom{% endblock %}
 {% block content %}
+<nav class="system-subnav" aria-label="系统管理分区">
+  <a href="/settings"><i class="fas fa-sliders-h" aria-hidden="true"></i>系统设置</a>
+  <a href="/status"><i class="fas fa-heartbeat" aria-hidden="true"></i>系统状态</a>
+  <a href="/backups" aria-current="page"><i class="fas fa-history" aria-hidden="true"></i>备份与恢复</a>
+</nav>
 <header class="page-heading"><div><p class="section-kicker">LOCAL BACKUP</p><h1>备份与恢复</h1><p>保存全部研究方向的本地记录，在独立目录中检查恢复结果。</p></div><a class="button secondary" href="/settings">返回配置</a></header>
 {% if message %}<p class="notice success" role="status">{{ message }}</p>{% endif %}
 {% if restored %}<section class="feedback-panel"><h2>恢复完成</h2><p>恢复目录：<code>{{ restored.target }}</code></p>{% if restored.before %}<p>恢复前的完整目录保存在：<code>{{ restored.before }}</code></p>{% endif %}<p>检查资料后，可在终端运行以下命令启动恢复副本：</p><pre class="search-source-text">paperloom --config "{{ restored.target }}/config.yaml" gui --port 8001</pre><p>该副本使用独立 run 目录。启动不会自动重跑中断任务；请在执行模型任务或同步前检查凭据和外部路径。</p></section>{% endif %}

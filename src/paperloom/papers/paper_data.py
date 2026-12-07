@@ -15,6 +15,20 @@ def alpha_enabled(config) -> bool:
     return config.provider in {"auto", "hybrid"} and config.alphaxiv_fallback_enabled
 
 
+BASE_ARXIV_ID_PATTERN = r"(?:[a-z-]+(?:\.[a-z]{2})?/\d{7}|\d{4}\.\d{4,5})"
+BASE_ARXIV_ID_RE = re.compile(rf"^{BASE_ARXIV_ID_PATTERN}$", re.I)
+ARXIV_ID_RE = re.compile(rf"^{BASE_ARXIV_ID_PATTERN}(?:v\d+)?$", re.I)
+ARXIV_ID_SEARCH_RE = re.compile(rf"(?:arxiv:)?({BASE_ARXIV_ID_PATTERN}(?:v\d+)?)", re.I)
+
+
+def is_arxiv_id(value: str) -> bool:
+    return bool(isinstance(value, str) and ARXIV_ID_RE.fullmatch(value.strip()))
+
+
+def is_base_arxiv_id(value: str) -> bool:
+    return bool(isinstance(value, str) and BASE_ARXIV_ID_RE.fullmatch(value.strip()))
+
+
 def base_id(value: str) -> str:
     return re.sub(r"v\d+$", "", value.strip(), flags=re.I)
 

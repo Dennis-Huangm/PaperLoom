@@ -14,6 +14,7 @@ import yaml
 from ..config import AppConfig
 from ..papers.feedback import FeedbackStore
 from ..papers.library import PaperLibraryStore
+from ..papers.reading_state import _locked
 from ..runtime.research_clients import ResearchClients
 from ..papers.storage import read_recommendations
 from ..reports.report_store import matching_report, profile_matches, quality_rank
@@ -28,10 +29,15 @@ _OBSIDIAN_SYNC_LOCK = threading.RLock()
 
 
 def _serialized_sync(method):
+    """Serialize Obsidian vault mutations across threads and OS processes."""
     @functools.wraps(method)
-    def wrapped(*args, **kwargs):
-        with _OBSIDIAN_SYNC_LOCK:
-            return method(*args, **kwargs)
+    def wrapped(self, *args, **kwargs):
+        vault_key = hashlib.sha256(
+            str(getattr(self.settings, "vault_path", "") or "default").encode("utf-8")
+        ).hexdigest()[:12]
+        lock_path = (self.output_root / f".obsidian-{vault_key}.lock").resolve()
+        with _OBSIDIAN_SYNC_LOCK, _locked(lock_path):
+            return method(self, *args, **kwargs)
 
     return wrapped
 
@@ -433,6 +439,8 @@ class ObsidianExporter:
         entry.update(note=str(Path(relative_path).with_suffix("").as_posix()),
                      arxiv_id=arxiv_id, profile_id=self.config.profile_id or 'default',
                      profile=self.config.profile_name, version=candidate['version'])
+        if not entry.get('title'):
+            entry['title'] = str(candidate.get('title') or arxiv_id)
         manifest.setdefault('papers', {})[self._paper_key(arxiv_id)] = entry
         self._save_manifest(manifest)
         return candidate
@@ -464,14 +472,15 @@ class ObsidianExporter:
         vault, _ = self._paths(create=False)
         path = self._safe_target(vault / relative_path)
         text = path.read_text(encoding="utf-8")
-        if text.count(MANAGED_START) != 1 or text.count(MANAGED_END) != 1:
+        if (text.count(MANAGED_START) != 1 or text.count(MANAGED_END) != 1
+                or text.index(MANAGED_START) > text.index(MANAGED_END)):
             raise ObsidianError("托管标记损坏，未写入 Zotero 链接")
         prefix, rest = text.split(MANAGED_START, 1)
         body, tail = rest.split(MANAGED_END, 1)
         front = re.match(r"\A---\n(.*?)\n---", prefix, re.S)
         fields = yaml.safe_load(front.group(1)) if front else {}
         if (not isinstance(fields, dict) or fields.get("arxiv_id") != arxiv_id
-                or fields.get("profile_id") != (self.config.profile_id or "default")):
+                or not self._entry_belongs_to_profile(fields)):
             raise ObsidianError("笔记身份不匹配，未写入 Zotero 链接")
         link = f"> - Zotero：[打开文献](zotero://select/library/items/{item_key})"
         body = re.sub(r"(?m)^> - Zotero：.*\n?", "", body)
@@ -494,8 +503,9 @@ class ObsidianExporter:
             "|---|---:|---|---|---|",
         ]
         for item in papers:
+            title = str(item.get("title") or item.get("arxiv_id") or item.get("note") or "")
             paper_link = self._wikilink_reference(
-                str(item["note"]), str(item["title"]), in_table=True
+                str(item["note"]), title, in_table=True
             )
             paper_lines.append(
                 f"| {paper_link} | {item.get('year', '')} | {self._escape_table(item.get('venue', ''))} | {self._escape_table(item.get('status', ''))} | {self._escape_table(item.get('profile', ''))} |"
@@ -526,7 +536,8 @@ class ObsidianExporter:
             path = self._concept_path(concept)
             concept_lines.append(f"- {self._wikilink(path, concept)} · {len(concept_map[concept])} 篇")
             related = "\n".join(
-                f"- [[{item['note']}|{item['title']}]]" for item in concept_map[concept]
+                f"- [[{item['note']}|{item.get('title') or item.get('arxiv_id') or item['note']}]]"
+                for item in concept_map[concept]
             )
             self._write_managed(
                 path,
@@ -803,7 +814,11 @@ class ObsidianExporter:
         cache = self._summary_cache()
         cache_key = f"{self._paper_key(arxiv_id)}::v{paper.get('version') or 'unknown'}"
         cached = cache.get(cache_key) or {}
-        if cached.get("signature") == signature and cached.get("summary"):
+        if (
+            cached.get("signature") == signature
+            and cached.get("summary")
+            and not (cached.get("source") == "extractive-fallback" and self.clients.llm.enabled)
+        ):
             return str(cached["summary"])
 
         summary = self._report_summary(report_markdown)
@@ -936,6 +951,18 @@ class ObsidianExporter:
                     raise ObsidianError(f"笔记属性格式错误，已保留原文件：{path.name}")
                 frontmatter = {**old_fields, **frontmatter}
                 prefix = prefix[front.end():]
+        # Sanitize any accidental managed markers inside body content so future syncs stay valid.
+        safe_body = managed_body.replace(MANAGED_START, "").replace(MANAGED_END, "").rstrip()
+        zotero_key = str(frontmatter.get("zotero_item_key") or "").strip()
+        if (
+            zotero_key
+            and re.fullmatch(r"[A-Z0-9]{8}", zotero_key)
+            and frontmatter.get("type") == "paper"
+            and "> - Zotero：" not in safe_body
+        ):
+            safe_body = (
+                f"{safe_body}\n\n> - Zotero：[打开文献](zotero://select/library/items/{zotero_key})"
+            )
         yaml_text = yaml.safe_dump(
             frontmatter,
             allow_unicode=True,
@@ -944,7 +971,7 @@ class ObsidianExporter:
         ).strip()
         content = (
             f"---\n{yaml_text}\n---\n{prefix}{MANAGED_START}\n"
-            f"{managed_body.rstrip()}\n{MANAGED_END}{tail}"
+            f"{safe_body}\n{MANAGED_END}{tail}"
         )
         if path.exists() and path.read_text(encoding="utf-8") == content:
             return path

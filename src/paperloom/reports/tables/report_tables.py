@@ -11,11 +11,11 @@ import json
 import re
 
 from ..evidence import TOKEN
-from ..report_completeness import _clean_recovered_model_notes
 from .placement import destination
 from .table_extraction import (
     SOURCE_HEADERS as _SOURCE,
     SOURCE_LINK as _LINK,
+    clean_recovered_model_notes as _clean_recovered_model_notes,
     table_blocks as _blocks,
     section_headings as _headings,
     column_key as _column,

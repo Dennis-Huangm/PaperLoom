@@ -389,8 +389,16 @@ class BackupService:
     def pending(self, name: str | None = None) -> builtins.list[dict]:
         result = []
         for path in self.restores.glob(".restore-*.json"):
-            value = read_json(path)
-            if value.get("status") == "prepared" and (name is None or Path(value["target"]).name == name):
+            try:
+                value = read_json(path)
+            except (OSError, ValueError):
+                continue
+            if (
+                isinstance(value, dict)
+                and value.get("status") == "prepared"
+                and value.get("target")
+                and (name is None or Path(value["target"]).name == name)
+            ):
                 result.append({**value, "journal": str(path)})
         return result
 

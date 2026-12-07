@@ -41,6 +41,15 @@
 
   let storage;
   try { storage = window.localStorage; } catch { /* Storage can be unavailable. */ }
+  try {
+    if (storage?.getItem('paperloom.ui.sidebar-collapsed') === 'true') {
+      document.documentElement.dataset.sidebarCollapsed = 'true';
+    }
+    const savedSplit = Number(storage?.getItem('paperloom.ui.dashboard-split'));
+    if (Number.isFinite(savedSplit) && savedSplit >= 32 && savedSplit <= 72) {
+      document.documentElement.style.setProperty('--dashboard-split', `${savedSplit}%`);
+    }
+  } catch { /* Ignore storage read errors. */ }
   for (const preference of Object.values(preferences)) {
     let saved;
     try { saved = storage?.getItem(preference.key); } catch { /* Start at the default. */ }

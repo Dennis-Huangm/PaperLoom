@@ -1,0 +1,157 @@
+/* PaperLoom · Warm Academic Editorial Design Tokens
+   Single source of truth shared by the main web app and standalone outputs. */
+@layer tokens, legacy, shell, primitives;
+
+@layer tokens {
+:root {
+  font-size: var(--interface-font-size, 100%);
+  /* Surfaces (Warm Paper Neutrals) */
+  --bg-canvas: #f6f4ef;
+  --bg-sidebar: #f0ede5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #faf8f4;
+  --bg-hover: #f3f0e9;
+  --bg-elevated: #ffffff;
+
+  /* Typography Ink */
+  --ink-primary: #1e2328;
+  --ink-secondary: #485058;
+  --ink-muted: #66707a;
+  --ink-faint: #848d96;
+
+  /* Hairline Borders */
+  --line-subtle: #ebe7df;
+  --line-default: #ddd7cc;
+  --line-strong: #c6beb1;
+
+  /* Signature Brand Accent (Burnt Terracotta / Copper-Amber, WCAG AA >= 4.5:1 on white) */
+  --accent: #b8560a;
+  --accent-hover: #9a4506;
+  --accent-soft: #fdf2e7;
+  --accent-soft-hover: #fae6d2;
+  --accent-border: #ebc7a4;
+
+  /* Semantic Status & Data Encodings */
+  --success: #266d47;
+  --success-soft: #ecf6f0;
+  --success-border: #c4e0cf;
+
+  --warning: #945f12;
+  --warning-soft: #fdf6e7;
+  --warning-border: #ecd7ad;
+
+  --danger: #b43c38;
+  --danger-hover: #972e2a;
+  --danger-soft: #fdf0ef;
+  --danger-border: #ecc1bf;
+
+  --info: #2d6487;
+  --info-soft: #eef5fa;
+  --info-border: #c5dcea;
+
+  /* Focus & Elevation */
+  --focus-ring: 0 0 0 3px rgba(184, 86, 10, 0.2);
+  --shadow-sm: 0 1px 3px rgba(30, 35, 40, 0.05);
+  --shadow-md: 0 6px 20px rgba(30, 35, 40, 0.1);
+  --shadow-lg: 0 18px 56px rgba(30, 35, 40, 0.22);
+
+  /* Disciplined 3-Tier Radius Scale */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Typography Scale (Minimum readable floor: 12px / 0.75rem) */
+  --font-sans: "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-serif: Georgia, "Songti SC", "Noto Serif SC", "STSong", serif;
+  --font-mono: "Cascadia Code", Consolas, "SFMono-Regular", ui-monospace, monospace;
+
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-md: 0.875rem;    /* 14px */
+  --text-lg: 0.9375rem;   /* 15px */
+  --text-xl: 1.125rem;    /* 18px */
+  --text-2xl: 1.5rem;     /* 24px */
+
+  /* Shell Geometry & Standard Canvas Widths */
+  --sidebar-width: 280px;
+  --sidebar-collapsed-width: 64px;
+  --sidebar-offset: var(--sidebar-width);
+  --topbar-height: 52px;
+  --canvas-stream: 1360px;
+  --canvas-focus: 1000px;
+
+  /* Control Heights (rem-based so controls scale cleanly at 140% interface scale) */
+  --control-sm: 2rem;
+  --control-md: 2.375rem;
+  --control-lg: 2.625rem;
+
+  /* Backward-Compatible Legacy Aliases (eliminate undefined vars across existing styles) */
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-subtle: var(--bg-subtle);
+  --ink: var(--ink-primary);
+  --text: var(--ink-primary);
+  --muted: var(--ink-muted);
+  --faint: var(--ink-faint);
+  --line: var(--line-default);
+  --border: var(--line-default);
+  --green: var(--success);
+  --green-soft: var(--success-soft);
+  --amber: var(--warning);
+  --amber-soft: var(--warning-soft);
+  --red: var(--danger);
+  --focus: var(--focus-ring);
+  --radius: var(--radius-sm);
+}
+
+/* Reserved Dark-Ink Academic Palette for Future Theme Toggle */
+[data-theme="dark"] {
+  --bg-canvas: #181715;
+  --bg-sidebar: #141311;
+  --bg-surface: #22201d;
+  --bg-subtle: #292622;
+  --bg-hover: #302c27;
+  --bg-elevated: #2d2a25;
+  --ink-primary: #efece6;
+  --ink-secondary: #c0bab0;
+  --ink-muted: #918b82;
+  --ink-faint: #6b665e;
+  --line-subtle: #2f2c27;
+  --line-default: #3b3731;
+  --line-strong: #4f4941;
+  --accent: #e08238;
+  --accent-hover: #eb9550;
+  --accent-soft: #342316;
+  --accent-soft-hover: #412b1a;
+  --accent-border: #643b1b;
+  --success: #53b47e;
+  --success-soft: #192d22;
+  --success-border: #2a4d39;
+  --warning: #dfa244;
+  --warning-soft: #322714;
+  --warning-border: #554221;
+  --danger: #e5736f;
+  --danger-hover: #ee8c88;
+  --danger-soft: #361d1c;
+  --danger-border: #5b302e;
+  --info: #6ba4c8;
+  --info-soft: #192833;
+  --info-border: #2a4457;
+  --focus-ring: 0 0 0 3px rgba(224, 130, 56, 0.28);
+}
+}
+
+@layer primitives {
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}

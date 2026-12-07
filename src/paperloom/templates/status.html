@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}系统状态 · PaperLoom{% endblock %}
 {% block content %}
+  <nav class="system-subnav" aria-label="系统管理分区">
+    <a href="/settings"><i class="fas fa-sliders-h" aria-hidden="true"></i>系统设置</a>
+    <a href="/status" aria-current="page"><i class="fas fa-heartbeat" aria-hidden="true"></i>系统状态</a>
+    <a href="/backups"><i class="fas fa-history" aria-hidden="true"></i>备份与恢复</a>
+  </nav>
   <header class="page-heading compact-heading">
     <div><p class="section-kicker">LOCAL SERVICE</p><h1>系统状态</h1><p>这里只显示可用性，不显示 API key、邮箱或授权码正文。</p></div>
     <span class="local-state"><i class="fas fa-circle" aria-hidden="true"></i>仅限本机</span>

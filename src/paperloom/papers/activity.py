@@ -9,6 +9,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from .reading_state import READING_STATUSES, ReadingStateStore
+from ..reports.report_store import profile_matches
 from ..utils import read_json
 
 
@@ -79,7 +80,7 @@ def collect_activity(output: Path, profile_id: str, now: datetime, days: int,
                     "read_version": record.get("read_version")})
     for path in output.glob("????-??-??/reports/*/metadata.json"):
         payload = safe_json(path, {}) or {}
-        if not isinstance(payload, dict) or payload.get("profile_id") != (profile_id or "default"):
+        if not isinstance(payload, dict) or not profile_matches(payload, profile_id):
             continue
         if not path.with_name("report.md").is_file():
             continue

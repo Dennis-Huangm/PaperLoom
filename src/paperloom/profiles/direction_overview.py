@@ -146,7 +146,11 @@ class OverviewStore:
         fingerprint = overview_fingerprint(profile)
         article = state.get("articles", {}).get(fingerprint) or state.get("articles", {}).get(state.get("latest"))
         attempt = state.get("attempts", {}).get(fingerprint, {})
-        markdown = (folder / article["id"] / "report.md").read_text(encoding="utf-8") if article else ""
+        markdown = ""
+        if article:
+            report_file = folder / article["id"] / "report.md"
+            if report_file.is_file():
+                markdown = report_file.read_text(encoding="utf-8")
         return {"status": attempt.get("status", "none"), "error": attempt.get("error", ""),
                 "attempt_search_log": attempt.get("search_log", []) if attempt.get("status") == "failed" else [],
                 "job_id": state.get("jobs", {}).get(fingerprint), "article": article,
@@ -244,7 +248,8 @@ class OverviewGenerator:
             requested_readings: dict[str, dict] = {}
 
             def read_for_draft(aid, passage):
-                selected = next((s for s in sources if s["arxiv_id"] == aid), None)
+                canonical = base_id(str(aid or "").strip())
+                selected = next((s for s in sources if base_id(s["arxiv_id"]) == canonical), None)
                 if selected is None:
                     raise ValueError("仅可读取当前综述已入选的论文")
                 source, document = materials.read(selected, original=True)

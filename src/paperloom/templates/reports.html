@@ -120,28 +120,29 @@
       </div>
       <time datetime="{{ report.latest_generated_at }}">{{ report.latest_generated_at[:10] if report.latest_generated_at else '未知' }}</time>
       <div class="report-actions">
-        <div class="report-action-column">
-          <a class="report-action-open" href="{{ report.report_url }}" target="_blank" rel="noopener noreferrer"><i class="far fa-file-alt" aria-hidden="true"></i>打开报告</a>
-          {% if report.in_library %}
-          <span class="saved-status report-action-library"><i class="fas fa-thumbs-up" aria-hidden="true"></i>已加入文献库（相关）</span>
-          {% else %}
-          <form class="library-add-form report-action-library" action="/api/library/add" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="far fa-bookmark" aria-hidden="true"></i>加入文献库</button></form>
-          {% endif %}
-          <a href="/collection?arxiv_id={{ report.arxiv_id|urlencode }}&amp;origin=report&amp;report_id={{ report.report_id|urlencode }}"><i class="fas fa-exchange-alt" aria-hidden="true"></i>收录与同步</a>
-          {% for target, url in collection_links(report.arxiv_id).items() %}<a href="{{ url }}"><i class="{{ 'fas fa-gem' if target == 'obsidian' else 'fas fa-book' }}" aria-hidden="true"></i>打开 {{ 'Obsidian' if target == 'obsidian' else 'Zotero' }}</a>{% endfor %}
-          {% if catalog_ready %}<form class="report-delete-form report-action-delete" action="/reports/delete" method="post"><input type="hidden" name="delete_tokens" value="{{ report.delete_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="mark" value="{{ mark }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>删除报告</button></form>{% endif %}
-        </div>
-        <div class="report-action-column">
-          {% if report.version %}<form class="job-form report-action-regenerate" action="/api/jobs/report" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}v{{ report.version }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="fas fa-redo" aria-hidden="true"></i>{% if report.report_quality == 'abstract' %}补生成全文报告{% else %}重新生成此版本{% endif %}</button></form>{% endif %}
-          {% if report.version %}<button type="button" class="report-action-revise" data-paper-id="{{ report.arxiv_id }}v{{ report.version }}" aria-haspopup="dialog" aria-controls="report-revision-dialog"><i class="fas fa-sliders-h" aria-hidden="true"></i>修订报告</button>{% endif %}
-          {% if report.pdf_url %}<a class="report-action-pdf" href="{{ report.pdf_url }}" target="_blank" rel="noopener noreferrer" title="打开论文原文 PDF"><i class="far fa-file-pdf" aria-hidden="true"></i>打开原文</a>{% endif %}
-        </div>
+        <a class="button primary report-action-open" href="{{ report.report_url }}" target="_blank" rel="noopener noreferrer"><i class="far fa-file-alt" aria-hidden="true"></i>打开报告</a>
+        {% if report.version %}<button type="button" class="button secondary report-action-revise" data-paper-id="{{ report.arxiv_id }}v{{ report.version }}" aria-haspopup="dialog" aria-controls="report-revision-dialog"><i class="fas fa-sliders-h" aria-hidden="true"></i>修订</button>{% endif %}
+        <details class="report-more">
+          <summary><i class="fas fa-ellipsis-h" aria-hidden="true"></i><span>更多</span></summary>
+          <div class="report-more-menu">
+            {% if report.in_library %}
+            <span class="saved-status report-action-library"><i class="fas fa-thumbs-up" aria-hidden="true"></i>已加入文献库（相关）</span>
+            {% else %}
+            <form class="library-add-form report-action-library" action="/api/library/add" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="far fa-bookmark" aria-hidden="true"></i>加入文献库</button></form>
+            {% endif %}
+            <a href="/collection?arxiv_id={{ report.arxiv_id|urlencode }}&amp;origin=report&amp;report_id={{ report.report_id|urlencode }}"><i class="fas fa-exchange-alt" aria-hidden="true"></i>收录与同步</a>
+            {% for target, url in collection_links(report.arxiv_id).items() %}<a href="{{ url }}"><i class="{{ 'fas fa-gem' if target == 'obsidian' else 'fas fa-book' }}" aria-hidden="true"></i>打开 {{ 'Obsidian' if target == 'obsidian' else 'Zotero' }}</a>{% endfor %}
+            {% if report.version %}<form class="job-form report-action-regenerate" action="/api/jobs/report" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}v{{ report.version }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="fas fa-redo" aria-hidden="true"></i>{% if report.report_quality == 'abstract' %}补生成全文报告{% else %}重新生成此版本{% endif %}</button></form>{% endif %}
+            {% if report.pdf_url %}<a class="report-action-pdf" href="{{ report.pdf_url }}" target="_blank" rel="noopener noreferrer" title="打开论文原文 PDF"><i class="far fa-file-pdf" aria-hidden="true"></i>打开原文 PDF</a>{% endif %}
+            {% if catalog_ready %}<form class="report-delete-form report-action-delete" action="/reports/delete" method="post"><input type="hidden" name="delete_tokens" value="{{ report.delete_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="mark" value="{{ mark }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>删除报告</button></form>{% endif %}
+          </div>
+        </details>
       </div>
     </article>
     {% endfor %}
   </section>
   {% else %}
-  <section class="empty-state"><i class="far fa-folder-open" aria-hidden="true"></i><h1>没有匹配的报告</h1><p>{% if query or direction or mark %}换个搜索词或筛选条件试试。{% else %}输入 arXiv ID 后即可生成第一份完整报告。{% endif %}</p><a class="button primary" href="/generate">生成报告</a></section>
+  <section class="empty-state"><i class="far fa-folder-open" aria-hidden="true"></i><h2>没有匹配的报告</h2><p>{% if query or direction or mark %}换个搜索词或筛选条件试试。{% else %}输入 arXiv ID 后即可生成第一份完整报告。{% endif %}</p><a class="button primary" href="/generate">生成报告</a></section>
   {% endif %}
     </div>
   </div>

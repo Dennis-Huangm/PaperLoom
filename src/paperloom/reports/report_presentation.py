@@ -1,14 +1,36 @@
-"""Compact the generated audit appendices of historical reading artifacts.
+"""Clean generator diagnostics and compact historical appendices for HTML views.
 
-Source Markdown and JSON remain intact; this changes only their HTML view.
+Source Markdown and JSON remain intact; compact_report changes only their HTML view.
 """
 from __future__ import annotations
 
 import re
 
 
+def clean_report_diagnostics(text: str) -> str:
+    """Remove known generator diagnostics without rewriting scientific content."""
+    # Protect fenced examples. Only exact generated phrases/headings are edited.
+    parts = re.split(r'(?ms)(^ {0,3}`{3,}[^\n]*\n.*?^ {0,3}`{3,}[^\n]*(?:\n|$)|^ {0,3}~{3,}[^\n]*\n.*?^ {0,3}~{3,}[^\n]*(?:\n|$))', text)
+    for index in range(0, len(parts), 2):
+        part = parts[index]
+        part = re.sub(r'(?ms)^## (?:引用与核对|原文依据与覆盖|实验数值核对)\s*\n.*?(?=^## |\Z)', '', part)
+        part = re.sub(r'(?m)^> \*\*(?:实验数值待核对|数值引用存在冲突)\*\*[^\n]*(?:\n|$)', '', part)
+        part = part.replace('**[待核对]** ', '').replace('（引用冲突）', '').replace('（待核对）', '')
+        part = re.sub(r'（(?:原文摘录未能唯一定位，请核对|(?:片段引用不可用|分片摘录未能唯一定位)，缺少可定位原文依据|当前材料缺少可定位原文依据|模型提供的页码未核对)）', '', part)
+        part = part.replace('当前材料缺少可定位原文依据', '')
+        part = re.sub(r'(?m)^定量陈述暂不展示。\s*$', '', part)
+        part = part.replace('## 待核对内容恢复', '## 补充实验数据')
+        part = part.replace('以下内容曾因引用核对失败被隐藏，现保留供核查；由于旧占位符无法唯一定位，未自动插回正文。', '')
+        part = part.replace('## 原文表格索引', '## 补充原文表格')
+        part = part.replace('下列原文表格尚未确认完整复刻；未按表号匹配的表也可能以其他标题出现。链接仅指向原文位置，数值未逐项核验。', '')
+        part = part.replace('：正文未按表号匹配；', '：').replace('：部分摘录；', '：')
+        part = part.replace('请先查看文末“实验数值核对”，再使用这些结果。', '')
+        part = part.replace('使用前请[核对原文与数值](evidence.json)。', '')
+        parts[index] = part
+    return ''.join(parts)
+
+
 def compact_report(markdown_text: str) -> str:
-    from .report_cleanup import clean_report_diagnostics
     markdown_text = clean_report_diagnostics(markdown_text)
     # Only recognize real level-two headings, not examples inside code fences.
     headings = []
@@ -43,14 +65,6 @@ def compact_report(markdown_text: str) -> str:
                 link = re.search(r"(?m)^\[(?:PDF 第 \d+ 页|打开所用阅读报告)\]\(([^\s)]+)\)", block)
                 links[entry[1]] = link[1] if link else "sources.json"
             replacement = "[查看固定来源快照](sources.json) · [查看条目核对详情](matrix.json)\n\n"
-        elif title == "原文依据与覆盖":
-            # Preserve coverage limitations; omit implementation exposition,
-            # per-claim copies and the entire duplicate quotation appendix.
-            lead = section.split("###", 1)[0]
-            summary = [line for line in lead.splitlines() if line.startswith((
-                "用于定位的文本包含", "已定位 ", "本报告缺少", "PDF 仅处理", "尚无已定位", "另有 "))]
-            summary.append("引用链接仅核验原文位置，不代表结论正确。[查看引用与数值核对详情](evidence.json)。")
-            replacement = "## 引用与核对\n\n" + "\n\n".join(summary) + "\n\n"
         if replacement is not None:
             parts.extend((markdown_text[cursor:start], replacement))
             cursor = end
@@ -58,20 +72,6 @@ def compact_report(markdown_text: str) -> str:
     result = "".join(parts)
     for anchor, target in links.items():
         result = result.replace(f"](#{anchor})", f"]({target})")
-    result = result.replace("请先查看文末“实验数值核对”，再使用这些结果。",
-                            "使用前请[核对原文与数值](evidence.json)。")
-    # An unavailable locator is an empty reference, not an experimental result.
-    # Keep the audit wording in saved Markdown/JSON and shorten only source
-    # cells in the reading view. Genuine conflicts and all data cells remain.
-    from .evidence import TOKEN
-    from .tables.table_quality import label, tables
-    edits = []
-    for row in tables(result, TOKEN):
-        for header, (value, start, end) in zip(row['headers'], row['cells']):
-            if label(header) in {'依据', '原文依据', '支持依据'} and value.strip() == '当前材料缺少可定位原文依据':
-                edits.append((row['start'] + start, row['start'] + end, ' — '))
-    for start, end, replacement in sorted(edits, reverse=True):
-        result = result[:start] + replacement + result[end:]
     # Keep references compact; page information belongs in the hover title.
     return re.sub(r'\[(?:原文第 \d+ 页 · 引用 )?(\d+)\]\(paper\.pdf#page=(\d+)\)',
                   lambda m: f'[{m[1]}](paper.pdf#page={m[2]} "原文第 {m[2]} 页")', result)

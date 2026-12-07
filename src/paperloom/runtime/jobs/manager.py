@@ -332,30 +332,65 @@ class JobManager:
     def _dispatch_locked(self) -> None:
         while not self.closed and self.pending and (self.max_parallel is None or self.active_count < self.max_parallel):
             job_id, function = self.pending.pop(0)
+            cancel_event = self.cancel_events.get(job_id)
+            job = self.jobs.get(job_id)
+            if cancel_event is None or job is None or job.status != "queued" or cancel_event.is_set():
+                continue
+            previous_detail = job.detail
+            previous_progress = job.progress
+            job.status = "running"
+            job.detail = "正在启动任务…"
+            job.progress = 0
+            job.updated_at = datetime.now().isoformat(timespec="seconds")
+            self._save(job)
             self.active_count += 1
-            self.executor.submit(self._execute, job_id, function)
+            try:
+                self.executor.submit(self._execute, job_id, function, cancel_event)
+            except Exception:
+                self.active_count = max(0, self.active_count - 1)
+                job.status = "queued"
+                job.detail = previous_detail
+                job.progress = previous_progress
+                job.updated_at = datetime.now().isoformat(timespec="seconds")
+                self._save(job)
+                self.pending.insert(0, (job_id, function))
+                raise
 
-    def _execute(self, job_id: str, function: Callable[[], Path | None]) -> None:
-        cancel_event = self.cancel_events[job_id]
+    def _execute(
+        self,
+        job_id: str,
+        function: Callable[[], Path | None],
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         committed = False
-
-        @contextmanager
-        def commit():
-            nonlocal committed
-            with self.lock:
-                if cancel_event.is_set():
-                    raise TaskCancelled()
-                yield
-                committed = True
-
         try:
-            if cancel_event.is_set():
-                self._update(
-                    job_id, status="interrupted" if self.closed else "cancelled",
-                    detail="应用关闭，任务尚未开始；可在重启后继续" if self.closed else "任务已取消", progress=None
-                )
+            if cancel_event is None:
+                with self.lock:
+                    cancel_event = self.cancel_events.get(job_id)
+            if cancel_event is None:
                 return
-            self._update(job_id, status="running", detail="正在启动任务…", progress=0)
+
+            @contextmanager
+            def commit():
+                nonlocal committed
+                with self.lock:
+                    if cancel_event.is_set():
+                        raise TaskCancelled()
+                    yield
+                    committed = True
+
+            with self.lock:
+                job = self.jobs.get(job_id)
+                if job is None:
+                    return
+                if cancel_event.is_set():
+                    self._update(
+                        job_id, status="interrupted" if self.closed else "cancelled",
+                        detail="应用关闭，任务尚未开始；可在重启后继续" if self.closed else "任务已取消", progress=None
+                    )
+                    return
+                if job.status != "running":
+                    self._update(job_id, status="running", detail="正在启动任务…", progress=0)
             hooks = TaskHooks(
                 progress=lambda detail, percent: self._progress(job_id, detail, percent),
                 warning=lambda component, message: self._warning(
@@ -414,8 +449,8 @@ class JobManager:
 
     def _progress(self, job_id: str, detail: str, percent: int | None) -> None:
         with self.lock:
-            job = self.jobs[job_id]
-            if job.status != "running":
+            job = self.jobs.get(job_id)
+            if job is None or job.status != "running":
                 return
             job.detail = detail
             if percent is None:
@@ -428,8 +463,8 @@ class JobManager:
 
     def _warning(self, job_id: str, component: str, message: str) -> None:
         with self.lock:
-            job = self.jobs[job_id]
-            if job.status != "running":
+            job = self.jobs.get(job_id)
+            if job is None or job.status != "running":
                 return
             warning = {
                 "component": " ".join(str(component).split())[:80] or "未知组件",
@@ -447,7 +482,9 @@ class JobManager:
 
     def _update(self, job_id: str, **values: object) -> None:
         with self.lock:
-            job = self.jobs[job_id]
+            job = self.jobs.get(job_id)
+            if job is None:
+                return
             for key, value in values.items():
                 setattr(job, key, value)
             job.updated_at = datetime.now().isoformat(timespec="seconds")
@@ -458,7 +495,7 @@ class JobManager:
             job = self.jobs.get(job_id)
             if job and self._dismiss_content_warning(job):
                 self._save(job)
-            return job
+            return copy.deepcopy(job) if job is not None else None
 
     def clear_finished(self) -> int:
         """Forget finished queue entries while preserving active work and result files."""
@@ -508,7 +545,7 @@ class JobManager:
                     job_id, status="cancelling",
                     detail="正在取消；当前步骤结束后将停止…", progress=None,
                 )
-            return job
+            return copy.deepcopy(job)
 
     def find_identity(self, identity: str) -> BackgroundJob | None:
         """Find any attempt, including completed/interrupted ones, for dispatch repair."""
@@ -556,7 +593,7 @@ class JobManager:
             ordered = [job for job in reversed(list(self.jobs.values())) if job.kind != "reading"
                        and (kind is None or job.kind == kind)
                        and (profile_id is None or job.profile_id == profile_id)]
-            return [job for index, job in enumerate(ordered) if limit is None or index < limit
+            return [copy.deepcopy(job) for index, job in enumerate(ordered) if limit is None or index < limit
                     or job.status in {"queued", "running", "cancelling", "interrupted"} and not job.retry_job_id]
 
     def history(self, page: int, size: int = 25) -> dict:

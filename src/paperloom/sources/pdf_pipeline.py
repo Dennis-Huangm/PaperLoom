@@ -315,15 +315,21 @@ def _extract_report_figures(
             # Keep the nearest vertical cluster. Earlier tables/figures in the
             # same column must not become part of this figure's illustration.
             cluster_top = caption_rect.y0
+            cluster_rects: list[fitz.Rect] = []
             for rect in sorted(visual_rects, key=lambda r: r.y1, reverse=True):
                 if cluster_top - rect.y1 > 35:
                     break
                 cluster_top = min(cluster_top, rect.y0)
+                cluster_rects.append(rect)
             top = max(previous_caption_bottom, cluster_top - 5)
             bottom = caption_rect.y0 - 4
             previous_captions.append(caption_rect)
             available = cluster_top < caption_rect.y0 and bottom - top >= 70
-            clip = fitz.Rect(horizontal_region.x0, top, horizontal_region.x1, bottom)
+            # Expand horizontally to the visual cluster so short centered captions
+            # do not slice off the left and right edges of wide figures.
+            clip_x0 = min([horizontal_region.x0, *(r.x0 - 3 for r in cluster_rects)])
+            clip_x1 = max([horizontal_region.x1, *(r.x1 + 3 for r in cluster_rects)])
+            clip = fitz.Rect(max(page.rect.x0, clip_x0), top, min(page.rect.x1, clip_x1), bottom)
             path = figures_dir / f"page-figure-{figure_number:02d}-page-{page_index + 1:02d}.png"
             if available:
                 page.get_pixmap(matrix=fitz.Matrix(2.2, 2.2), clip=clip, alpha=False).save(path)
@@ -484,9 +490,11 @@ class PDFParser:
         for element, _level in result.document.iterate_items():
             if not isinstance(element, PictureItem):
                 continue
+            image = element.get_image(result.document)
+            if image is None:
+                continue
             index += 1
             path = figures_dir / f"figure-{index:02d}.png"
-            image = element.get_image(result.document)
             image.save(path, "PNG")
             try:
                 caption = normalize_space(element.caption_text(result.document))

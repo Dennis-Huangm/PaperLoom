@@ -76,42 +76,43 @@ class ProfileManager:
 
     def ensure_default(self, config_path: Path) -> str:
         self.root.mkdir(parents=True, exist_ok=True)
-        existing = list(self.root.glob("*.yaml"))
-        if existing:
-            if not self.active_id():
-                self.activate(existing[0].stem)
-            return self.active_id()
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-        description = str((raw.get("discovery") or {}).get("interest_description") or "")
-        name = description.strip() or "默认研究方向"
-        profile_id = self.unique_id(name)
-        payload = {
-            "id": profile_id,
-            "name": name,
-            "description": description,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
-            "source": {
-                "keywords": (raw.get("discovery") or {}).get("positive_keywords") or [],
-                "negative_keywords": (raw.get("discovery") or {}).get("negative_keywords") or [],
-                "reference_papers": [
-                    {"arxiv_id": item, "title": ""}
-                    for item in ((raw.get("discovery") or {}).get("seed_papers") or [])
-                ],
-            },
-            "discovery": raw.get("discovery") or {},
-            "ranking": raw.get("ranking") or {},
-            "version_sync": raw.get("version_sync") or {},
-        }
-        self.save(payload)
-        self.activate(profile_id)
-        output_dir = Path(str(raw.get("output_dir") or "run"))
-        output_root = output_dir if output_dir.is_absolute() else config_path.parent / output_dir
-        legacy_state = output_root / "state.json"
-        profile_state = output_root / f"state-{profile_id}.json"
-        if legacy_state.exists() and not profile_state.exists():
-            profile_state.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(legacy_state, profile_state)
-        return profile_id
+        with _locked(self.root / "profiles.lock"):
+            existing = list(self.root.glob("*.yaml"))
+            if existing:
+                if not self.active_id():
+                    self.activate(existing[0].stem)
+                return self.active_id()
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            description = str((raw.get("discovery") or {}).get("interest_description") or "")
+            name = description.strip() or "默认研究方向"
+            profile_id = self.unique_id(name)
+            payload = {
+                "id": profile_id,
+                "name": name,
+                "description": description,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "source": {
+                    "keywords": (raw.get("discovery") or {}).get("positive_keywords") or [],
+                    "negative_keywords": (raw.get("discovery") or {}).get("negative_keywords") or [],
+                    "reference_papers": [
+                        {"arxiv_id": item, "title": ""}
+                        for item in ((raw.get("discovery") or {}).get("seed_papers") or [])
+                    ],
+                },
+                "discovery": raw.get("discovery") or {},
+                "ranking": raw.get("ranking") or {},
+                "version_sync": raw.get("version_sync") or {},
+            }
+            self.save(payload)
+            self.activate(profile_id)
+            output_dir = Path(str(raw.get("output_dir") or "run"))
+            output_root = output_dir if output_dir.is_absolute() else config_path.parent / output_dir
+            legacy_state = output_root / "state.json"
+            profile_state = output_root / f"state-{profile_id}.json"
+            if legacy_state.exists() and not profile_state.exists():
+                profile_state.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(legacy_state, profile_state)
+            return profile_id
 
     def active_id(self) -> str:
         if not self.active_path.exists():
@@ -125,7 +126,7 @@ class ProfileManager:
             atomic_write_text(self.active_path, profile_id + "\n")
 
     def get(self, profile_id: str) -> dict[str, Any]:
-        if not PROFILE_ID_RE.match(profile_id):
+        if not PROFILE_ID_RE.fullmatch(profile_id):
             raise ValueError("无效的研究方向 ID")
         path = self.root / f"{profile_id}.yaml"
         try:
@@ -206,7 +207,7 @@ class ProfileManager:
 
     def save(self, payload: dict[str, Any]) -> Path:
         profile_id = str(payload.get("id") or "")
-        if not PROFILE_ID_RE.match(profile_id):
+        if not PROFILE_ID_RE.fullmatch(profile_id):
             raise ValueError("无效的研究方向 ID")
         path = self.root / f"{profile_id}.yaml"
         with _locked(self.root / "profiles.lock"):
@@ -235,14 +236,15 @@ class ProfileManager:
             _atomic_yaml(path, payload)
 
     def update_active_search(self, discovery: dict[str, Any], ranking: dict[str, Any]) -> None:
-        active = self.active_id()
-        if not active:
-            return
-        payload = self.get(active)
-        payload["discovery"] = discovery
-        payload["ranking"] = ranking
-        payload["updated_at"] = datetime.now().isoformat(timespec="seconds")
-        self.save(payload)
+        with _locked(self.root / "profiles.lock"):
+            active = self.active_id()
+            if not active:
+                return
+            payload = self.get(active)
+            payload["discovery"] = discovery
+            payload["ranking"] = ranking
+            payload["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            self.save(payload)
 
     def draft(self, draft_id: str) -> dict:
         with _locked(self.root / "drafts.lock"):

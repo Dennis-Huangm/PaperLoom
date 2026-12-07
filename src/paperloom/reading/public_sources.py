@@ -33,19 +33,23 @@ def fetch_public(url):
     deadline = time.monotonic() + 24
     for _ in range(6):
         target = public_url(url)
-        addresses = socket.getaddrinfo(target.host, target.port or (443 if target.scheme == 'https' else 80),
-                                       type=socket.SOCK_STREAM)
-        ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
-        if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
-            raise ValueError('此地址不属于公开网络')
         if time.monotonic() >= deadline:
             raise ValueError('读取公开来源超时')
-        # Fixed scholarly/code origins can use the user's configured HTTPS proxy.
+        # Fixed scholarly/code origins can use the user's configured HTTPS proxy
+        # (including TUN/fake-IP proxies where local DNS returns RFC 2544 IPs).
         # For user-controlled hosts pin the destination and preserve TLS identity.
         trusted_origin = target.scheme == 'https' and target.host in {
             'github.com', 'raw.githubusercontent.com', 'arxiv.org', 'export.arxiv.org'}
-        ip = next((ip for ip in ips if ip.version == 4), ips[0])
-        destination = target if trusted_origin else target.copy_with(host=str(ip))
+        if trusted_origin:
+            destination = target
+        else:
+            addresses = socket.getaddrinfo(target.host, target.port or (443 if target.scheme == 'https' else 80),
+                                           type=socket.SOCK_STREAM)
+            ips = [ipaddress.ip_address(a[4][0]) for a in addresses]
+            if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+                raise ValueError('此地址不属于公开网络')
+            ip = next((ip for ip in ips if ip.version == 4), ips[0])
+            destination = target.copy_with(host=str(ip))
         headers = {'Accept-Encoding': 'identity', 'User-Agent': 'PaperLoom/1.0', 'Host': target.netloc.decode()}
         with httpx.Client(trust_env=trusted_origin, timeout=12, headers=headers) as client:
             with client.stream('GET', destination, extensions={'sni_hostname': target.host}) as response:

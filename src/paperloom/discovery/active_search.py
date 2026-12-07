@@ -16,10 +16,9 @@ from .conference_scope import CONFERENCES
 from .discovery import admit_candidates
 from ..config import AppConfig
 from ..papers.models import Paper
-from ..papers.paper_data import base_id, matches, merge_candidate
-from ..related_work.graph_source import BASE, GraphSource
+from ..papers.paper_data import ARXIV_ID_RE, base_id, matches, merge_candidate
 from ..runtime.jobs.task_runtime import task_checkpoint
-from ..runtime.model_access.settings import ARXIV_ID_RE
+from ..sources.semantic_scholar import SEMANTIC_SCHOLAR_BASE, SemanticScholarTransport
 from ..utils import extract_json_object
 
 
@@ -188,13 +187,16 @@ class ActiveSearch:
         if tool not in {"citations", "references"}:
             raise ValueError("未知补查工具")
         with httpx.Client(timeout=15) as client:
-            graph = GraphSource(client, self.config)
-            graph.used = self.graph_requests
+            transport = SemanticScholarTransport(client, self.config)
+            transport.used = self.graph_requests
             try:
-                data = graph.request("GET", BASE + "ARXIV:" + quote(base_id(query), safe="") + "/" + tool,
-                                     {"fields": "title,externalIds", "limit": 30})
+                data = transport.request(
+                    "GET",
+                    SEMANTIC_SCHOLAR_BASE + "ARXIV:" + quote(base_id(query), safe="") + "/" + tool,
+                    {"fields": "title,externalIds", "limit": 30},
+                )
             finally:
-                self.graph_requests = graph.used
+                self.graph_requests = transport.used
         field = "citingPaper" if tool == "citations" else "citedPaper"
         ids = []
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
