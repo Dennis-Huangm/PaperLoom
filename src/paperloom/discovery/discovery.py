@@ -10,6 +10,7 @@ import httpx
 
 from ..papers.models import Paper
 from ..papers.paper_data import PaperResolver, alpha_enabled, base_id, merge_candidate, with_sources
+from ..runtime.jobs.task_runtime import task_subprogress
 from .arxiv_client import ArxivUnavailable
 from .recent_interest import RecentInterest
 
@@ -51,7 +52,7 @@ def _source_unavailable(exc):
 
 def eligible_publications(config, paper):
     return [pub for pub in paper.conference_publications
-            if pub.get("conference") in config.conferences and pub.get("paper_type") == "long"
+            if pub.get("conference") in config.conferences and pub.get("paper_type") in {"long", "main"}
             and type(pub.get("year")) is int
             and config.conference_year_from <= pub["year"] <= config.conference_year_to
             and pub.get("evidence_url") and pub.get("association_evidence")]
@@ -111,6 +112,7 @@ class DiscoveryService:
         else:
             client_context = nullcontext(self.conferences)
         with client_context as client:
+            task_subprogress("正在检索会议论文候选…", 78)
             papers, states = client.discover(self.config, self.arxiv, self.output_root, excluded_ids or set(),
                 **({'refresh': True} if self.refresh_conferences else {}))
         result.sources.update(states)
@@ -155,6 +157,11 @@ class DiscoveryService:
                 failures = []
                 successes = 0
                 for branch_index, (branch, limit) in enumerate(branches):
+                    branch_label = branch.get("label") or branch.get("id") or f"分支 {branch_index + 1}"
+                    task_subprogress(
+                        f"正在检索 arXiv 候选（{branch_index + 1}/{len(branches)}：{branch_label}）…",
+                        round(5 + 42 * branch_index / max(len(branches), 1)),
+                    )
                     started_branch = time.monotonic()
                     try:
                         batch = self.arxiv.search(config.arxiv_categories, config.lookback_days, limit,
@@ -178,6 +185,7 @@ class DiscoveryService:
                     raise RuntimeError("；".join(failures))
                 result.sources["arxiv"] = {"status": "partial" if failures else "ok", "count": len(arxiv_papers)}
             else:
+                task_subprogress("正在检索 arXiv 候选论文…", 15)
                 arxiv_papers = self.arxiv.search(config.arxiv_categories, config.lookback_days,
                                                 config.max_candidates, config.arxiv_query_terms)
                 result.sources["arxiv"] = {"status": "ok", "count": len(arxiv_papers)}
@@ -192,6 +200,7 @@ class DiscoveryService:
         use_alpha = alpha_enabled(config) and (config.provider == "hybrid" or arxiv_error is not None or incomplete_empty)
         result.sources["alphaxiv"] = {"status": "disabled" if not alpha_enabled(config) else "not_needed", "count": 0}
         if use_alpha:
+            task_subprogress("正在检索 alphaXiv 候选论文…", 52)
             started = time.monotonic()
             try:
                 alpha_papers = self.alphaxiv.discover(
@@ -216,6 +225,7 @@ class DiscoveryService:
         # Do not immediately retry a provider that has exhausted its base request.
         if interest.status == "ready":
             if not arxiv_unavailable:
+                task_subprogress("正在按近期关注点定向检索 arXiv…", 65)
                 started = time.monotonic()
                 try:
                     extra = self.arxiv.search(config.arxiv_categories, config.lookback_days,
@@ -228,6 +238,7 @@ class DiscoveryService:
             else:
                 result.sources["arxiv_recent"] = {"status": "skipped", "count": 0}
             if use_alpha and result.sources["alphaxiv"]["status"] == "ok":
+                task_subprogress("正在按近期关注点定向检索 alphaXiv…", 73)
                 started = time.monotonic()
                 try:
                     extra = self.alphaxiv.discover(
@@ -266,6 +277,7 @@ class DiscoveryService:
         if missing and arxiv_unavailable:
             result.hydration["status"] = "deferred"
         elif missing:
+            task_subprogress(f"正在补全 {len(missing)} 篇候选的 arXiv 元数据…", 88)
             try:
                 for paper in self.arxiv.get_many(missing):
                     if paper.arxiv_id in missing:
@@ -287,4 +299,5 @@ class DiscoveryService:
                     recovered += 1
         result.hydration["cached_fallback"] = recovered
         admit_candidates(config, result, merged.values(), now.date())
+        task_subprogress(f"基础检索完成，共取得 {len(result.papers)} 篇合格候选…", 100)
         return result

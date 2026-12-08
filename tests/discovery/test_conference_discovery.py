@@ -70,20 +70,49 @@ def test_icml_index_accepts_main_proceedings_names_only(label, tmp_path):
 def test_acl_untyped_historical_volume_reports_the_actual_limitation(tmp_path):
     import httpx
     from paperloom.discovery.conference_discovery import ConferenceClient
-    fixture = '<collection><volume id="1"><meta><year>2019</year><venue>acl</venue>'
-    fixture += '<booktitle>Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics</booktitle>'
+    fixture = '<collection><volume id="1"><meta><year>2011</year><venue>acl</venue>'
+    fixture += '<booktitle>Proceedings of the 49th Annual Meeting of the Association for Computational Linguistics</booktitle>'
     fixture += '</meta><paper id="1"><title>Reliable agents</title></paper></volume></collection>'
     with ConferenceClient() as directory:
         directory.client.close()
         directory.client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=fixture)))
         cfg = DiscoveryConfig(mode='conference', conferences=['acl'],
-            conference_year_from=2019, conference_year_to=2019)
+            conference_year_from=2011, conference_year_to=2011)
         arxiv = SimpleNamespace(find_by_title=Mock())
         papers, states = directory.discover(cfg, arxiv, tmp_path, [])
     assert not papers
-    assert states['acl:2019']['status'] == 'failed'
-    assert '无法可靠区分' in states['acl:2019']['error']
+    assert states['acl:2011']['status'] == 'failed'
+    assert '无法可靠区分' in states['acl:2011']['error']
     arxiv.find_by_title.assert_not_called()
+
+
+@pytest.mark.parametrize('year,vid,expected_url', [
+    (2019, '1', 'https://aclanthology.org/P19-1001/'),
+    (2020, 'main', 'https://aclanthology.org/2020.acl-main.1/'),
+])
+def test_acl_2019_2020_unified_main_volume_is_admitted_as_main_paper(year, vid, expected_url, tmp_path):
+    import httpx
+    from paperloom.discovery.conference_discovery import ConferenceClient
+    fixture = (
+        f'<collection><volume id="{vid}"><meta><year>{year}</year><venue>acl</venue>'
+        '<booktitle>Proceedings of the Annual Meeting of the Association for Computational Linguistics</booktitle>'
+        '</meta><paper id="1"><title>Reliable agents</title><author><first>Ada</first><last>Researcher</last></author></paper></volume>'
+        f'<volume id="demos"><meta><year>{year}</year><venue>acl</venue>'
+        '<booktitle>Proceedings of the ACL System Demonstrations</booktitle>'
+        '</meta><paper id="1"><title>Demo agents</title><author><first>Ada</first><last>Researcher</last></author></paper></volume></collection>'
+    )
+    with ConferenceClient() as directory:
+        directory.client.close()
+        directory.client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=fixture)))
+        cfg = DiscoveryConfig(mode='conference', conferences=['acl'],
+            conference_year_from=year, conference_year_to=year)
+        arxiv = SimpleNamespace(find_by_title=Mock(return_value=[paper()]))
+        result = DiscoveryService(cfg, arxiv, None, tmp_path, conferences=directory).discover()
+    assert [p.title for p in result.papers] == ['Reliable agents']
+    pub = result.papers[0].conference_publications[0]
+    assert pub['paper_type'] == 'main'
+    assert pub['evidence_url'] == expected_url
+    assert result.sources[f'acl:{year}']['directory_count'] == 1
 
 
 @pytest.mark.parametrize('status_code,current,status', [(404, True, 'unpublished'),
@@ -105,12 +134,13 @@ def test_missing_directory_is_not_a_successful_empty_result(tmp_path, status_cod
         assert '官方目录地址' in state['error']
 
 
-@pytest.mark.parametrize('year', [2021, 2022, 2024])
+@pytest.mark.parametrize('year', [1987, 2021, 2022, 2024])
 def test_neurips_preserves_single_volume_formats_and_excludes_other_tracks(year, tmp_path):
     import httpx
     from paperloom.discovery.conference_discovery import ConferenceClient
     suffix = '-Conference' if year >= 2022 else ''
-    fixture = f'<ul class="paper-list"><li><a href="/paper_files/paper/{year}/hash/a-Abstract{suffix}.html">Reliable agents</a><i>Ada Researcher</i></li>'
+    track_attr = ' data-track="none"' if year < 2022 else ''
+    fixture = f'<ul class="paper-list"><li{track_attr}><a href="/paper_files/paper/{year}/hash/a-Abstract{suffix}.html">Reliable agents</a><i>Ada Researcher</i></li>'
     fixture += '<li data-track="datasets_and_benchmarks"><a href="b-Abstract-Datasets_and_Benchmarks.html">Dataset</a><i>Ada Researcher</i></li></ul>'
     with ConferenceClient() as directory:
         directory.client.close()
@@ -238,6 +268,54 @@ def test_openreview_uses_api2_for_migrated_year_and_only_accepted_main_papers(tm
     assert len(result.papers) == 1
     assert result.papers[0].conference_publications[0]['evidence_url'] == 'https://openreview.net/forum?id=accepted'
     assert result.sources['iclr:2023']['directory_count'] == 1
+
+
+@pytest.mark.parametrize('year,reply_inv,reply_field,reply_val', [
+    (2018, 'ICLR.cc/2018/Conference/-/Acceptance_Decision', 'decision', 'Accept (Poster)'),
+    (2019, 'ICLR.cc/2019/Conference/-/Paper1/Meta_Review', 'recommendation', 'Accept (Oral)'),
+    (2022, 'ICLR.cc/2022/Conference/-/Paper1/Decision', 'decision', 'Accept (Spotlight)'),
+])
+def test_openreview_api1_fallback_omits_count_param_and_handles_historical_decisions(
+        year, reply_inv, reply_field, reply_val, tmp_path):
+    import httpx
+    from paperloom.discovery.conference_discovery import ConferenceClient
+
+    def handler(request):
+        if request.url.host == 'api2.openreview.net':
+            return httpx.Response(200, json={'count': 0, 'notes': []})
+        assert request.url.host == 'api.openreview.net'
+        assert 'count' not in request.url.params
+        notes = [
+            {
+                'id': 'acc1',
+                'content': {'title': 'Reliable agents', 'authors': ['Anonymous']},
+                'details': {
+                    'original': {'content': {'title': 'Reliable agents', 'authors': ['Ada Researcher'], 'abstract': 'Agents'}},
+                    'directReplies': [{'invitation': reply_inv, 'content': {reply_field: reply_val}}],
+                },
+            },
+            {
+                'id': 'rej1',
+                'content': {'title': 'Rejected', 'authors': ['Ada Researcher']},
+                'details': {
+                    'directReplies': [
+                        {'invitation': f'ICLR.cc/{year}/Conference/-/Paper2/Meta_Review', 'content': {'recommendation': 'Accept (Poster)'}},
+                        {'invitation': f'ICLR.cc/{year}/Conference/-/Paper2/Decision', 'content': {'decision': 'Reject'}},
+                    ],
+                },
+            },
+        ]
+        return httpx.Response(200, json={'count': len(notes), 'notes': notes})
+
+    directory = ConferenceClient()
+    directory.client.close()
+    directory.client = httpx.Client(transport=httpx.MockTransport(handler))
+    cfg = DiscoveryConfig(mode='conference', conferences=['ICLR'], conference_year_from=year, conference_year_to=year)
+    arxiv = SimpleNamespace(find_by_title=Mock(return_value=[paper()]))
+    with directory:
+        result = DiscoveryService(cfg, arxiv, None, tmp_path, conferences=directory).discover()
+    assert [p.title for p in result.papers] == ['Reliable agents']
+    assert result.sources[f'iclr:{year}']['directory_count'] == 1
 
 
 def test_openreview_account_login_is_used_only_for_official_api(tmp_path, monkeypatch):
@@ -446,3 +524,72 @@ def test_single_slot_checks_matching_volume_before_unrelated_volume(tmp_path):
             "Robot navigation" if venue == "acl" else "Cloud pricing", [], "https://example.org")], "https://example.org")
         directory.discover(config, arxiv, tmp_path, set())
     arxiv.find_by_title.assert_called_once_with("Robot navigation")
+
+
+def test_directory_scorer_uses_word_boundaries_specificity_and_negative_keywords(tmp_path):
+    from paperloom.discovery.conference_discovery import ConferenceClient, ConferenceRecord
+
+    config = DiscoveryConfig(
+        mode="conference",
+        conferences=["iclr"],
+        conference_year_from=2025,
+        conference_year_to=2025,
+        max_candidates=1,
+        positive_keywords=["AI", "agent", "autonomous research agent"],
+        negative_keywords=["survey"],
+    )
+    records = [
+        ConferenceRecord("iclr", 2025, "Training domain adaptation models", ["A"], "https://example.org/1",
+                         "Certain gains in explainable training."),
+        ConferenceRecord("iclr", 2025, "Survey of AI agent systems", ["B"], "https://example.org/2",
+                         "An AI agent survey."),
+        ConferenceRecord("iclr", 2025, "Autonomous research agent for closed-loop experiments", ["C"], "https://example.org/3",
+                         "An autonomous research agent."),
+    ]
+    arxiv = SimpleNamespace(find_by_title=Mock(return_value=[]))
+    with ConferenceClient() as directory:
+        directory._directory = lambda venue, year: (records, "https://example.org")
+        _, states = directory.discover(config, arxiv, tmp_path, set())
+    arxiv.find_by_title.assert_called_once_with("Autonomous research agent for closed-loop experiments")
+    # "Training domain..." contains "ai" only as substring, never as a whole word;
+    # "Survey..." is penalized by negative keyword "survey".
+    assert states["iclr:2025"]["topic_matches"] == 1
+
+
+def test_budget_truncation_is_not_reported_as_job_warning_or_incomplete_source(tmp_path, monkeypatch):
+    import time
+    from fastapi.testclient import TestClient
+    from paperloom.profiles.profiles import ProfileManager
+    from paperloom.runtime.research_clients import ResearchClients
+    from paperloom.web import create_app
+
+    p = paper()
+    p.conference_publications = [{'conference': 'icml', 'year': 2026, 'paper_type': 'long',
+        'evidence_url': 'https://proceedings.mlr.press/v306/a.html', 'association_evidence': 'title and authors'}]
+    monkeypatch.setattr(ResearchClients, 'conferences', property(lambda self: SimpleNamespace(
+        discover=lambda *a, **kw: ([p], {
+            'icml:2026': {'status': 'truncated', 'directory_count': 500, 'matched': 1, 'unmatched': 0,
+                          'uncertain': 0, 'association_failed': 0, 'not_examined': 499, 'count': 1},
+        }))))
+    monkeypatch.setattr(ResearchClients, 'arxiv', property(lambda self: SimpleNamespace()))
+    monkeypatch.setattr(ResearchClients, 'alphaxiv', property(lambda self: SimpleNamespace()))
+    cfg = tmp_path / 'config.yaml'
+    cfg.write_text('output_dir: run\n', encoding='utf-8')
+    app = create_app(cfg)
+    active = ProfileManager(tmp_path).active_id()
+    with TestClient(app) as client:
+        response = client.post('/api/jobs/conferences', data={'profile_id': active, 'mode': 'conference',
+            'conferences': 'ICML', 'conference_year_from': 2026, 'conference_year_to': 2026,
+            'topic_mode': 'browse', 'max_candidates': 1})
+        assert response.status_code == 202
+        for _ in range(100):
+            job = client.get('/api/jobs/' + response.json()['id']).json()
+            if job['status'] in {'succeeded', 'succeeded_with_warnings', 'failed', 'cancelled'}:
+                break
+            time.sleep(.02)
+        assert job['status'] == 'succeeded'
+        assert job['warnings'] == []
+        page = client.get('/conferences')
+        assert '已按本次关联预算完成检索' in page.text
+        assert '个来源已检索' in page.text
+        assert '按预算完成' in page.text

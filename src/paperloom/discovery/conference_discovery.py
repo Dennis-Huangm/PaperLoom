@@ -19,10 +19,11 @@ import httpx
 
 from ..papers.models import Paper
 from ..papers.paper_data import base_id
+from .ranker import dedup_keywords, keyword_specificity, normalize_plan_text
 from ..runtime.model_access.rate_limit import shared_rate_limit
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_warning
 from ..runtime.jobs.task_runtime import TaskCancelled
-from ..utils import extract_json_object, read_json, write_json
+from ..utils import extract_json_object, normalize_space, read_json, write_json
 
 
 @dataclass
@@ -43,6 +44,82 @@ def normalized(value):
 
 def author_names(values):
     return {normalized(v) for v in values if normalized(v)}
+
+
+def _build_directory_scorer(config):
+    """Build a fast word-boundary, specificity-aware lexical scorer for conference records."""
+    use_plan = getattr(config, 'search_plan', {}).get('version') == 2
+
+    def norm_text(value: str) -> str:
+        if use_plan:
+            return normalize_plan_text(value)
+        return normalize_space(value).casefold()
+
+    def compile_term(raw: str):
+        phrase = normalize_plan_text(raw) if use_plan else normalize_space(raw).casefold()
+        if not phrase:
+            return None
+        pattern = re.compile(rf'(?<!\w){re.escape(phrase)}(?!\w)') if re.fullmatch(r'[a-z0-9 -]+', phrase) else None
+        return phrase, pattern
+
+    def count_hits(text: str, phrase: str, pattern) -> int:
+        if phrase not in text:
+            return 0
+        if pattern is not None:
+            return len(pattern.findall(text))
+        return text.count(phrase)
+
+    positive_specs = []
+    for term in dedup_keywords(list(config.positive_keywords) + list(config.arxiv_query_terms)):
+        compiled = compile_term(term)
+        if compiled is not None:
+            weight, max_hits = keyword_specificity(term)
+            positive_specs.append((*compiled, weight, max_hits))
+
+    negative_specs = []
+    for term in dedup_keywords(list(getattr(config, 'negative_keywords', []))):
+        compiled = compile_term(term)
+        if compiled is not None:
+            negative_specs.append(compiled)
+
+    group_specs = []
+    for group in getattr(config, 'concept_groups', []):
+        compiled_group = [c for phrase in group if (c := compile_term(phrase)) is not None]
+        if compiled_group:
+            group_specs.append(compiled_group)
+
+    has_criteria = bool(positive_specs or group_specs)
+
+    def score(record: ConferenceRecord) -> float:
+        if not has_criteria:
+            return 0.0
+        title = norm_text(record.title)
+        text = f'{title} {norm_text(record.abstract)}' if record.abstract else title
+        total = 0.0
+        matched = False
+        for phrase, pattern, weight, max_hits in positive_specs:
+            hits = min(count_hits(text, phrase, pattern), max_hits)
+            if hits:
+                matched = True
+                total += hits * weight
+            if count_hits(title, phrase, pattern):
+                total += 1.5 * weight
+        group_hits = sum(
+            1 for group in group_specs
+            if any(count_hits(text, phrase, pattern) > 0 for phrase, pattern in group)
+        )
+        if group_hits:
+            matched = True
+            total += group_hits * 4.0
+            if len(group_specs) > 1 and group_hits == len(group_specs):
+                total += 6.0
+        if not matched:
+            return 0.0
+        neg_hits = sum(min(count_hits(text, phrase, pattern), 2) for phrase, pattern in negative_specs)
+        total -= neg_hits * 2.0
+        return max(total, 0.01) if neg_hits == 0 else max(total, 0.0)
+
+    return score, has_criteria
 
 
 def matching_papers(record, papers):
@@ -141,15 +218,23 @@ class ConferenceClient:
             collection = f'{year}.acl' if year >= 2020 else f'P{year % 100:02d}'
             url = f'https://raw.githubusercontent.com/acl-org/acl-anthology/master/data/xml/{collection}.xml'
             root = ET.fromstring(self._get(url).text)
-            records = []
+            long_volumes, unified_main_volumes = [], []
             for volume in root.findall('volume'):
                 meta = volume.find('meta')
                 if meta is None or meta.findtext('year') != str(year) or meta.findtext('venue') != 'acl':
                     continue
                 booktitle = meta.find('booktitle')
                 title = ''.join(booktitle.itertext()) if booktitle is not None else ''
-                if volume.get('id') != 'long' and 'long papers' not in title.casefold():
-                    continue
+                lowered = title.casefold()
+                vid = volume.get('id', '')
+                if vid == 'long' or 'long papers' in lowered:
+                    long_volumes.append(volume)
+                elif ((year == 2019 and vid == '1') or (year == 2020 and vid == 'main')) and not any(
+                        token in lowered for token in ('workshop', 'demonstration', 'demo', 'tutorial', 'short')):
+                    unified_main_volumes.append(volume)
+            selected_volumes, paper_type = (long_volumes, 'long') if long_volumes else (unified_main_volumes, 'main')
+            records = []
+            for volume in selected_volumes:
                 for p in volume.findall('paper'):
                     paper_title, abstract = p.find('title'), p.find('abstract')
                     paper_id = p.get('id', '')
@@ -159,7 +244,8 @@ class ConferenceClient:
                     records.append(ConferenceRecord(conference, year, ''.join(paper_title.itertext()),
                         [f'{a.findtext("first", "")} {a.findtext("last", "")}'.strip() for a in p.findall('author')],
                         f'https://aclanthology.org/{ident}/',
-                        ''.join(abstract.itertext()) if abstract is not None else ''))
+                        ''.join(abstract.itertext()) if abstract is not None else '',
+                        paper_type=paper_type))
             if not records and root.findall('volume/paper'):
                 raise ValueError(f'ACL {year} 官方目录已取得，但没有可核验的主会长文分卷，'
                                  '无法可靠区分长文与短文；当前不支持该目录格式。')
@@ -201,7 +287,7 @@ class ConferenceClient:
             records = []
             for p in soup.select('.paper-list li'):
                 track = p.get('data-track', '')
-                if track and track != 'conference':
+                if track and track != 'conference' and not (year < 2022 and track == 'none'):
                     continue
                 a = p.select_one('a[href*="Abstract"]')
                 authors = p.select_one('.paper-authors') or p.select_one('i')
@@ -245,8 +331,12 @@ class ConferenceClient:
         venue = f'ICLR.cc/{year}/Conference'
         records, offset, total = [], 0, None
         while total is None or offset < total:
-            filters = {'invitation': f'{venue}/-/Blind_Submission', 'details': 'directReplies,original'} if legacy else {'content.venueid': venue}
-            response = self._get(url, **filters, limit=1000, offset=offset, count='true')
+            if legacy:
+                filters = {'invitation': f'{venue}/-/Blind_Submission', 'details': 'directReplies,original'}
+                response = self._get(url, **filters, limit=1000, offset=offset)
+            else:
+                filters = {'content.venueid': venue}
+                response = self._get(url, **filters, limit=1000, offset=offset, count='true')
             data = response.json()
             notes = data.get('notes')
             if not isinstance(notes, list):
@@ -256,9 +346,17 @@ class ConferenceClient:
             total = int(data.get('count', len(notes)))
             for note in notes:
                 if legacy:
-                    decisions = [r for r in note.get('details', {}).get('directReplies', [])
-                        if str(r.get('invitation', '')).endswith('/Decision')]
-                    if not any(str(r.get('content', {}).get('decision', '')).startswith('Accept') for r in decisions):
+                    replies = note.get('details', {}).get('directReplies', [])
+                    decisions = [r for r in replies
+                        if str(r.get('invitation', '')).endswith(('/Decision', '/Acceptance_Decision'))]
+                    if decisions:
+                        accepted = any(str(r.get('content', {}).get('decision', '')).startswith('Accept') for r in decisions)
+                    elif year == 2019:
+                        meta_reviews = [r for r in replies if str(r.get('invitation', '')).endswith('/Meta_Review')]
+                        accepted = any(str(r.get('content', {}).get('recommendation', '')).startswith('Accept') for r in meta_reviews)
+                    else:
+                        accepted = False
+                    if not accepted:
                         continue
                     original = note.get('details', {}).get('original')
                     if isinstance(original, dict):
@@ -335,11 +433,7 @@ class ConferenceClient:
         excluded = {base_id(a) for a in excluded_ids}
         # Interleave venues and years so one volume cannot consume the budget.
         matches_by_volume, remaining_by_volume = [], []
-        terms = {term.casefold() for term in config.positive_keywords + config.arxiv_query_terms if term}
-
-        def score(record):
-            text = (record.title + ' ' + record.abstract).casefold()
-            return sum(term in text for term in terms)
+        score, has_topic_criteria = _build_directory_scorer(config)
 
         for key, records in directories:
             scored = [(score(record), record) for record in records]
@@ -347,7 +441,7 @@ class ConferenceClient:
             matches = [(key, record) for value, record in scored if value]
             matches_by_volume.append(matches)
             remaining_by_volume.append([(key, record) for value, record in scored if not value])
-            if terms:
+            if has_topic_criteria:
                 states[key]['topic_matches'] = len(matches)
         # Interleave the matching records across volumes before spending any
         # association budget on records with no lexical evidence.
@@ -392,7 +486,7 @@ class ConferenceClient:
                     if base_id(candidate.arxiv_id) in excluded:
                         state['excluded'] += 1
                         continue
-                    publication = {'conference': record.conference, 'year': record.year, 'paper_type': 'long',
+                    publication = {'conference': record.conference, 'year': record.year, 'paper_type': record.paper_type,
                         'evidence_url': record.evidence_url, 'association_evidence': 'normalized title and full author name',
                         'verified_at': datetime.now(timezone.utc).isoformat()}
                     papers.append(replace(candidate, conference_publications=[publication]))
