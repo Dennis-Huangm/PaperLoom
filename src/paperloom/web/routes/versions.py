@@ -26,6 +26,7 @@ from ...versions.version_scope import (
 from ...versions.version_sync import PaperVersionSync, STEP_LABELS
 from ...versions.version_batch import VersionSyncBatch, update_candidates, BATCH_LABELS, MAX_BATCH_SIZE
 from ...versions.version_auto import AutomaticVersionSync
+from ..http import wants_json
 from ..web_catalog import artifact_url, version_tracking_data
 from ...runtime.jobs.manager import JobContext
 from ...runtime.jobs.job_requests import capture_request
@@ -91,11 +92,11 @@ def register_routes(
         return response
 
     @app.post("/versions/policy")
-    def save_version_policy(profile_id: str = Form(""), enabled: bool = Form(False),
+    def save_version_policy(request: Request, profile_id: str = Form(""), enabled: bool = Form(False),
                             max_papers: int = Form(10), max_model_papers: int = Form(2),
                             max_model_calls: int = Form(20),
                             report: bool = Form(False), zotero: bool = Form(False),
-                            obsidian: bool = Form(False)) -> RedirectResponse:
+                            obsidian: bool = Form(False)):
         current = current_config()
         if profile_id != current.profile_id:
             raise HTTPException(status_code=409, detail="研究方向已切换，请刷新追踪页后重新保存策略")
@@ -120,6 +121,12 @@ def register_routes(
             profiles.save(payload)
         else:
             save_config_settings(config_path, {"version_sync": asdict(policy)})
+        if wants_json(request):
+            return JSONResponse({
+                "saved": True,
+                "enabled": policy.enabled,
+                "message": "自动同步策略已保存。",
+            })
         return RedirectResponse("/versions?saved=policy", status_code=status.HTTP_303_SEE_OTHER)
 
     @app.post("/api/jobs/versions", response_class=JSONResponse)

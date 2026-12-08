@@ -292,4 +292,62 @@
       if (node) node.open = true;
     }
   }
+
+  document.querySelector('.schedule-toggle-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    if (!button || button.disabled) return;
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.textContent = '正在保存…';
+    try {
+      const payload = await requestJson(form.action, {method: 'POST', body: new FormData(form)}, '无法更新调度开关');
+      const panel = form.closest('[data-schedule-master]');
+      const state = panel?.querySelector('[data-schedule-master-state]');
+      if (state) state.textContent = payload.enabled ? '已启用' : '已暂停';
+      if (payload.enabled) panel?.querySelector('[data-schedule-restored-note]')?.remove();
+      if (form.elements.enabled) form.elements.enabled.value = payload.enabled ? 'false' : 'true';
+      button.textContent = payload.enabled ? '暂停后续调度' : '启用自动调度';
+      if (payload.next_runs && typeof payload.next_runs === 'object') {
+        document.querySelectorAll('[data-schedule-meta]').forEach((meta) => {
+          const pid = meta.dataset.profileId || '';
+          if (!(pid in payload.next_runs)) return;
+          const nextRun = payload.next_runs[pid];
+          meta.textContent = nextRun ? `${pid} · 下次时段：${nextRun}` : `${pid} · 暂无待运行时段`;
+        });
+      }
+      toast(payload.message || '调度开关已更新');
+    } catch (error) {
+      button.innerHTML = original;
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('.schedule-profile-form').forEach((form) => {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      if (!button || button.disabled) return;
+      const original = button.innerHTML;
+      button.disabled = true;
+      button.textContent = '正在保存…';
+      try {
+        const payload = await requestJson(form.action, {method: 'POST', body: new FormData(form)}, '保存计划失败');
+        const meta = form.closest('section')?.querySelector('[data-schedule-meta]');
+        if (meta) {
+          const pid = meta.dataset.profileId || payload.profile_id || '';
+          meta.textContent = payload.next_run ? `${pid} · 下次时段：${payload.next_run}` : `${pid} · 暂无待运行时段`;
+        }
+        toast(payload.message || '计划已保存');
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        button.disabled = false;
+        button.innerHTML = original;
+      }
+    });
+  });
 })();

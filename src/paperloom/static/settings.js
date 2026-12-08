@@ -1,5 +1,5 @@
 (() => {
-const {scopedFetch, readJson, toast} = window.PaperLoom;
+const {scopedFetch, requestJson, readJson, toast} = window.PaperLoom;
 
 const restartButton = document.querySelector('#restart-service');
 restartButton?.addEventListener('click', async () => {
@@ -142,6 +142,70 @@ renameForm?.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !presetPending) closeRename();
 });
 
+// Save credentials in place without reloading or scrolling back to the top.
+async function saveCredentials(event) {
+  const form = event.currentTarget;
+  const button = event.submitter;
+  const action = button?.getAttribute('formaction') || form.getAttribute('action');
+  if (action.startsWith('/settings/model-presets')) return;
+  event.preventDefault();
+  if (presetPending || form.getAttribute('aria-busy') === 'true') return;
+  form.setAttribute('aria-busy', 'true');
+  const submits = [...form.querySelectorAll('button[type="submit"]')];
+  const original = button?.innerHTML;
+  submits.forEach((btn) => { btn.disabled = true; });
+  if (button) button.textContent = '正在保存…';
+  try {
+    const payload = await requestJson(action, {method: 'POST', body: new FormData(form)}, '无法保存模型与凭据，请稍后重试。');
+    (payload.credentials || []).forEach(({field, configured}) => {
+      const stored = form.querySelector(`.credential-value[name="${field}"]`);
+      const card = stored?.closest('.credential-card');
+      if (!card) return;
+      const badge = card.querySelector('.credential-title em');
+      if (badge) {
+        badge.classList.toggle('configured', Boolean(configured));
+        badge.innerHTML = configured
+          ? '<i class="fas fa-check-circle" aria-hidden="true"></i>已配置'
+          : '未配置';
+      }
+      const input = card.querySelector('.credential-input-control input:not([type="hidden"])');
+      const visButton = card.querySelector('.credential-visibility');
+      const clear = card.querySelector('.clear-option input');
+      stored.value = '';
+      if (clear) clear.checked = false;
+      if (input) {
+        input.disabled = false;
+        input.type = 'password';
+        input.value = '';
+        input.placeholder = configured ? '********' : '输入新值';
+        input.dataset.configured = configured ? 'true' : 'false';
+        delete input.dataset.edited;
+        delete input.dataset.loaded;
+      }
+      if (visButton) {
+        visButton.disabled = false;
+        visButton.setAttribute('aria-pressed', 'false');
+        visButton.setAttribute('aria-label', `显示 ${visButton.dataset.label}`);
+        visButton.innerHTML = '<i class="far fa-eye" aria-hidden="true"></i><span>显示</span>';
+      }
+    });
+    if (payload.model && presetSelect && activePresetId) {
+      const activeOption = [...presetSelect.options].find((opt) => opt.value === activePresetId);
+      if (activeOption && activeOption.dataset.name) {
+        activeOption.textContent = `${activeOption.dataset.name} · ${payload.model}（当前使用）`;
+      }
+    }
+    connectionEdited = false;
+    toast(payload.message || '模型与凭据已保存，新创建的任务立即生效。');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    form.removeAttribute('aria-busy');
+    submits.forEach((btn) => { btn.disabled = false; });
+    if (button && original !== undefined) button.innerHTML = original;
+  }
+}
+
 // Keep drafts visible when a preset request fails validation or the service
 // cannot be reached. Normal credential saves retain their existing form flow.
 async function submitPreset(event) {
@@ -208,6 +272,7 @@ async function submitPreset(event) {
   updatePresetButtons();
   if (form === renameForm) (renameForm.hidden ? renameButton : renameName).focus();
 }
+connectionForm?.addEventListener('submit', saveCredentials);
 connectionForm?.addEventListener('submit', submitPreset);
 presetSwitcher?.addEventListener('submit', submitPreset);
 renameForm?.addEventListener('submit', submitPreset);
@@ -282,13 +347,66 @@ document.querySelector('#discovery-mode')?.addEventListener('change', (event) =>
   document.querySelector('#conference-options').open = event.target.value !== 'latest';
 });
 // Reveal a folded group before native form validation focuses its invalid field.
-document.querySelector('#runtime-settings-form')?.addEventListener('invalid', (event) => {
+const runtimeForm = document.querySelector('#runtime-settings-form');
+runtimeForm?.addEventListener('invalid', (event) => {
   let details = event.target.closest('details');
   while (details) {
     details.open = true;
     details = details.parentElement.closest('details');
   }
 }, true);
+
+runtimeForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (runtimeForm.getAttribute('aria-busy') === 'true') return;
+  const saveButton = event.submitter || document.querySelector('.settings-save[form="runtime-settings-form"]');
+  const original = saveButton?.innerHTML;
+  runtimeForm.setAttribute('aria-busy', 'true');
+  if (saveButton) {
+    saveButton.disabled = true;
+    saveButton.textContent = '正在保存…';
+  }
+  try {
+    const payload = await requestJson(runtimeForm.action, {method: 'POST', body: new FormData(runtimeForm)}, '保存运行配置失败，请检查输入。');
+    if (payload.obsidian) {
+      const panel = document.querySelector('#obsidian .zotero-connect-panel');
+      if (panel) {
+        const heading = panel.querySelector('strong');
+        const detail = panel.querySelector('p');
+        if (heading) heading.textContent = payload.obsidian.ready ? 'Obsidian vault 已就绪' : '尚未配置 Obsidian';
+        if (detail) {
+          detail.textContent = payload.obsidian.ready
+            ? `同步目录：${payload.obsidian.detail}`
+            : '选择本机 vault 后，应用会按配置的资料目录同步研究成果。';
+        }
+        const actions = panel.querySelector('.obsidian-actions');
+        if (actions) {
+          let openLink = actions.querySelector('a.button.primary');
+          if (payload.obsidian.open_url) {
+            if (!openLink) {
+              openLink = document.createElement('a');
+              openLink.className = 'button primary';
+              openLink.innerHTML = '<i class="fas fa-external-link-alt" aria-hidden="true"></i>在 Obsidian 打开';
+              actions.append(openLink);
+            }
+            openLink.href = payload.obsidian.open_url;
+          } else {
+            openLink?.remove();
+          }
+        }
+      }
+    }
+    toast(payload.message || '运行配置已保存。');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    runtimeForm.removeAttribute('aria-busy');
+    if (saveButton) {
+      saveButton.disabled = false;
+      saveButton.innerHTML = original;
+    }
+  }
+});
 
 const settingsLinks = [...document.querySelectorAll('.settings-section-nav a')];
 if (settingsLinks.length) {

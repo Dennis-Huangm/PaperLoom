@@ -26,6 +26,7 @@ from ...papers.activity import collect_activity
 from ..web_catalog import artifact_url, report_library, grouped_report_library, weekly_library
 from ..web_catalog import REPORT_SORT_OPTIONS, sort_report_library
 
+from ..http import wants_json
 from ..validation import ARXIV_ID_RE
 
 
@@ -134,7 +135,7 @@ def register_routes(
                     directions=directions, mobile_enabled=bool(current.mobile_reports_host), catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
         )
 
-    def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None):
+    def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None) -> str:
         # Same lock order as direction deletion. Publishers serialize the final catalog change.
         with jobs.lock, _locked(profiles.root / "profiles.lock"):
             hidden = profiles.deleted_ids()
@@ -149,21 +150,25 @@ def register_routes(
                 raise HTTPException(500, str(exc)) from exc
         query = urlencode({key: value for key, value in {"q": q, "direction": direction, "mark": mark if mark in READING_MARKS else "",
                            "sort": sort if sort in dict(REPORT_SORT_OPTIONS) else ""}.items() if value or key == "direction"})
-        return RedirectResponse(f"/reports?{query}" if query else "/reports", status_code=303)
+        return f"/reports?{query}" if query else "/reports"
 
     @app.post("/reports/delete")
-    def delete_report(arxiv_id: str = Form(""), report_id: str = Form(...),
+    def delete_report(request: Request, arxiv_id: str = Form(""), report_id: str = Form(...),
                       delete_tokens: list[str] = Form(default=[]), q: str = Form(""),
-                      direction: str = Form(""), sort: str = Form(""), mark: str = Form("")) -> RedirectResponse:
+                      direction: str = Form(""), sort: str = Form(""), mark: str = Form("")):
         if arxiv_id and (not ARXIV_ID_RE.fullmatch(arxiv_id) or base_id(arxiv_id) != arxiv_id):
             raise HTTPException(400, "无效的 arXiv ID")
-        return delete_selection([report_id], set(delete_tokens), q, direction, sort, mark, expected_paper=arxiv_id)
+        destination = delete_selection([report_id], set(delete_tokens), q, direction, sort, mark, expected_paper=arxiv_id)
+        if wants_json(request):
+            return JSONResponse({"deleted": True, "report_id": report_id, "message": "已删除该论文的本地报告"})
+        return RedirectResponse(destination, status_code=303)
 
     @app.post("/reports/delete-batch")
     def delete_reports(report_ids: list[str] = Form(...), delete_tokens: list[str] = Form(default=[]),
                        q: str = Form(""), direction: str = Form(""), sort: str = Form(""),
                        mark: str = Form("")) -> RedirectResponse:
-        return delete_selection(report_ids, set(delete_tokens), q, direction, sort, mark)
+        destination = delete_selection(report_ids, set(delete_tokens), q, direction, sort, mark)
+        return RedirectResponse(destination, status_code=303)
 
     @app.get("/generate", response_class=HTMLResponse)
     def generate(request: Request, history_page: int = 1) -> HTMLResponse:

@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
     assert.match(await page.locator('#connection-test-result').textContent(), /重新测试/);
     await page.locator('button[formaction="/settings/model-presets"]').click();
     await page.locator('#model-connection-form button[type=submit]:not([formaction])').first().click();
-    await page.waitForURL('**/settings?saved=credentials');
+    await page.getByText('模型与凭据已保存，新创建的任务立即生效。', {exact: true}).waitFor();
     assert.equal(await page.locator('[name=llm_model]').inputValue(), 'changed-model');
     assert.equal(await page.locator('#credential-llm_api_key').inputValue(), '');
     await page.locator('#model-preset-name').fill('常用服务');
@@ -39,7 +39,10 @@ const assert = require('node:assert/strict');
     const baseUrl = page.locator('#credential-llm_base_url');
     await page.waitForFunction(() => document.querySelector('#credential-llm_base_url').value === 'http://localhost:11434/v1');
     await baseUrl.fill('http://localhost:11435/v1');
-    await navigateByClick(page.locator('#model-connection-form .button.primary'));
+    await Promise.all([
+      page.waitForResponse(resp => resp.url().endsWith('/settings/credentials') && resp.status() === 200),
+      page.locator('#model-connection-form .button.primary').click(),
+    ]);
     assert.equal(await page.locator('#model-preset-select').inputValue(), localPreset);
     assert.equal(await page.locator('#model-preset-select option').count(), 3);
     // Only the same name and model together count as a duplicate.
@@ -116,7 +119,14 @@ const assert = require('node:assert/strict');
     await page.getByText('关键词、概念组与种子论文', {exact: true}).click();
     await page.locator('[name=positive_keywords]').fill('test keyword');
     await page.getByText('关键词、概念组与种子论文', {exact: true}).click();
-    await navigateByClick(page.locator('.settings-save'));
+    const scrollBeforeSave = await page.evaluate(() => window.scrollY);
+    await Promise.all([
+      page.waitForResponse(resp => resp.url().endsWith('/settings/config') && resp.status() === 200),
+      page.locator('.settings-save').click(),
+    ]);
+    await page.getByText('全局设置已写入 config.yaml，检索与排序参数已写入当前研究方向档案。', {exact: true}).waitFor();
+    assert(Math.abs(await page.evaluate(() => window.scrollY) - scrollBeforeSave) < 5);
+    await page.reload();
     assert.equal(await page.locator('[name=positive_keywords]').inputValue(), 'test keyword');
     assert.equal(await page.locator('#discovery-provider').inputValue(), 'arxiv');
     assert.deepEqual(errors, []);

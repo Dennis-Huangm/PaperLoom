@@ -1,6 +1,31 @@
-/* Versions page controller: batch selection preview & submission dialog. */
+/* Versions page controller: policy save, batch selection preview & submission dialog. */
 (() => {
   const {requestJson, toast, jobs} = window.PaperLoom;
+
+  const policyForm = document.querySelector('form[action="/versions/policy"]');
+  policyForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = policyForm.querySelector('button[type="submit"]');
+    if (!button || button.disabled) return;
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.textContent = '正在保存…';
+    try {
+      const payload = await requestJson(policyForm.action, {method: 'POST', body: new FormData(policyForm)}, '保存自动同步策略失败');
+      const details = policyForm.closest('.version-policy');
+      const badge = details?.querySelector('.policy-state');
+      if (badge) {
+        badge.classList.toggle('is-enabled', Boolean(payload.enabled));
+        badge.textContent = payload.enabled ? '已启用' : '未启用';
+      }
+      toast(payload.message || '自动同步策略已保存。');
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  });
 
   const batchForm = document.querySelector('#version-batch-form');
   const batchDialog = document.querySelector('#batch-preview-dialog');

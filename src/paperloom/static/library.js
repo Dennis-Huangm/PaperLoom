@@ -14,8 +14,32 @@
   disclosure.install('.library-more');
 
   document.querySelectorAll('.library-remove-form').forEach((form) => {
-    form.addEventListener('submit', (event) => {
-      if (!window.confirm('从当前研究方向的文献库移出这篇论文？个人阅读记录和已生成报告会保留。')) event.preventDefault();
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!window.confirm('从当前研究方向的文献库移出这篇论文？个人阅读记录和已生成报告会保留。')) return;
+      const button = form.querySelector('button[type="submit"]');
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      try {
+        const payload = await requestJson(form.action, {method: 'POST', body: new FormData(form)}, '移出文献库失败');
+        const card = form.closest('.saved-paper-card');
+        const statusValue = card?.dataset.readingStatus;
+        card?.remove();
+        ['all', statusValue].filter(Boolean).forEach((key) => {
+          const counter = document.querySelector(`[data-library-count="${key}"]`);
+          if (counter) counter.textContent = String(Math.max(0, Number(counter.textContent) - 1));
+        });
+        const headingCount = document.querySelector('.library-list-heading strong');
+        if (headingCount) headingCount.textContent = String(Math.max(0, Number(headingCount.textContent) - 1));
+        if (!document.querySelector('.saved-library .saved-paper-card')) {
+          window.location.reload();
+          return;
+        }
+        toast(payload.message || '已从当前研究方向的文献库移出');
+      } catch (error) {
+        if (button) button.disabled = false;
+        toast(error.message);
+      }
     });
   });
 

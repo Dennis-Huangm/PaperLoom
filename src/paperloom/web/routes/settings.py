@@ -1,7 +1,7 @@
 """settings page adapters."""
 from __future__ import annotations
 
-from ...config import AppConfig
+from ...config import AppConfig, load_config
 from ...profiles.profiles import ProfileManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
@@ -26,6 +26,7 @@ from ...runtime.model_access.settings import (
     update_dotenv,
 )
 
+from ..http import wants_json
 from ..status import service_status
 
 
@@ -55,20 +56,21 @@ def register_routes(
         restart()
         return {"instance": instance}
 
+    def _obsidian_open_url(current: AppConfig, obsidian_connection: dict[str, Any]) -> str:
+        if not obsidian_connection.get("ready"):
+            return ""
+        vault_name = Path(str(obsidian_connection.get("vault") or "")).name
+        root = current.obsidian.root_folder.strip("./\\")
+        home = current.obsidian.home_folder.strip("./\\")
+        file_path = "/".join(part for part in (root, home, "Research Hub") if part)
+        return f"obsidian://open?vault={quote(vault_name)}&file={quote(file_path)}"
+
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, saved: str = "") -> HTMLResponse:
         current = current_config()
         zotero_connection = zotero_adapter.ZoteroClient(current.zotero, timeout=2.0).status()
         obsidian_connection = ObsidianExporter(current, project_root).status()
-        obsidian_open_url = ""
-        if obsidian_connection.get("ready"):
-            vault_name = Path(str(obsidian_connection.get("vault") or "")).name
-            root = current.obsidian.root_folder.strip("./\\")
-            home = current.obsidian.home_folder.strip("./\\")
-            file_path = "/".join(part for part in (root, home, "Research Hub") if part)
-            obsidian_open_url = (
-                f"obsidian://open?vault={quote(vault_name)}&file={quote(file_path)}"
-            )
+        obsidian_open_url = _obsidian_open_url(current, obsidian_connection)
         return templates.TemplateResponse(
             request,
             "settings.html",
@@ -88,7 +90,7 @@ def register_routes(
         )
 
     @app.post("/settings/config")
-    async def update_settings(request: Request) -> RedirectResponse:
+    async def update_settings(request: Request):
         form = dict(await request.form())
         current = current_config()
         form.setdefault("llm_model", current.llm.model)
@@ -121,6 +123,19 @@ def register_routes(
             profiles.save(profile)
         else:
             save_config_settings(config_path, {"discovery": discovery, "ranking": ranking})
+        if wants_json(request):
+            updated = load_config(config_path)
+            obsidian_connection = ObsidianExporter(updated, project_root).status()
+            return JSONResponse({
+                "ok": True,
+                "saved": "config",
+                "message": "全局设置已写入 config.yaml，检索与排序参数已写入当前研究方向档案。",
+                "obsidian": {
+                    "ready": bool(obsidian_connection.get("ready")),
+                    "detail": str(obsidian_connection.get("detail") or ""),
+                    "open_url": _obsidian_open_url(updated, obsidian_connection),
+                },
+            })
         return RedirectResponse("/settings?saved=config", status_code=status.HTTP_303_SEE_OTHER)
 
     @app.post("/settings/credentials/reveal", response_class=JSONResponse)
@@ -131,7 +146,7 @@ def register_routes(
         return JSONResponse({"value": os.getenv(item["env_name"], "")})
 
     @app.post("/settings/credentials")
-    async def update_credentials(request: Request) -> RedirectResponse:
+    async def update_credentials(request: Request):
         form = await request.form()
         current = current_config()
         updates: dict[str, str] = {}
@@ -157,6 +172,18 @@ def register_routes(
                 update_dotenv(project_root / ".env", updates, clear)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if wants_json(request):
+            updated = load_config(config_path)
+            return JSONResponse({
+                "ok": True,
+                "saved": "credentials",
+                "message": "模型与凭据已保存，新创建的任务立即生效。",
+                "model": updated.llm.model,
+                "credentials": [
+                    {"field": item["field"], "configured": bool(item["configured"])}
+                    for item in credential_specs(updated)
+                ],
+            })
         return RedirectResponse("/settings?saved=credentials", status_code=status.HTTP_303_SEE_OTHER)
 
     @app.post("/settings/model-presets")

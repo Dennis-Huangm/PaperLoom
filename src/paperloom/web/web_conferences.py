@@ -18,6 +18,7 @@ from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
 from ..utils import read_json, write_json
 from ..runtime.jobs.manager import JobContext
+from .http import wants_json
 
 
 def register_conference_routes(app, templates, context, current_config, jobs, output_root, project_root):
@@ -63,7 +64,7 @@ def register_conference_routes(app, templates, context, current_config, jobs, ou
             search_options={
                 'topic_mode': result.get('topic_mode', 'direction') if result else 'direction',
                 'topic': result.get('topic', '') if result and result.get('topic_mode') == 'custom' else '',
-                'max_candidates': result.get('max_candidates', 30) if result else 30,
+                'max_candidates': result.get('max_candidates', 60) if result else 60,
             }, saved=PaperLibraryStore(output_root, current.profile_id).all()))
 
     @app.post('/conferences/{search_id}/delete')
@@ -96,7 +97,7 @@ def register_conference_routes(app, templates, context, current_config, jobs, ou
             topic = str(form.get('topic', '')).strip()
             if len(topic) > 4000 or topic_mode == 'custom' and not topic:
                 raise ValueError('临时主题必须为 1–4000 字')
-            budget = int(str(form.get('max_candidates', '30')))
+            budget = int(str(form.get('max_candidates', '60')))
             if not 1 <= budget <= 5000:
                 raise ValueError('关联预算必须为 1–5000')
             discovery = replace(task.config.discovery, **scope, max_candidates=budget)
@@ -131,7 +132,7 @@ def register_conference_routes(app, templates, context, current_config, jobs, ou
                 ranked = selection.ranked
                 selected, rejected = selection.selected, selection.rejected
                 for name, state in result.sources.items():
-                    if state['status'] in {'failed', 'partial', 'truncated', 'unpublished'}:
+                    if state['status'] in {'failed', 'partial', 'unpublished'}:
                         task_warning(name, state.get('error') or '检索范围部分完成，请查看来源统计')
                 payload = {'search_id': search_id, 'profile_id': task.config.profile_id,
                     'created_at': datetime.now(timezone.utc).isoformat(), 'scope': scope, 'error': error,
@@ -157,4 +158,11 @@ def register_conference_routes(app, templates, context, current_config, jobs, ou
             raise HTTPException(404, '该论文不在本次检索结果中')
         paper = Paper.from_dict(snapshot)
         PaperLibraryStore(output_root, current.profile_id).add({'paper': paper.to_dict()}, current.profile_name)
+        if wants_json(request):
+            return JSONResponse({
+                'saved': True,
+                'arxiv_id': paper.arxiv_id,
+                'library_url': f'/library?q={paper.arxiv_id}',
+                'message': '已收藏到当前研究方向',
+            })
         return RedirectResponse(f'/conferences?search_id={result["search_id"]}&profile_id={current.profile_id}', status_code=303)

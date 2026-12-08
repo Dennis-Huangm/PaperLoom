@@ -18,7 +18,9 @@ const readJson = async (response, fallbackMessage = '') => {
 };
 
 const requestJson = async (url, options = {}, fallbackMessage = '') => {
-  const response = await scopedFetch(url, options);
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+  const response = await scopedFetch(url, {...options, headers});
   const payload = await readJson(response, fallbackMessage);
   if (!response.ok) {
     throw new Error(typeof payload.detail === 'string' && payload.detail ? payload.detail : (fallbackMessage || `请求失败（HTTP ${response.status}）`));

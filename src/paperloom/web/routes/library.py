@@ -14,6 +14,7 @@ from ...papers.feedback import FeedbackStore
 from ...papers.library import PaperLibraryStore
 from ...papers.reading_state import READING_STATUSES, ReadingConflict
 from ...papers.paper_data import base_id
+from ..http import wants_json
 from ...reports.report_store import iter_report_records
 from ..web_catalog import preferred_report_urls
 from ...runtime.model_access.settings import _list_field
@@ -187,7 +188,14 @@ def register_routes(
         )
 
     @app.post("/library/remove")
-    def remove_from_paper_library(arxiv_id: str = Form(...)) -> RedirectResponse:
+    def remove_from_paper_library(request: Request, arxiv_id: str = Form(...)):
         current = current_config()
-        PaperLibraryStore(output_root, current.profile_id).remove(base_id(arxiv_id.strip()))
+        aid = base_id(arxiv_id.strip())
+        PaperLibraryStore(output_root, current.profile_id).remove(aid)
+        if wants_json(request):
+            return JSONResponse({
+                "removed": True,
+                "arxiv_id": aid,
+                "message": "已从当前研究方向的文献库移出",
+            })
         return RedirectResponse("/library", status_code=status.HTTP_303_SEE_OTHER)
