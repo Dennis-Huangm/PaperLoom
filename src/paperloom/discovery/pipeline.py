@@ -31,7 +31,7 @@ from ..utils import read_json, write_json
 from ..reports.weekly import WeeklySynthesizer
 from ..versions.version_tracker import VersionTracker
 from ..papers.storage import recommendation_data_path, read_recommendations
-from ..runtime.jobs.task_runtime import task_progress, task_warning
+from ..runtime.jobs.task_runtime import task_progress, task_progress_span, task_warning
 
 
 class DailyPipeline:
@@ -53,7 +53,7 @@ class DailyPipeline:
             self.clients.close()
 
     def run(self, force: bool = False, demo: bool = False, deliver: bool = True) -> Path:
-        task_progress("正在检索候选论文…", 5)
+        task_progress("正在初始化每日推荐任务…", 3)
         now = datetime.now(ZoneInfo(self.config.timezone))
         date_label = now.date().isoformat()
         self._run_date = date_label
@@ -63,7 +63,7 @@ class DailyPipeline:
         run_dir.mkdir(parents=True, exist_ok=True)
 
         candidates = self._rank_candidates(run_dir, demo, force=force)
-        task_progress(f"候选检索完成，正在筛选 {len(candidates)} 篇论文…", 32)
+        task_progress(f"候选评估完成，正在筛选最终推荐名单（{len(candidates)} 篇候选）…", 68)
         selected, processed, state_path = self._select_candidates(candidates, force)
         self._save_selection_audit(run_dir, candidates, selected)
         discovery_result = getattr(self, "_discovery_result", None) if not demo else None
@@ -78,12 +78,13 @@ class DailyPipeline:
             raise RuntimeError(
                 "arXiv 不可用，alphaXiv 无符合日期、评分与历史过滤条件的候选，已阻止发布重复的空日报并保留已有结果"
             )
-        task_progress(f"已选出 {len(selected)} 篇论文，正在核验元数据…", 42)
+        task_progress(f"已选出 {len(selected)} 篇论文，正在核验元数据…", 70)
         verified_metadata = self._verify_selected(selected, demo)
         recommendations = self._recommendation_payload(selected, verified_metadata)
         if not demo:
-            task_progress("正在生成中文摘要…", 62)
-            localize_abstracts(self.config, self.output_root, recommendations)
+            task_progress("正在准备中文摘要与推荐依据…", 80)
+            with task_progress_span(80, 91):
+                localize_abstracts(self.config, self.output_root, recommendations)
             for paper, item in zip(selected, recommendations, strict=True):
                 snapshot = item["paper"]
                 path = self._discovery_paths.get(snapshot["arxiv_id"])
@@ -92,7 +93,7 @@ class DailyPipeline:
                         snapshot[key] = f"{snapshot.get(key, '')} {path}。".strip()
                     paper.recommendation_reason = snapshot["recommendation_reason"]
 
-        task_progress("正在生成推荐页面并保存结果…", 76)
+        task_progress("正在生成推荐页面并保存结果…", 92)
         digest_path = self._publish_digest(
             run_dir,
             date_label,
@@ -105,16 +106,18 @@ class DailyPipeline:
             demo=demo,
             deliver=deliver,
         )
-        task_progress("正在执行知识库等收尾同步…", 92)
+        task_progress("正在执行知识库等收尾同步…", 96)
         self._run_optional_integrations(
             now, date_label, run_dir,
             read_recommendations(self.output_root, date_label, self.config.profile_id), demo)
-        task_progress("推荐结果已生成，正在完成任务…", 98)
+        task_progress("推荐结果已生成，正在完成任务…", 99)
         return digest_path
 
     def _rank_candidates(self, run_dir: Path, demo: bool, force: bool = False):
         feedback_store = FeedbackStore(self.output_root, self.config.profile_id)
         preferences = feedback_store.state.snapshot()
+        if not demo and self.config.discovery.recent_library_enabled and preferences["library"]:
+            task_progress("正在归纳近期收藏关注点…", 5)
         self._recent_interest = RecentInterest() if demo else build_recent_interest(
             self.config, preferences["library"], self.clients.llm, self.output_root)
         if self._recent_interest.status in {"failed", "model_unavailable"}:
@@ -147,6 +150,10 @@ class DailyPipeline:
             else:
                 eligible.append(paper)
         candidates = prefilter_candidates(eligible, self.config.discovery.prefilter_count)
+        task_progress(
+            f"候选池共 {len(eligible)} 篇，已预筛前 {len(candidates)} 篇准备模型评估…",
+            46,
+        )
         candidate_ids = {paper.arxiv_id for paper in candidates}
         for paper in eligible:
             if paper.arxiv_id in candidate_ids:
@@ -154,13 +161,15 @@ class DailyPipeline:
             finish_explanation(paper)
             self._selection_audit.append({"paper": paper.to_dict(), "reasons": [{"reason": "超出预筛数量"}]})
         if new_plan:
-            candidates, rejected = evaluate_plan(candidates, self.config, self.clients.llm, self._interest_description())
+            with task_progress_span(48, 66):
+                candidates, rejected = evaluate_plan(candidates, self.config, self.clients.llm, self._interest_description())
             self._selection_audit.extend(rejected)
             if rejected:
                 task_warning("研究条件", f"{len(rejected)} 篇候选不满足或无法验证明确条件，已保留筛选依据。")
         elif self.config.ranking.llm_rerank and self.clients.llm.enabled:
             try:
-                self.clients.llm.rerank(candidates, self._interest_description())
+                with task_progress_span(48, 66):
+                    self.clients.llm.rerank(candidates, self._interest_description())
                 scored = sum(paper.llm_score is not None for paper in candidates)
                 if candidates and scored < len(candidates):
                     task_warning(
@@ -220,14 +229,20 @@ class DailyPipeline:
         excluded = set() if force else self._processed_ids()
         failure = None
         try:
-            self._discovery_result = service.discover(excluded,
-                                                     recent_interest=getattr(self, "_recent_interest", None))
+            task_progress("正在从文献来源检索候选论文…", 8)
+            with task_progress_span(8, 28):
+                self._discovery_result = service.discover(
+                    excluded,
+                    recent_interest=getattr(self, "_recent_interest", None),
+                )
         except DiscoveryError as exc:
             self._discovery_result = exc.discovery_result
             failure = exc
         if self.clients.llm.enabled:
+            task_progress("正在检查遗漏路线并执行主动补查…", 29)
             search = ActiveSearch(self.config, self.clients, self.output_root, overview=False)
-            explore_daily(search, self._discovery_result, self._interest_description(), excluded)
+            with task_progress_span(29, 44):
+                explore_daily(search, self._discovery_result, self._interest_description(), excluded)
             self._search_log, self._discovery_paths = search.log, search.paths
         write_json(manifest, {"profile_id": self.config.profile_id, **self._discovery_result.to_dict(),
                               "search_log": getattr(self, "_search_log", [])})
@@ -312,7 +327,7 @@ class DailyPipeline:
         for index, paper in enumerate(selected, start=1):
             task_progress(
                 f"正在核验元数据（{index}/{total}）：{paper.title[:36]}",
-                42 + round(18 * (index - 1) / max(total, 1)),
+                70 + round(9 * (index - 1) / max(total, 1)),
             )
             if demo:
                 metadata = VerifiedMetadata(

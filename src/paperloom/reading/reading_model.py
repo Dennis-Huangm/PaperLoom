@@ -38,7 +38,7 @@ def create_completion(client, update, checkpoint, **kwargs):
             return client.with_options(max_retries=0, timeout=60).chat.completions.create(**kwargs)
         except (APIConnectionError, APIStatusError) as exc:
             code = getattr(exc, 'status_code', None)
-            if attempt == 2 or (code is not None and code not in {408, 429, 500, 502, 503, 504}):
+            if attempt == 2 or (code is not None and code not in {408, 409, 429} and code < 500):
                 raise
             update(detail=f'模型服务暂时不可用，正在重试当前请求（{attempt + 1}/2）')
             # The user can stop during backoff; completed tools are never replayed.
@@ -56,7 +56,7 @@ def failure_message(exc):
     if isinstance(exc, ReadingResponseError):
         return str(exc)
     code = getattr(exc, 'status_code', None)
-    if code in {500, 502, 503, 504}:
+    if code is not None and code >= 500:
         return f'模型服务暂时不可用（HTTP {code}）。已保留查阅进度和部分回答，请稍后重试回答。'
     if code == 429:
         return '模型服务请求受限（HTTP 429）。请稍后重试，或检查服务额度。'
@@ -136,6 +136,7 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
     steps = []
     stalled_citations = 0
     recovering_empty_answer = False
+    retried_initial_empty = False
     question_index = len(messages) - 1
     # High-effort models can spend the final allowance on reasoning before writing any text.
     reserve = max_tokens // 2 if reasoning_effort == 'high' else min(1000, max_tokens // 3)
@@ -215,6 +216,11 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
             raise ReadingResponseError('模型在未启用工具时返回工具调用，请检查接口兼容性')
         if not calls:
             if not text.strip():
+                if not calls_used and not final and not reasoning and not retried_initial_empty and reason in {'stop', None}:
+                    retried_initial_empty = True
+                    remaining = max(1, remaining)
+                    update(detail='模型未返回内容，正在重试当前请求')
+                    continue
                 if calls_used and not final and reason in {None, 'length', 'stop', 'tool_calls'}:
                     # Spend only the reserved final allowance and retain the tool exchanges.
                     recovering_empty_answer = True

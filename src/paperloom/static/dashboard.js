@@ -243,7 +243,15 @@
       if (interest.query_terms?.length) line(`补充检索词：${interest.query_terms.join('、')}`);
       if (interest.cached) line('本次复用了相同方向与收藏样本的归纳结果。');
       for (const sample of interest.samples || []) line(`参考收藏：${sample.title || sample.arxiv_id} · ${sample.arxiv_id}`);
-      if (paper.discovery_routes?.length) line(`发现路径：${paper.discovery_routes.map(route => route === 'recent' ? '近期收藏定向搜索' : '基础搜索').join('、')}`);
+      if (paper.discovery_routes?.length) {
+        const routeLabels = [...new Set(paper.discovery_routes.map(route => {
+          if (route === 'recent') return '近期收藏定向搜索';
+          if (route === 'active') return '主动补查';
+          if (route === 'conference') return '会议回溯';
+          return '基础搜索';
+        }))];
+        line(`发现路径：${routeLabels.join('、')}`);
+      }
       line('以上记录属于本次推荐；之后新增或移除收藏不会改写历史依据。');
     };
 

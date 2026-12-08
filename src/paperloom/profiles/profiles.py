@@ -486,12 +486,30 @@ class ProfileGenerator:
     ) -> dict[str, Any]:
         if not self.clients.llm.enabled:
             return {}
-        reference_text = "\n\n".join(
-            f"arXiv:{item['arxiv_id']}\n标题：{item['title']}\n类别：{', '.join(item['categories'])}\n摘要：{item['abstract'][:1800]}"
-            for item in references
-        ) or "未提供参考论文"
+        per_ref_abstract = max(300, min(1800, 14000 // max(1, len(references))))
+        ref_blocks: list[str] = []
+        ref_chars = 0
+        for item in references:
+            block = (
+                f"arXiv:{item['arxiv_id']}\n"
+                f"标题：{item['title']}\n"
+                f"类别：{', '.join(item['categories'])}\n"
+                f"摘要：{item['abstract'][:per_ref_abstract]}"
+            )
+            if ref_blocks and ref_chars + len(block) > 15000:
+                block = (
+                    f"arXiv:{item['arxiv_id']}\n"
+                    f"标题：{item['title']}\n"
+                    f"类别：{', '.join(item['categories'])}\n"
+                    f"摘要：{item['abstract'][:240]}"
+                )
+            ref_blocks.append(block)
+            ref_chars += len(block) + 2
+        reference_text = "\n\n".join(ref_blocks) or "未提供参考论文"
         raw = self.clients.llm.chat(
-            "你是严谨的 AI 研究文献检索配置专家。只根据用户关键词和参考论文归纳研究方向，不得扩展成泛化的 AI 主题。",
+            "你是严谨的 AI 研究文献检索配置专家。只根据用户关键词和参考论文归纳研究方向，不得扩展成泛化的 AI 主题。\n"
+            "请生成适合 arXiv 每日检索的配置，只返回包含 profile_name、interest_description、arxiv_categories、"
+            "arxiv_query_terms、positive_keywords、negative_keywords、conditions、branches 的 JSON 对象。",
             f"""用户填写的暂定主题名称（仅作线索，需要重新概括）：{name}
 用户描述：{description or '未提供'}
 重点关键词：{', '.join(keywords)}

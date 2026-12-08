@@ -29,7 +29,7 @@ class DiscoveryConfig:
     interest_description: str = ""
     lookback_days: int = 2
     max_candidates: int = 300
-    prefilter_count: int = 30
+    prefilter_count: int = 48
     recommendation_count: int = 5
     min_score: float = 0.5
     arxiv_categories: list[str] = field(default_factory=lambda: ["cs.AI", "cs.LG"])

@@ -192,7 +192,14 @@ class WeeklySynthesizer:
             )
         if not self.clients.llm.enabled:
             return self._fallback_markdown(week_id, papers, feedback, library)
+        raw_excerpts: dict[int, str] = {}
+        for index, item in enumerate(papers, start=1):
+            if index <= 8:
+                raw_excerpts[index] = self._report_excerpt(item.get("paper") or {})
+        report_count = sum(1 for value in raw_excerpts.values() if value)
+        excerpt_cap = max(800, min(1800, 9000 // max(1, report_count))) if report_count else 0
         blocks: list[str] = []
+        evidence_chars = 0
         for index, item in enumerate(papers, start=1):
             task_checkpoint()
             paper = item.get("paper") or {}
@@ -204,9 +211,10 @@ class WeeklySynthesizer:
                 if arxiv_id in library
                 else feedback_item.get("label", "未标记")
             )
-            detailed = index <= 8
-            report_excerpt = self._report_excerpt(paper) if detailed else ""
-            blocks.append(
+            detailed = index <= 8 and evidence_chars < 17000
+            report_excerpt = raw_excerpts.get(index, "")[:excerpt_cap] if detailed and excerpt_cap else ""
+            abstract_text = str(paper.get("abstract") or "")[:800] if detailed else "见标题与推荐理由"
+            block = (
                 f"""[{index}] arXiv:{arxiv_id}
 修订版：{paper.get('version') or '未知'}
 标题：{paper.get('title', '')}
@@ -216,35 +224,46 @@ class WeeklySynthesizer:
 推荐分数：{paper.get('final_score', '')}
 推荐偏好：{preference}
 会议/期刊：{verified.get('venue') or '未核实'}
-推荐理由：{paper.get('recommendation_reason', '')}
-摘要：{str(paper.get('abstract') or '')[:1200] if detailed else '见标题与推荐理由'}
+推荐理由：{str(paper.get('recommendation_reason') or '')[:300]}
+摘要：{abstract_text}
 深读报告摘录：{report_excerpt or '无'}"""
             )
+            if evidence_chars + len(block) > 20000 and blocks:
+                block = (
+                    f"[{index}] arXiv:{arxiv_id} | 修订版：{paper.get('version') or '未知'} | "
+                    f"标题：{str(paper.get('title') or '')[:160]} | 偏好：{preference} | "
+                    f"理由：{str(paper.get('recommendation_reason') or '')[:180]}"
+                )
+            blocks.append(block)
+            evidence_chars += len(block) + 2
         evidence = "\n\n".join(blocks)
+        system_prompt = (
+            "你是严谨的 AI 科研周报编辑。只依据给定论文证据归纳，不得发明趋势、实验结论或论文关系。\n"
+            "严格使用以下六个二级标题组织中文 Markdown 周报：本周概览、主题与趋势、方法簇、结论分歧与证据、开放问题、本周必读。\n"
+            "要求：\n"
+            "1. 每个事实性判断都点名对应论文、arXiv ID 和给定修订版；\n"
+            "2. 区分论文明确结论与跨论文推断；\n"
+            "3. “本周必读”优先考虑用户加入文献库的论文，并降低已标记“不相关”的论文；\n"
+            "4. 使用 `[论文标题](https://arxiv.org/abs/IDv版本号)` 链接，未知版本不添加后缀；生成报告不等于用户读完，个人活动与论文事实分开；\n"
+            "5. 没有证据支持的分歧或趋势明确写“证据不足”。"
+        )
         try:
             return self.clients.llm.chat(
-                "你是严谨的 AI 科研周报编辑。只依据给定论文证据归纳，不得发明趋势、实验结论或论文关系。",
+                system_prompt,
                 f"""研究方向：{self.config.discovery.interest_description}
 周次：{week_id}
 
 论文证据：
 {evidence}
 
-请生成中文 Markdown 周报，严格使用以下结构：
+请严格使用以下结构生成中文 Markdown 周报：
 # {self.config.profile_name} · {week_id} 研究周报
 ## 本周概览
 ## 主题与趋势
 ## 方法簇
 ## 结论分歧与证据
 ## 开放问题
-## 本周必读
-
-要求：
-1. 每个事实性判断都点名对应论文、arXiv ID 和给定修订版；
-2. 区分论文明确结论与跨论文推断；
-3. “本周必读”优先考虑用户加入文献库的论文，并降低已标记“不相关”的论文；
-4. 使用 `[论文标题](https://arxiv.org/abs/IDv版本号)` 链接，未知版本不添加后缀；生成报告不等于用户读完，个人活动与论文事实分开；
-5. 没有证据支持的分歧或趋势明确写“证据不足”。""",
+## 本周必读""",
             )
         except Exception as exc:
             task_warning(

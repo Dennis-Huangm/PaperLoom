@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from ..config import AppConfig
+from ..papers.paper_data import base_id
 from ..runtime.model_access.llm import LLMClient
 from ..utils import extract_json_object, normalize_space, read_json, write_json
-from ..runtime.jobs.task_runtime import task_warning
+from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
 from ..reports.report_store import (
     StoredReport,
     iter_report_records,
@@ -24,6 +25,25 @@ from ..reports.summary_cleaning import clean_summary_text
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_VERSION = 3
+_LOCALIZE_BATCH_MAX_PAPERS = 8
+_LOCALIZE_BATCH_MAX_CHARS = 16_000
+_LOCALIZE_RETRY_MAX_PAPERS = 4
+_LOCALIZE_RETRY_MAX_CHARS = 10_000
+
+_LOCALIZE_SYSTEM_PROMPT = (
+    "你是严谨的 AI 论文阅读编辑。只依据提供的标题、摘要和研究兴趣写作，不得夸大贡献或补写结果。\n"
+    "请为输入中的每一篇论文分别生成“摘要精要”(`abstract_zh`)和“推荐依据”(`recommendation_detail`)，不得遗漏任何一篇。\n"
+    "要求：\n"
+    "1. `abstract_zh`：2-3 句、120-220 字，不逐句翻译；依次交代研究问题、核心方法和摘要中明确给出的关键结果。专有名词、指标和重要数值不得丢失。\n"
+    "2. `recommendation_detail`：2-3 句、100-180 字；明确说明它与研究方向的连接点、最值得关注的具体机制/证据，以及可能带来的研究启发。禁止使用“主题相关、值得阅读、具有重要意义”等空泛表述；不要重复“arXiv发现”等检索来源标签。\n"
+    "3. 摘要没有提供数值或局限时不要自行补充。两段文字都不要添加 PDF 页码、原文编号等定位引用，也不要输出 Markdown 分隔线。\n"
+    '4. 只返回 JSON：{"papers":[{"id":"原样复制输入中的 arXiv ID","abstract_zh":"摘要精要","recommendation_detail":"推荐依据"}]}。'
+)
+
+_LOCALIZE_PROMPT_TAIL = (
+    '\n\n请逐篇覆盖上面给出的全部论文，不要遗漏。只返回 JSON：'
+    '{"papers":[{"id":"arXiv ID","abstract_zh":"摘要精要","recommendation_detail":"推荐依据"}]}。'
+)
 
 
 def _cache_key(config: AppConfig, arxiv_id: str) -> str:
@@ -136,6 +156,106 @@ def _clip(value: str, maximum: int) -> str:
     return prefix.rstrip("，、：; ") + "…"
 
 
+def _paper_localization_block(paper: dict[str, Any]) -> str:
+    return (
+        f"ID: {paper.get('arxiv_id', '')}\n"
+        f"标题: {paper.get('title', '')}\n"
+        f"已有短理由: {paper.get('recommendation_reason') or '无'}\n"
+        f"英文摘要: {str(paper.get('abstract') or '')[:2600]}"
+    )
+
+
+def _localization_batches(
+    papers: list[dict[str, Any]],
+    *,
+    overhead_chars: int,
+    max_papers: int,
+    max_chars: int,
+) -> list[list[tuple[dict[str, Any], str]]]:
+    budget = max(4000, max_chars - overhead_chars)
+    batches: list[list[tuple[dict[str, Any], str]]] = []
+    current: list[tuple[dict[str, Any], str]] = []
+    size = 0
+    for paper in papers:
+        block = _paper_localization_block(paper)
+        block_len = len(block) + (2 if current else 0)
+        if current and (len(current) >= max_papers or size + block_len > budget):
+            batches.append(current)
+            current = []
+            size = 0
+            block_len = len(block)
+        current.append((paper, block))
+        size += block_len
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _resolve_batch_paper_id(
+    raw_id: Any,
+    expected_ids: set[str],
+    unique_base_ids: dict[str, str],
+) -> str:
+    candidate = str(raw_id or "").strip()
+    if not candidate:
+        return ""
+    if candidate in expected_ids:
+        return candidate
+    stripped = re.sub(r"(?i)^arxiv:\s*", "", candidate).strip()
+    if stripped in expected_ids:
+        return stripped
+    canonical = base_id(stripped)
+    if canonical in expected_ids:
+        return canonical
+    return unique_base_ids.get(canonical, "")
+
+
+def _request_localization_batch(
+    llm: LLMClient,
+    header: str,
+    batch: list[tuple[dict[str, Any], str]],
+) -> dict[str, dict[str, str]]:
+    task_checkpoint()
+    source = "\n\n".join(block for _, block in batch)
+    raw = llm.chat(
+        _LOCALIZE_SYSTEM_PROMPT,
+        f"{header}{source}{_LOCALIZE_PROMPT_TAIL}",
+        json_mode=True,
+    )
+    payload = extract_json_object(raw)
+    rows = payload.get("papers") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("模型未返回有效摘要列表")
+    expected_ids = {
+        str(paper.get("arxiv_id") or "")
+        for paper, _ in batch
+        if paper.get("arxiv_id")
+    }
+    base_counts: dict[str, list[str]] = {}
+    for aid in expected_ids:
+        base_counts.setdefault(base_id(aid), []).append(aid)
+    unique_base_ids = {
+        key: values[0] for key, values in base_counts.items() if len(values) == 1
+    }
+    parsed: dict[str, dict[str, str]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        matched_id = _resolve_batch_paper_id(item.get("id"), expected_ids, unique_base_ids)
+        if not matched_id:
+            continue
+        abstract_zh = _clip(clean_summary_text(str(item.get("abstract_zh") or "")), 220)
+        detail = _clip(
+            clean_summary_text(str(item.get("recommendation_detail") or "")), 180
+        )
+        if abstract_zh and detail:
+            parsed[matched_id] = {
+                "abstract_zh": abstract_zh,
+                "recommendation_detail": detail,
+            }
+    return parsed
+
+
 def localize_abstracts(
     config: AppConfig,
     output_root: Path,
@@ -185,54 +305,79 @@ def localize_abstracts(
     if generate and llm_missing:
         llm = LLMClient(config.llm)
         if llm.enabled:
-            source = "\n\n".join(
-                f"ID: {paper.get('arxiv_id', '')}\n标题: {paper.get('title', '')}\n已有短理由: {paper.get('recommendation_reason') or '无'}\n英文摘要: {str(paper.get('abstract') or '')[:2600]}"
-                for paper in llm_missing
+            header = (
+                f"研究方向：{config.profile_name}\n"
+                f"研究兴趣：{config.discovery.interest_description or '未单独描述'}\n"
+                f"重点关键词：{', '.join(config.discovery.positive_keywords) or '未配置'}\n\n"
+                "请为以下论文分别生成“摘要精要”和“推荐依据”。\n\n"
             )
+            overhead = len(header) + len(_LOCALIZE_PROMPT_TAIL)
+            batch_errors: list[Exception] = []
+            errored_ids: set[str] = set()
             try:
-                raw = llm.chat(
-                    "你是严谨的 AI 论文阅读编辑。只依据提供的标题、摘要和研究兴趣写作，不得夸大贡献或补写结果。",
-                    f"""研究方向：{config.profile_name}
-研究兴趣：{config.discovery.interest_description or '未单独描述'}
-重点关键词：{', '.join(config.discovery.positive_keywords) or '未配置'}
-
-请为以下论文分别生成“摘要精要”和“推荐依据”。
-
-{source}
-
-要求：
-1. `abstract_zh`：2-3 句、120-220 字，不逐句翻译；依次交代研究问题、核心方法和摘要中明确给出的关键结果。专有名词、指标和重要数值不得丢失。
-2. `recommendation_detail`：2-3 句、100-180 字；明确说明它与上述研究方向的连接点、最值得关注的具体机制/证据，以及可能带来的研究启发。禁止使用“主题相关、值得阅读、具有重要意义”等空泛表述；不要重复“arXiv发现”等检索来源标签。
-3. 摘要没有提供数值或局限时不要自行补充。两段文字都不要添加 PDF 页码、原文编号等定位引用，也不要输出 Markdown 分隔线。
-4. 只返回 JSON：{{"papers":[{{"id":"arXiv ID","abstract_zh":"摘要精要","recommendation_detail":"推荐依据"}}]}}。""",
-                    json_mode=True,
+                batches = _localization_batches(
+                    llm_missing,
+                    overhead_chars=overhead,
+                    max_papers=_LOCALIZE_BATCH_MAX_PAPERS,
+                    max_chars=_LOCALIZE_BATCH_MAX_CHARS,
                 )
-                payload = extract_json_object(raw)
-                translated = {
-                    str(item.get("id") or ""): {
-                        "abstract_zh": _clip(clean_summary_text(str(item.get("abstract_zh") or "")), 220),
-                        "recommendation_detail": _clip(
-                            clean_summary_text(str(item.get("recommendation_detail") or "")), 180
-                        ),
-                    }
-                    for item in payload.get("papers", [])
-                    if item.get("id")
-                    and item.get("abstract_zh")
-                    and item.get("recommendation_detail")
-                }
-                if len(translated) < len(llm_missing):
+                total_batches = max(1, len(batches))
+                for batch_index, batch in enumerate(batches, start=1):
+                    task_subprogress(
+                        f"正在生成中文摘要与推荐依据（第 {batch_index}/{total_batches} 批，共 {len(llm_missing)} 篇）…",
+                        round(85 * (batch_index - 1) / total_batches),
+                    )
+                    try:
+                        translated.update(_request_localization_batch(llm, header, batch))
+                    except Exception as exc:
+                        batch_errors.append(exc)
+                        errored_ids.update(
+                            str(paper.get("arxiv_id") or "")
+                            for paper, _ in batch
+                            if paper.get("arxiv_id")
+                        )
+
+                omitted = [
+                    paper
+                    for paper in llm_missing
+                    if str(paper.get("arxiv_id") or "") not in translated
+                    and str(paper.get("arxiv_id") or "") not in errored_ids
+                ]
+                if omitted:
+                    task_subprogress(f"正在补齐遗漏的 {len(omitted)} 篇中文摘要…", 92)
+                    for retry_batch in _localization_batches(
+                        omitted,
+                        overhead_chars=overhead,
+                        max_papers=_LOCALIZE_RETRY_MAX_PAPERS,
+                        max_chars=_LOCALIZE_RETRY_MAX_CHARS,
+                    ):
+                        try:
+                            translated.update(
+                                _request_localization_batch(llm, header, retry_batch)
+                            )
+                        except Exception as exc:
+                            batch_errors.append(exc)
+                task_subprogress("中文摘要生成完成", 100)
+
+                if not translated and batch_errors:
+                    first_error = batch_errors[0]
+                    task_warning(
+                        "LLM 摘要生成",
+                        "中文摘要和推荐依据生成失败，已使用原始摘要或关键词结果回退。"
+                        f"请检查 LLM Base URL、模型名和服务状态（{type(first_error).__name__}: {first_error}）。",
+                    )
+                elif len(translated) < len(llm_missing):
+                    detail_suffix = ""
+                    if batch_errors:
+                        first_error = batch_errors[0]
+                        detail_suffix = (
+                            f"（部分批次失败：{type(first_error).__name__}: {first_error}）"
+                        )
                     task_warning(
                         "LLM 摘要生成",
                         f"模型只返回了 {len(translated)}/{len(llm_missing)} 篇论文的有效摘要，"
-                        "缺失部分已使用抽取式结果回退。",
+                        f"缺失部分已使用抽取式结果回退{detail_suffix}。",
                     )
-            except Exception as exc:
-                task_warning(
-                    "LLM 摘要生成",
-                    "中文摘要和推荐依据生成失败，已使用原始摘要或关键词结果回退。"
-                    f"请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
-                )
-                translated = {}
             finally:
                 client = getattr(llm, "client", None)
                 if client is not None:

@@ -3,28 +3,81 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
+from ..papers.paper_data import base_id
 from ..profiles.profile_plan import HARD_KINDS
 from .arxiv_categories import ARXIV_CATEGORIES
 from .ranker import finish_explanation
-from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
+from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
 from ..utils import extract_json_object
 
 
-def _evaluation_batches(papers, character_budget):
+_EVALUATION_BATCH_MAX_PAPERS = 12
+_EVALUATION_PROMPT_BUDGET = 20000
+
+
+def _evaluation_batches(papers, character_budget, max_papers=_EVALUATION_BATCH_MAX_PAPERS):
     batch, size = [], 0
     for paper in papers:
         item = {"id": paper.arxiv_id, "title": paper.title, "abstract": paper.abstract[:4000],
                 "categories": paper.categories}
         length = len(json.dumps(item, ensure_ascii=False)) + 2
-        if batch and (len(batch) >= 20 or size + length > character_budget):
+        if batch and (len(batch) >= max_papers or size + length > character_budget):
             yield batch
             batch, size = [], 0
         batch.append(item)
         size += length
     if batch:
         yield batch
+
+
+def _resolve_judgment_id(raw_id: Any, ids: set[str], unique_base_ids: dict[str, str]) -> str:
+    if not isinstance(raw_id, str):
+        return ""
+    candidate = raw_id.strip()
+    if not candidate:
+        return ""
+    if candidate in ids:
+        return candidate
+    stripped = re.sub(r"(?i)^arxiv:\s*", "", candidate).strip()
+    if stripped in ids:
+        return stripped
+    canonical = base_id(stripped)
+    if canonical in ids:
+        return canonical
+    return unique_base_ids.get(canonical, "")
+
+
+def _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
+    task_checkpoint()
+    ids = {p["id"] for p in batch}
+    base_counts: dict[str, list[str]] = {}
+    for aid in ids:
+        base_counts.setdefault(base_id(aid), []).append(aid)
+    unique_base_ids = {key: values[0] for key, values in base_counts.items() if len(values) == 1}
+    prompt = instructions + json.dumps({**request, "papers": batch}, ensure_ascii=False)
+    try:
+        payload = extract_json_object(llm.chat("你是严谨的研究方向筛选助手。", prompt, json_mode=True))
+        rows = payload.get("papers") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("模型未返回有效论文判断")
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            matched_id = _resolve_judgment_id(item.get("id"), ids, unique_base_ids)
+            if matched_id:
+                if matched_id in by_id:
+                    by_id[matched_id] = {}  # Contradictory duplicates must not pass constraints.
+                else:
+                    by_id[matched_id] = item
+        return True
+    except Exception as exc:
+        error = f"条件判断不可用：{type(exc).__name__}: {exc}"
+        errors.update(dict.fromkeys(ids, error))
+        task_warning("研究条件", error)
+        return False
 
 
 def _model_judgments(papers, hard, config, llm, interest):
@@ -42,26 +95,27 @@ exclude 条件 satisfied 表示论文确实属于被排除主题，not_satisfied
 相关性 score 0–10：8–10 核心研究，6–7 有明确迁移机制的相邻工作，偏题不得高于5。
 只返回 JSON：{"papers":[{"id":"论文ID","score":8,"reason":"相关性说明","conditions":[{"id":"条件ID","verdict":"unknown","quote":"","reason":"缺少依据"}]}]}。
 数据："""
-    character_budget = 32000 - len(instructions) - len(json.dumps(request, ensure_ascii=False)) - 32
-    for batch in _evaluation_batches(papers, character_budget):
-        task_checkpoint()
-        ids = {p["id"] for p in batch}
-        prompt = instructions + json.dumps({**request, "papers": batch}, ensure_ascii=False)
-        try:
-            payload = extract_json_object(llm.chat("你是严谨的研究方向筛选助手。", prompt, json_mode=True))
-            rows = payload.get("papers") if isinstance(payload, dict) else None
-            if not isinstance(rows, list):
-                raise ValueError("模型未返回有效论文判断")
-            for item in rows:
-                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in ids:
-                    if item["id"] in by_id:
-                        by_id[item["id"]] = {}  # Contradictory duplicates must not pass constraints.
-                    else:
-                        by_id[item["id"]] = item
-        except Exception as exc:
-            error = f"条件判断不可用：{type(exc).__name__}: {exc}"
-            errors.update(dict.fromkeys(ids, error))
-            task_warning("研究条件", error)
+    character_budget = max(
+        4000,
+        _EVALUATION_PROMPT_BUDGET - len(instructions) - len(json.dumps(request, ensure_ascii=False)) - 32,
+    )
+    errored_ids: set[str] = set()
+    batches = list(_evaluation_batches(papers, character_budget))
+    total_batches = max(1, len(batches))
+    for batch_index, batch in enumerate(batches, start=1):
+        task_subprogress(
+            f"正在模型评估候选论文（第 {batch_index}/{total_batches} 批，共 {len(papers)} 篇）…",
+            round(85 * (batch_index - 1) / total_batches),
+        )
+        if not _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
+            errored_ids.update(p["id"] for p in batch)
+    omitted = [p for p in papers if p.arxiv_id not in by_id and p.arxiv_id not in errored_ids]
+    if omitted:
+        task_subprogress(f"正在补齐模型漏评的 {len(omitted)} 篇候选…", 90)
+        retry_budget = max(4000, min(character_budget, 12000))
+        for retry_batch in _evaluation_batches(omitted, retry_budget, max_papers=6):
+            _request_judgment_batch(retry_batch, request, instructions, llm, by_id, errors)
+    task_subprogress("模型候选评估完成", 100)
     return by_id, errors
 
 

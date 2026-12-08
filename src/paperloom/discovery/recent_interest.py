@@ -148,13 +148,63 @@ def build_recent_interest(config, library: dict, llm, output_root: Path) -> Rece
     return interest
 
 
+def _is_base_route(route: str) -> bool:
+    return route == "base" or route.startswith("base:")
+
+
+def _allocate_reserved_slots(counts: list[int], per_channel_cap: int, total_cap: int) -> list[int]:
+    """Allocate reserved prefilter slots fairly across supplemental channels within total_cap."""
+    desired = [min(count, per_channel_cap) for count in counts]
+    if sum(desired) <= total_cap:
+        return desired
+    allocated = [0] * len(desired)
+    remaining = total_cap
+    while remaining > 0:
+        progressed = False
+        for index, cap in enumerate(desired):
+            if remaining <= 0:
+                break
+            if allocated[index] < cap:
+                allocated[index] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+    return allocated
+
+
 def prefilter_candidates(papers: list, limit: int) -> list:
-    """Reserve up to one fifth of the pool for new, focused discoveries."""
-    focused = [p for p in papers if p.discovery_routes == ["recent"]]
-    focused_ids = {p.arxiv_id for p in focused}
-    base = [p for p in papers if p.arxiv_id not in focused_ids]
-    reserve = min(len(focused), limit // 5)
-    chosen = base[:limit - reserve] + focused[:reserve]
+    """Reserve bounded prefilter slots for recent-interest, active-search, and alphaXiv-only discoveries."""
+    recent = [p for p in papers if p.discovery_routes == ["recent"]]
+    recent_ids = {p.arxiv_id for p in recent}
+    active = [
+        p for p in papers
+        if "active" in p.discovery_routes
+        and not any(_is_base_route(route) for route in p.discovery_routes)
+        and p.arxiv_id not in recent_ids
+    ]
+    active_ids = {p.arxiv_id for p in active}
+    alphaxiv = [
+        p for p in papers
+        if p.discovery_sources == ["alphaxiv"]
+        and p.arxiv_id not in recent_ids
+        and p.arxiv_id not in active_ids
+    ]
+    alphaxiv_ids = {p.arxiv_id for p in alphaxiv}
+    reserved_ids = recent_ids | active_ids | alphaxiv_ids
+    base = [p for p in papers if p.arxiv_id not in reserved_ids]
+    recent_reserve, active_reserve, alphaxiv_reserve = _allocate_reserved_slots(
+        [len(recent), len(active), len(alphaxiv)],
+        per_channel_cap=limit // 5,
+        total_cap=limit // 2,
+    )
+    total_reserved = recent_reserve + active_reserve + alphaxiv_reserve
+    chosen = (
+        base[:max(0, limit - total_reserved)]
+        + recent[:recent_reserve]
+        + active[:active_reserve]
+        + alphaxiv[:alphaxiv_reserve]
+    )
     chosen_ids = {p.arxiv_id for p in chosen}
     chosen += [p for p in papers if p.arxiv_id not in chosen_ids][:max(0, limit - len(chosen))]
     chosen_ids = {p.arxiv_id for p in chosen}

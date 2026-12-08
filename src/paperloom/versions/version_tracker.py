@@ -208,19 +208,23 @@ class VersionTracker:
         if not self.clients.llm.enabled:
             return self._fallback_diff(title, arxiv_id, old_version, new_version, old_text, new_text)
         try:
+            old_sample = old_text[:10000]
+            new_sample = new_text[:10000]
             return self.clients.llm.chat(
-                "你是严谨的论文版本差异分析助手。只报告给定两个版本文本能够支持的变化，不得猜测作者动机。",
+                "你是严谨的论文版本差异分析助手。只报告给定两个版本文本能够支持的变化，不得猜测作者动机。\n"
+                "请输出中文 Markdown，包含以下二级标题：变化摘要、方法变化、实验与结果变化、结论与局限变化、对阅读与引用的影响。\n"
+                "每项注明“文本明确变化”或“分析推断”；证据不足时明确说明。",
                 f"""论文：{title}（arXiv:{arxiv_id}）
 旧版本：v{old_version}
 新版本：v{new_version}
 
 旧版关键章节：
-{old_text[:18000]}
+{old_sample}
 
 新版关键章节：
-{new_text[:18000]}
+{new_sample}
 
-请输出中文 Markdown：
+请严格按以下结构输出中文 Markdown：
 # {title} · v{old_version} → v{new_version}
 ## 变化摘要
 ## 方法变化
@@ -245,12 +249,13 @@ class VersionTracker:
         headings = re.compile(r"(?im)^\s*(abstract|introduction|method(?:ology)?|approach|experiment(?:s|al setup)?|results?|limitations?|conclusion)\s*$")
         matches = list(headings.finditer(text))
         if not matches:
-            return (text[:12000] + "\n...\n" + text[-5000:])[:18000]
+            return (text[:7000] + "\n...\n" + text[-3000:])[:10000]
+        per_section = max(900, min(2200, 10000 // max(1, len(matches))))
         sections: list[str] = []
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-            sections.append(text[match.start() : end][:3500])
-        return "\n\n".join(sections)[:18000]
+            sections.append(text[match.start() : end][:per_section])
+        return "\n\n".join(sections)[:10000]
 
     @staticmethod
     def _fallback_diff(

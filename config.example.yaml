@@ -16,7 +16,7 @@ discovery:
   recent_library_enabled: true
   lookback_days: 2
   max_candidates: 300
-  prefilter_count: 30
+  prefilter_count: 48
   recommendation_count: 5
   min_score: 0.5
   arxiv_categories:

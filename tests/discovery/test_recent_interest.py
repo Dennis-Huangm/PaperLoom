@@ -202,6 +202,49 @@ def test_prefilter_keeps_base_coverage_and_room_for_focused_candidates():
     assert prefilter_candidates(base + focused, 1) == base[:1]
 
 
+def test_prefilter_reserves_independent_slots_for_active_search_discoveries():
+    base = [paper(f"2609.0010{i}", discovery_routes=["base", "base:core"]) for i in range(10)]
+    base_and_active = [paper("2609.00199", discovery_routes=["base", "base:core", "active"])]
+    recent = [paper(f"2609.0020{i}", discovery_routes=["recent"]) for i in range(4)]
+    active = [paper(f"2609.0030{i}", discovery_routes=["active"]) for i in range(4)]
+    combined_active = [paper("2609.00399", discovery_routes=["recent", "active"])]
+
+    # With limit=10: up to 2 recent + up to 2 active-only, at least 6 base; preserves input order.
+    selected = prefilter_candidates(base + recent + active, 10)
+    assert selected == base[:6] + recent[:2] + active[:2]
+
+    # A paper already found by base does not consume the active-only reservation.
+    selected_with_overlap = prefilter_candidates(base_and_active + base + active, 10)
+    assert selected_with_overlap == base_and_active + base[:7] + active[:2]
+
+    # Unused recent slots flow back to the highest-scoring global candidates.
+    selected_no_recent = prefilter_candidates(base + active, 10)
+    assert selected_no_recent == base[:8] + active[:2]
+
+    # Conference/recent + active (without base) is eligible for the active slot once, never double-counted.
+    selected_combined = prefilter_candidates(base + recent[:1] + combined_active + active, 10)
+    assert selected_combined == base[:7] + recent[:1] + combined_active + active[:1]
+
+
+def test_prefilter_reserves_alphaxiv_semantic_slots_within_half_pool_cap():
+    base = [paper(f"2609.001{i:02d}", discovery_routes=["base", "base:core"], discovery_sources=["arxiv"]) for i in range(45)]
+    recent = [paper(f"2609.002{i:02d}", discovery_routes=["recent"], discovery_sources=["arxiv"]) for i in range(12)]
+    active = [paper(f"2609.003{i:02d}", discovery_routes=["active"], discovery_sources=["arxiv"]) for i in range(12)]
+    alphaxiv = [paper(f"2609.004{i:02d}", discovery_routes=["base"], discovery_sources=["alphaxiv"]) for i in range(12)]
+    dual = [paper("2609.00499", discovery_routes=["base"], discovery_sources=["arxiv", "alphaxiv"])]
+
+    # With limit=48 and all three supplemental channels full: 8 + 8 + 8 = 24 reserved, 24 base.
+    selected = prefilter_candidates(base + recent + active + alphaxiv, 48)
+    assert len(selected) == 48
+    assert selected == base[:24] + recent[:8] + active[:8] + alphaxiv[:8]
+
+    # Dual-source (arxiv + alphaxiv) stays in base and does not consume alphaXiv-only slots.
+    selected_dual = prefilter_candidates(dual + base + alphaxiv, 48)
+    assert len(selected_dual) == 48
+    assert dual[0] in selected_dual
+    assert sum(p in selected_dual for p in alphaxiv) == 9  # 48 // 5 = 9 when other channels empty.
+
+
 def test_rerank_uses_selected_direction_without_hardcoded_topic():
     prompts = []
     llm = SimpleNamespace(enabled=True, chat=lambda system, prompt, **kw: prompts.append(prompt) or '{"papers":[]}')

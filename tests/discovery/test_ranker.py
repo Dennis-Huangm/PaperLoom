@@ -54,3 +54,35 @@ def test_agentic_t2i_requires_both_concept_axes() -> None:
     generic_agent = make_paper("Database agent", "An LLM agent queries relational databases.")
     assert matched_concept_groups(direct, discovery) == 2
     assert matched_concept_groups(generic_agent, discovery) == 1
+
+
+def test_specific_domain_phrases_outrank_repeated_broad_words() -> None:
+    discovery = DiscoveryConfig(
+        arxiv_categories=["cs.AI"],
+        positive_keywords=[
+            "LLM",
+            "Agent",
+            "Discovery",
+            "AutoResearch",
+            "autoresearch",
+            "autonomous research agent",
+        ],
+    )
+    ranking = RankingConfig()
+    broad_spam = make_paper(
+        "LLM Agent Discovery",
+        "An LLM agent for discovery. LLM agent discovery with another LLM agent discovery.",
+    )
+    specific = make_paper(
+        "AutoResearch Systems",
+        "We build an autonomous research agent that performs autoresearch with iterative experiments.",
+    )
+    ranked = rank_papers([broad_spam, specific], discovery, ranking)
+    assert ranked[0] is specific
+    assert specific.lexical_score > broad_spam.lexical_score
+    # Case-duplicate keywords ("AutoResearch" vs "autoresearch") must not double-count.
+    assert specific.ranking_explanation["positive_keywords"] == [
+        "Agent",
+        "AutoResearch",
+        "autonomous research agent",
+    ]

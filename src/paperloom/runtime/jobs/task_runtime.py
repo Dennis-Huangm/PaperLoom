@@ -22,6 +22,9 @@ class TaskHooks:
 _CURRENT_HOOKS: ContextVar[TaskHooks | None] = ContextVar(
     "paperloom_task_hooks", default=None
 )
+_IN_PROGRESS_SPAN: ContextVar[bool] = ContextVar(
+    "paperloom_in_progress_span", default=False
+)
 
 
 @contextmanager
@@ -89,6 +92,48 @@ def task_subtask(label: str, start: float, end: float, on_progress=None) -> Iter
                       is_cancelled=parent.is_cancelled if parent else lambda: False)
     with bind_task_hooks(hooks):
         yield
+
+
+def task_subprogress(detail: str, percent: int | None = None) -> None:
+    """Emit fine-grained progress only when inside a parent task_progress_span."""
+    if _IN_PROGRESS_SPAN.get():
+        task_progress(detail, percent)
+    else:
+        task_checkpoint()
+
+
+@contextmanager
+def task_progress_span(start: float, end: float) -> Iterator[None]:
+    """Map child task_progress percentages into [start, end] without altering warnings or labels."""
+    parent = _CURRENT_HOOKS.get()
+    if parent is None:
+        yield
+        return
+    span_start = float(start)
+    span_end = float(end)
+    last_percent = round(span_start)
+
+    def progress(detail: str, percent: int | None) -> None:
+        nonlocal last_percent
+        if percent is not None:
+            clamped = max(0.0, min(100.0, float(percent)))
+            mapped = round(span_start + (span_end - span_start) * clamped / 100.0)
+            last_percent = max(last_percent, mapped)
+        parent.progress(detail, last_percent)
+
+    hooks = TaskHooks(
+        progress=progress,
+        warning=parent.warning,
+        is_cancelled=parent.is_cancelled,
+        checkpoint_data=parent.checkpoint_data,
+        commit=parent.commit,
+    )
+    span_token = _IN_PROGRESS_SPAN.set(True)
+    try:
+        with bind_task_hooks(hooks):
+            yield
+    finally:
+        _IN_PROGRESS_SPAN.reset(span_token)
 
 
 @contextmanager

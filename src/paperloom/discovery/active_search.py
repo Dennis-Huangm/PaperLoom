@@ -17,7 +17,7 @@ from .discovery import admit_candidates
 from ..config import AppConfig
 from ..papers.models import Paper
 from ..papers.paper_data import ARXIV_ID_RE, base_id, matches, merge_candidate
-from ..runtime.jobs.task_runtime import task_checkpoint
+from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress
 from ..sources.semantic_scholar import SEMANTIC_SCHOLAR_BASE, SemanticScholarTransport
 from ..utils import extract_json_object
 
@@ -66,10 +66,16 @@ class ActiveSearch:
     def plan(self, purpose, context):
         task_checkpoint()
         try:
+            context_json = json.dumps(context, ensure_ascii=False)
+            if len(context_json) > 15000:
+                context_json = context_json[:15000] + "…"
+            log_json = json.dumps(self.log[-6:], ensure_ascii=False)
+            if len(log_json) > 3000:
+                log_json = log_json[-3000:]
             raw = self.clients.llm.chat(
                 '你为论文研究选择下一步补查工具。' + self.instructions(),
-                purpose + '\n资料：' + json.dumps(context, ensure_ascii=False)
-                + '\n近期检索记录：' + json.dumps(self.log[-8:], ensure_ascii=False)
+                purpose + '\n资料：' + context_json
+                + '\n近期检索记录：' + log_json
                 + '\n材料足够时返回 {"actions":[]}。只返回 JSON。', json_mode=True)
             request = extract_json_object(raw)
             if not isinstance(request, dict) or not isinstance(request.get("actions"), list):
@@ -80,7 +86,7 @@ class ActiveSearch:
             return {}
 
     def inventory(self):
-        return [{"id": p.arxiv_id, "title": p.title[:220], "year": p.published.year if p.published else None}
+        return [{"id": p.arxiv_id, "title": p.title[:160], "year": p.published.year if p.published else None}
                 for p in self.papers.values()]
 
     def accept(self, paper: Paper) -> bool:
@@ -96,7 +102,7 @@ class ActiveSearch:
             self.revision += 1
         return True
 
-    def execute(self, request, *, limit, read=None, read_versions=None):
+    def execute(self, request, *, limit, read=None, read_versions=None, on_action=None):
         """Spend at most limit actions, including duplicates, empty results and failures."""
         actions = request.get("actions") if isinstance(request, dict) else None
         if not isinstance(actions, list):
@@ -126,6 +132,8 @@ class ActiveSearch:
             self.outcomes.append(outcome)
             row: dict[str, Any] = {"tool": tool, "query": query, "reason": reason}
             self.log.append(row)
+            if on_action is not None:
+                on_action(tool, query, reason)
             try:
                 if tool == "read" and read:
                     if passage:
@@ -234,19 +242,50 @@ def discovery_path(tool, query):
     return f"通过补查“{query}”找到"
 
 
+def _action_progress_label(tool: str, query: str) -> str:
+    short = query[:42]
+    if tool == "citations":
+        return f"沿引用 {short} 追查后续工作"
+    if tool == "references":
+        return f"沿 {short} 参考文献追查相关论文"
+    if tool == "title":
+        return f"按题名补查“{short}”"
+    if tool == "conference":
+        return f"按会议补查“{short}”"
+    if tool == "web":
+        return f"网页检索线索“{short}”"
+    return f"补查“{short}”"
+
+
 def explore_daily(search: ActiveSearch, result, interest, excluded):
     scope = search.config.discovery
     search.papers.update({base_id(p.arxiv_id): p for p in [*result.papers, *result.leads]})
     context = {"兴趣与条件": interest, "模式": scope.mode, "日期窗口天数": scope.lookback_days,
                "会议": scope.conferences, "会议年份": [scope.conference_year_from, scope.conference_year_to],
                "种子论文": scope.seed_papers, "目标篇数": scope.recommendation_count}
+    total_budget = max(1, search.remaining)
+    round_index = 0
+    actions_started = 0
+
+    def report_action(tool: str, query: str, _reason: str) -> None:
+        nonlocal actions_started
+        actions_started += 1
+        pct = min(92, round(15 + 75 * (actions_started - 1) / total_budget))
+        task_subprogress(
+            f"正在主动补查（{actions_started}/{total_budget}）：{_action_progress_label(tool, query)}…",
+            pct,
+        )
+
     while search.remaining:
+        round_index += 1
         before = search.revision
+        pct = min(85, round(10 + 75 * (total_budget - search.remaining) / total_budget))
+        task_subprogress(f"正在规划主动补查线索（第 {round_index} 轮）…", pct)
         inventory = search.inventory()
-        context["已取得候选及线索"] = inventory[:150] + inventory[150:][-30:]
+        context["已取得候选及线索"] = inventory[:70] + inventory[70:][-20:]
         request = search.plan("即使候选已够也检查重要路线或近期关注点是否遗漏。可从旧论文追查后续工作。"
                               "发现路径重复或进一步查找不太会改变名单时停止。", context)
-        outcomes = search.execute(request, limit=2)
+        outcomes = search.execute(request, limit=2, on_action=report_action)
         if not outcomes:
             break
         if search.revision == before and all(outcome.found for outcome in outcomes):
@@ -260,3 +299,4 @@ def explore_daily(search: ActiveSearch, result, interest, excluded):
         candidates.append(paper)
     admit_candidates(scope, result, candidates, datetime.now(timezone.utc).date())
     result.merged_count = max(result.merged_count, len(result.papers))
+    task_subprogress(f"主动补查完成，共扩展 {len(search.paths)} 篇线索论文", 100)
