@@ -116,15 +116,12 @@ def _sample_rewritten_draft() -> str:
 
 def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> None:
     calls: list[dict] = []
-    fact_draft = _sample_fact_draft()
     rewritten_draft = _sample_rewritten_draft()
 
     def chat(system: str, user: str, json_mode: bool = False, *, retry_on_error: bool = True, temperature: float | None = None) -> str:
         calls.append({"system": system, "user": user, "temperature": temperature})
         if len(calls) == 1:
-            return "片段笔记：发现自适应 Huber、渐进式 Q 混合与 Symlog；强基线仅增 0.6%。"
-        if len(calls) == 2:
-            return fact_draft
+            return "- 核心机制：发现自适应 Huber、渐进式 Q 混合与 Symlog；强基线仅增 0.6%。"
         return rewritten_draft
 
     llm = SimpleNamespace(enabled=True, chat=chat, client=None)
@@ -133,49 +130,66 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
     result = generator.compose(_sample_paper(), VerifiedMetadata(title=_sample_paper().title), parsed, [])
 
     assert isinstance(result, GeneratedReport)
-    assert len(calls) == 3  # 1 chunk + 1 fact draft + 1 readability rewrite
-    # Upstream chunk prompt explicitly requests concrete discoveries and credibility red flags.
+    # ADR 0016: 1 single-pass compact FactDossier extraction + 1 sole prose writing stage (2 calls total).
+    assert len(calls) == 2
     assert "发现" in CHUNK_SYSTEM or "机制" in CHUNK_SYSTEM
     assert "基线" in calls[0]["user"] or "疑点" in calls[0]["user"] or "方差" in calls[0]["user"]
-    # Stage 1 omits direction-specific recommendation scores; Stage 2 forbids personal-direction framing.
+    # Stage 2 omits direction-specific recommendation scores and enforces universal reviewer perspective.
     assert "## 推荐信息" not in calls[1]["user"]
-    assert "通用研究者与审稿人视角" in calls[2]["user"]
+    assert "通用研究者与审稿人视角" in calls[1]["user"]
     # Stage 1 runs at default low temperature; Stage 2 runs at elevated readability temperature.
-    assert calls[1]["temperature"] is None
-    assert calls[2]["temperature"] is not None and calls[2]["temperature"] >= 0.3
-    # Stage 2 sees the fact draft, not raw chunk dumps.
-    assert "本文提出 RLDiscover" in calls[2]["user"]
-    assert "片段笔记" not in calls[2]["user"]
-    # GeneratedReport preserves both rewritten draft and raw fact draft.
-    assert result.fact_draft == fact_draft
+    assert calls[0]["temperature"] is None
+    assert calls[1]["temperature"] is not None and calls[1]["temperature"] >= 0.3
+    # Stage 2 receives the compact FactDossier (tagged with DOSSIER_MARKER).
+    assert "<!-- paperloom-fact-dossier:v1 -->" in calls[1]["user"]
+    assert "自适应 Huber" in calls[1]["user"]
+    # GeneratedReport preserves both final prose draft and compact fact dossier.
+    assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
     assert result.draft == rewritten_draft
     assert "论文速记卡" in str(result)
     assert REPORT_SECTION_ORDER[-1] == "论文速记卡"
 
 
-@pytest.mark.parametrize("bad_rewrite", ["error", "empty", "missing_sections", "missing_table_slot", "missing_figure_group"])
-def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path: Path, bad_rewrite: str) -> None:
-    fact_draft = _sample_fact_draft()
-    warnings: list[tuple[str, str]] = []
-
+def test_stage2_runtime_error_propagates_and_preserves_stage1_checkpoint(tmp_path: Path) -> None:
     def chat(system: str, user: str, **kwargs) -> str:
         if user.startswith("这是论文第"):
-            return "片段笔记：核心内容。"
-        if "待改写的事实底稿" in user:
-            if bad_rewrite == "error":
-                raise RuntimeError("temporary rewrite failure")
-            if bad_rewrite == "empty":
-                return "   "
-            if bad_rewrite == "missing_table_slot":
-                return fact_draft.replace("[[表格:table-1|折叠]]", "")
-            if bad_rewrite == "missing_figure_group":
-                return fact_draft.replace(":::实验图组 2\n:::", "")
-            return "# Title\n\n## 一句话总结\n只剩一句话，丢失了核心方法与关键结果。"
-        return fact_draft
+            return "- 核心机制：PCE 与 PPE 协同演化。"
+        raise RuntimeError("temporary rewrite failure")
 
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
     paper = _sample_paper()
     parsed = ParsedPaper("Paper text", ["Paper text"])
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    with bind_report_checkpoint(checkpoint), pytest.raises(RuntimeError, match="temporary rewrite failure"):
+        ReportGenerator(llm, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
+    assert (checkpoint.root / "chunk-1.json").is_file()
+    assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
+
+
+@pytest.mark.parametrize("bad_rewrite", ["empty", "missing_sections", "missing_table_slot", "missing_figure_group"])
+def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path: Path, bad_rewrite: str) -> None:
+    rewritten_valid = _sample_rewritten_draft()
+    warnings: list[tuple[str, str]] = []
+
+    def chat(system: str, user: str, **kwargs) -> str:
+        if user.startswith("这是论文第"):
+            return (
+                "- 核心机制：PCE 与 PPE。\n\n"
+                "### Table 1: 主结果\n| M | S |\n|---|---|\n| A | 91.2 |\n"
+            )
+        if bad_rewrite == "empty":
+            return "   "
+        if bad_rewrite == "missing_table_slot":
+            return rewritten_valid.replace("[[表格:table-1|折叠]]", "")
+        if bad_rewrite == "missing_figure_group":
+            return rewritten_valid.replace(":::实验图组 2\n:::", "")
+        return "# Title\n\n## 一句话总结\n只剩一句话，丢失了核心方法与关键结果。"
+
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    paper = _sample_paper()
+    parsed = ParsedPaper("Paper text", ["Paper text"])
+    exp_fig = FigureCandidate(path=tmp_path / "exp2.png", page=1, caption="Figure 2: Results", role="experiment", section="Experiments")
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
     llm = SimpleNamespace(enabled=True, chat=chat, client=None)
     generator = ReportGenerator(llm, config.llm)
@@ -185,12 +199,14 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path:
             paper,
             VerifiedMetadata(title=paper.title),
             parsed,
-            [],
+            [exp_fig],
         )
 
     assert isinstance(result, GeneratedReport)
-    assert result.draft == fact_draft
-    assert result.fact_draft == fact_draft
+    assert "## 核心方法" in result.draft
+    assert "紧凑事实底稿与冻结原表兜底展示" in result.draft
+    assert "已核验" not in result.draft
+    assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
     assert any("精读改写" in stage for stage, _ in warnings)
     # Rejected rewrites must never be cached as completed checkpoint steps.
     assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
@@ -201,7 +217,6 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
     config.llm.max_chunk_chars = 10000
     config.llm.analysis_workers = 1
-    fact_draft = _sample_fact_draft()
     rewritten_draft = _sample_rewritten_draft()
     paper = _sample_paper()
     parsed = ParsedPaper("Short full text", ["Short full text"])
@@ -216,23 +231,20 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
     def failing_chat(system: str, user: str, **kwargs) -> str:
         if user.startswith("这是论文第"):
             calls.append("chunk")
-            return "chunk note"
-        if "待改写的事实底稿" in user:
-            calls.append("rewrite")
-            raise ReportOutputError("精读改写达到输出上限，请调整报告输出上限后继续全文分析。")
-        calls.append("fact")
-        return fact_draft
+            return "- 紧凑事实档案：PCE 与 PPE。"
+        calls.append("rewrite")
+        raise ReportOutputError("精读改写达到输出上限，请调整报告输出上限后继续全文分析。")
 
     llm = SimpleNamespace(enabled=True, chat=failing_chat, client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
     with bind_report_checkpoint(checkpoint), pytest.raises(ReportOutputError, match="精读改写"):
         ReportGenerator(llm, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
 
-    assert calls == ["chunk", "fact", "rewrite"]
+    assert calls == ["chunk", "rewrite"]
     assert checkpoint.state["report_ready"] is False
-    assert (checkpoint.root / "report.json").is_file()
+    assert (checkpoint.root / "chunk-1.json").is_file()
     assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
 
-    # Resume with higher limit: chunks and fact draft are reused; only rewrite runs.
+    # Resume with higher limit: Stage 1 extraction is reused; only Stage 2 prose writing runs.
     calls.clear()
     config.llm.report_output_limit = 65536
     restored = ReportCheckpoint(config.output_dir, config, paper, {"id": checkpoint.root.name})
@@ -250,7 +262,7 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
     assert restored.state["report_ready"] is True
     assert read_json(restored.root / f"{REWRITE_STAGE}.json")["finish_reason"] == "stop"
     assert result.draft == rewritten_draft
-    assert result.fact_draft == fact_draft
+    assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
 
 
 def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_path: Path) -> None:

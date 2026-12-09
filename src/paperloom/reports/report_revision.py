@@ -20,7 +20,7 @@ from ..utils import atomic_write_text, read_json, write_json
 from .evidence import attach_evidence
 from .report import accept_rewritten_draft, finalize_report_structure, normalize_report_title
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
-from .report_figures import experiment_block, expand_experiment_groups, figure_number
+from .report_figures import experiment_block, expand_experiment_groups, figure_cues, figure_number
 from .report_metadata import protect_metadata
 from .report_citations import strip_tokens
 from .report_publication import assemble_report, figure_record, figure_source_pdf, saved_figures, save_report_files
@@ -77,11 +77,21 @@ def _rewrite_from_draft(folder, paper, payload, clients):
     fact_draft = source_path.read_text(encoding="utf-8")
     catalogue = ReportTables.from_dict(read_json(tables_path, {}))
     figures = saved_figures(folder, "method")[1] + saved_figures(folder, "experiment")[1]
+    verified_data = dict(payload.get("verified") or {})
+    verified_data["authors"] = [Author(**a) for a in verified_data.get("authors", [])]
+    verified = VerifiedMetadata(**verified_data) if verified_data else None
     task_progress("正在基于已保存底稿进行精读改写…", 45)
-    rewritten = clients.reporter.rewrite_for_readability(
-        fact_draft, paper, tables=catalogue, figures=figures
-    )
-    if not accept_rewritten_draft(fact_draft, rewritten):
+    rewrite_fn = clients.reporter.rewrite_for_readability
+    kwargs = {"tables": catalogue, "figures": figures}
+    import inspect
+    try:
+        params = inspect.signature(rewrite_fn).parameters
+        if "metadata" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            kwargs["metadata"] = verified
+    except (TypeError, ValueError):
+        pass
+    rewritten = rewrite_fn(fact_draft, paper, **kwargs)
+    if not accept_rewritten_draft(fact_draft, rewritten, tables=catalogue, figure_cues=figure_cues(figures)):
         raise ValueError("精读改写结果不完整，未发布修订副本；原报告保持不变。")
     rewritten = normalize_report_title(rewritten, paper.title)
     atomic_write_text(fact_path, fact_draft)

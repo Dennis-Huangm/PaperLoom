@@ -81,16 +81,35 @@ def test_generation_survives_optional_table_organization_failure(monkeypatch, fa
         monkeypatch.setattr(ReportTables, 'from_notes', Mock(side_effect=ValueError('broken import')))
     if failure == 'table_render':
         monkeypatch.setattr(ReportTables, 'render', Mock(side_effect=ValueError('broken presentation')))
-    note = '### Table 1: 中文结果\n| Model | Score |\n|---|---|\n| A | 91.2 |'
-    draft = '# Paper\n\n## 关键结果\n\n分析结论 91.2。\n\n[[表格:table-1]]'
+    # Duplicate Table 1 entries trigger optional semantic table organization under ADR 0016.
+    note = (
+        '### Table 1: 中文结果\n| Model | Score |\n|---|---|\n| A | 91.2 |\n\n'
+        '### Table 1: 中文结果（重复摘录）\n| Model | Score |\n|---|---|\n| A | 91.2 |'
+    )
+    draft = (
+        '# Paper\n\n'
+        '## 研究问题与背景\n背景。\n\n'
+        '## 核心方法\n方法。\n\n'
+        '## 实验设置\n设置。\n\n'
+        '## 关键结果\n\n分析结论 91.2。\n\n[[表格:table-1]]\n\n'
+        '## 局限性\n局限。'
+    )
     if failure == 'table_import':
-        draft = draft.replace('[[表格:table-1]]', note)
-    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, RuntimeError("optional editor unavailable"), draft, draft]))
+        draft = draft.replace('[[表格:table-1]]', '### Table 1: 中文结果\n| Model | Score |\n|---|---|\n| A | 91.2 |')
+
+    def chat(system, user, **kwargs):
+        if user.startswith('这是论文第'):
+            return note
+        if kwargs.get('json_mode') or '表格归并计划' in user or 'tables' in system.lower():
+            raise RuntimeError('optional editor unavailable')
+        return draft
+
+    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=chat))
     generator = ReportGenerator(llm, LLMConfig())
     result = generator.generate(Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
                                 VerifiedMetadata(), ParsedPaper(note, [note]), [])
     assert '分析结论 91.2' in result and '| A | 91.2 |' in result
-    assert llm.chat.call_count == 4
+    assert llm.chat.call_count == 3
     retired.assert_not_called()
 
 

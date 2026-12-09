@@ -1,13 +1,16 @@
 """Deterministic, page-bound source spans for model references, not entailment."""
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
 import hashlib
 import json
 import re
+from typing import Any, Sequence
 import unicodedata
-from collections import deque
 
 from ..papers.models import ParsedPaper
+from ..utils import normalize_space
 
 
 SPAN_VERSION = 1
@@ -166,7 +169,7 @@ def span_batches(spans: dict[str, dict], count: int) -> list[list[dict]]:
     Parser Markdown may differ from page text. Both are retained, without
     pretending that a Markdown offset corresponds to a PDF page offset.
     """
-    batches = [[] for _ in range(count)]
+    batches: list[list[dict]] = [[] for _ in range(count)]
     total = sum(len(s["quote"]) for s in spans.values())
     used = 0
     for span in spans.values():
@@ -210,7 +213,7 @@ def cited_span_material(notes: list[str], spans: dict[str, dict]) -> tuple[list[
         formula_groups.append(keys('\n\n'.join(p for p in paragraphs
             if re.search(r"\\\[|\$\$|\\(?:frac|sqrt)\b", p))))
     allocate(formula_groups, 16000)
-    page_groups = {}
+    page_groups: dict[int, list[str]] = {}
     for note in notes:
         for key in keys(note):
             page_groups.setdefault(spans[key]["page"], []).append(key)
@@ -219,3 +222,368 @@ def cited_span_material(notes: list[str], spans: dict[str, dict]) -> tuple[list[
         return match[0] if match[1].strip() in selected else ''
     # Present source material in document order regardless of selection order.
     return [ID_TOKEN.sub(keep, note) for note in notes], span_material([spans[k] for k in spans if k in selected])
+
+
+TABLE_CAPTION = re.compile(
+    r"(?:\b(?=Table\s+\d+\s*[:：])|^[ \t]*)Table\s+(\d+)\s*[:：.]\s*([^\r\n]*)",
+    re.I | re.M,
+)
+
+
+def source_table_inventory(parsed: ParsedPaper | None) -> list[dict[str, Any]]:
+    """List PDF table captions with physical pages, independent of model notes."""
+    found: dict[int, dict[str, Any]] = {}
+    for page, content in enumerate(parsed.page_texts if parsed else [], 1):
+        for match in TABLE_CAPTION.finditer(content):
+            number = int(match[1])
+            found.setdefault(
+                number,
+                {
+                    "number": number,
+                    "page": page,
+                    "title": " ".join(match[2].split())[:160],
+                    "kind": (
+                        "visual"
+                        if re.search(r"qualitative\s+(?:examples|results)|定性(?:示例|样例)", match[2], re.I)
+                        else "matrix"
+                    ),
+                },
+            )
+    return [found[number] for number in sorted(found)]
+
+
+def table_pages_for_text(chunk: str, inventory: Sequence[dict[str, Any]]) -> list[int]:
+    """Return sorted physical pages for tables explicitly captioned in chunk."""
+    numbers = {
+        int(match[1])
+        for match in re.finditer(r"(?im)^(?:#{1,6}\s*)?Table\s+(\d+)\s*[:：.]", chunk)
+    }
+    return sorted({int(item["page"]) for item in inventory if item.get("number") in numbers})
+
+
+_ANCHOR_ID_TOKEN = re.compile(
+    r"\[?\[证据ID:\s*(P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*)\s*\]?\]"
+)
+_GROUPED_ANCHOR_BLOCK = re.compile(
+    r"\[\s*(\[证据ID:\s*P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*\s*\](?:\s*[,，、]\s*\[证据ID:\s*P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*\s*\])+)\s*\]"
+)
+_BARE_ANCHOR_TOKEN = re.compile(
+    r"(?<![\[\\])\[(P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*)\](?![\](:\[])"
+)
+
+
+def _segment_page_text(page: str, *, target_nfkc: int = 420, max_nfkc: int = 550) -> list[tuple[int, int, bool]]:
+    """Partition one physical page into contiguous non-overlapping segments matching exact_span bounds."""
+    if not page:
+        return []
+    weights = [
+        0 if ch.isspace() else len(re.sub(r"\s+", "", unicodedata.normalize("NFKC", ch)))
+        for ch in page
+    ]
+    n = len(page)
+    segments: list[tuple[int, int, bool, int]] = []  # (start, end, anchored, nfkc_count)
+    start = 0
+    while start < n:
+        cursor = start
+        count = 0
+        soft_end = start
+        while cursor < n and count < max_nfkc and (cursor - start) < 3400:
+            count += weights[cursor]
+            cursor += 1
+            if count >= target_nfkc and soft_end == start:
+                soft_end = cursor
+        end = cursor
+        if end < n:
+            search_lo = start + max(1, (end - start) // 2)
+            # Prefer paragraph, then line, then whitespace boundary inside [search_lo, end].
+            split = page.rfind("\n\n", search_lo, end)
+            if split > start:
+                end = split + 2
+            else:
+                split = page.rfind("\n", search_lo, end)
+                if split > start:
+                    end = split + 1
+                elif soft_end > start:
+                    split = page.rfind(" ", search_lo, end)
+                    if split > start:
+                        end = split + 1
+            count = sum(weights[start:end])
+        if count < 20:
+            if segments and segments[-1][2] and (segments[-1][3] + count) <= 580 and (end - segments[-1][0]) <= 3800:
+                prev_start, _, _, prev_count = segments[-1]
+                segments[-1] = (prev_start, end, True, prev_count + count)
+            else:
+                segments.append((start, end, False, count))
+        else:
+            segments.append((start, end, True, count))
+        start = end
+    return [(s, e, anchored) for s, e, anchored, _ in segments]
+
+
+def split_text_preserving_tables(text: str, max_chars: int) -> list[str]:
+    size = max(4000, max_chars)
+    table_ranges: list[tuple[int, int]] = []
+    for match in re.finditer(r"(?m)^\|[^\n]*(?:\n\|[^\n]*)+\n?", text):
+        start = match.start()
+        prefix = text[:start].rstrip()
+        paragraph_start = prefix.rfind("\n\n") + 2
+        if re.match(r"(?:#{1,6}\s*)?(?:Table\s+\d+|表\s*\d+)\s*[:：.]", prefix[paragraph_start:], re.I):
+            start = paragraph_start
+        table_ranges.append((start, match.end()))
+    chunks: list[str] = []
+    cursor = 0
+    while cursor < len(text):
+        end = min(cursor + size, len(text))
+        if end < len(text):
+            boundary = text.rfind("\n\n", cursor + size // 2, end)
+            if boundary > cursor:
+                end = boundary
+        for start, finish in table_ranges:
+            if start <= end < finish and end > start:
+                end = start if start > cursor else finish
+                break
+        chunks.append(text[cursor:end])
+        cursor = end
+    return chunks or [""]
+
+
+def source_supplement(parsed: ParsedPaper | None) -> str:
+    """Pass bounded original front matter and URL contexts past lossy notes."""
+    if parsed is None or (not parsed.page_texts and not (parsed.text or "").strip()):
+        return "无补充原文。"
+    front = parsed.page_texts[0] if parsed.page_texts else parsed.text
+    front = front[:5000]
+    blocks = ["首页原文节选（可能截断；作者自述不等于外部核验）：\n" + front]
+    texts = [*parsed.page_texts, parsed.text]
+    seen: set[str] = set()
+    for text in texts:
+        for match in re.finditer(r"https?://[^\s<>]+", text):
+            start = max(0, match.start() - 100)
+            end = min(len(text), match.end() + 220)
+            excerpt = text[start:end].strip()
+            key = normalize_space(excerpt)
+            if not key or key in seen or excerpt in front:
+                continue
+            seen.add(key)
+            blocks.append("链接附近原文（可能属于参考文献，需判断归属）：\n" + excerpt[:500])
+            if len(seen) == 12:
+                return "\n\n".join(blocks)
+    return "\n\n".join(blocks)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceShard:
+    index: int
+    total: int
+    prompt_text: str
+    page_range: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceMaterial:
+    """In-process module packaging parsed PDF text into non-duplicated shards with compact anchors."""
+
+    shards: tuple[SourceShard, ...]
+    table_inventory: tuple[dict[str, Any], ...]
+    front_supplement: str
+    parser: str
+    page_texts: tuple[str, ...]
+    anchor_map: dict[str, str]
+    _parsed: ParsedPaper | None = None
+
+    @classmethod
+    def build(cls, parsed: ParsedPaper | None, *, max_shard_chars: int = 100_000) -> SourceMaterial:
+        if parsed is None or not (parsed.text or "").strip():
+            return cls(
+                shards=(),
+                table_inventory=(),
+                front_supplement="无补充原文。",
+                parser=parsed.parser if parsed else "pymupdf",
+                page_texts=(),
+                anchor_map={},
+                _parsed=parsed,
+            )
+        limit = max(4000, int(max_shard_chars))
+        pages = list(parsed.page_texts or [])
+        digest = _page_digest(pages)[:24] if pages else ""
+        try:
+            inventory: tuple[dict[str, Any], ...] = tuple(source_table_inventory(parsed))
+        except Exception:
+            inventory = ()
+        anchor_map: dict[str, str] = {}
+        rendered_pages: list[str] = []
+        rendered_units: list[tuple[int, str]] = []  # (page_num, line_block)
+
+        for page_num, page in enumerate(pages, start=1):
+            segs = _segment_page_text(page)
+            header = f"=== PDF 第 {page_num} 页 ==="
+            parts: list[str] = [header]
+            seg_idx = 0
+            page_entries: list[str] = []
+            for start, end, anchored in segs:
+                snippet = page[start:end]
+                if anchored:
+                    seg_idx += 1
+                    tag = f"P{page_num}-S{seg_idx}"
+                    canonical = f"Q1-{digest}-{page_num}-{start}-{end}"
+                    anchor_map[tag] = canonical
+                    entry = f"[{tag}] {snippet}"
+                else:
+                    entry = snippet
+                parts.append(entry)
+                page_entries.append(entry)
+            full_page = "\n".join(parts)
+            rendered_pages.append(full_page)
+            if len(full_page) <= limit:
+                rendered_units.append((page_num, full_page))
+            else:
+                # Split oversized single pages along anchored segment boundaries.
+                sub_parts: list[str] = [header]
+                sub_len = len(header)
+                for entry in page_entries:
+                    if len(sub_parts) > 1 and (sub_len + len(entry) + 1) > limit:
+                        rendered_units.append((page_num, "\n".join(sub_parts)))
+                        sub_parts = [header]
+                        sub_len = len(header)
+                    sub_parts.append(entry)
+                    sub_len += len(entry) + 1
+                if len(sub_parts) > 1 or not page_entries:
+                    rendered_units.append((page_num, "\n".join(sub_parts)))
+
+        # Single lossless stream for pymupdf when page_texts genuinely matches parsed.text.
+        page_chars = sum(len(p) for p in pages)
+        text_body_len = len(re.sub(r"\[第 \d+ 页\]\n?", "", parsed.text).strip())
+        use_single_page_stream = (
+            bool(rendered_units)
+            and parsed.parser != "docling"
+            and text_body_len > 0
+            and text_body_len * 0.75 <= page_chars <= text_body_len * 1.25 + 200
+        )
+
+        shards: list[SourceShard] = []
+        if use_single_page_stream:
+            grouped: list[tuple[list[str], int, int]] = []
+            cur_units: list[str] = []
+            cur_len = 0
+            cur_start = rendered_units[0][0]
+            cur_end = cur_start
+            for page_num, unit_text in rendered_units:
+                if cur_units and (cur_len + len(unit_text) + 2) > limit:
+                    grouped.append((cur_units, cur_start, cur_end))
+                    cur_units = []
+                    cur_len = 0
+                    cur_start = page_num
+                cur_units.append(unit_text)
+                cur_len += len(unit_text) + 2
+                cur_end = page_num
+            if cur_units:
+                grouped.append((cur_units, cur_start, cur_end))
+            total = len(grouped)
+            for idx, (chunk_units, p_start, p_end) in enumerate(grouped, start=1):
+                shards.append(
+                    SourceShard(
+                        index=idx,
+                        total=total,
+                        prompt_text="\n\n".join(chunk_units),
+                        page_range=(p_start, p_end),
+                    )
+                )
+        else:
+            raw_chunks = split_text_preserving_tables(parsed.text, limit)
+            total = len(raw_chunks)
+            page_count = len(rendered_pages)
+            for idx, chunk in enumerate(raw_chunks, start=1):
+                if page_count:
+                    p_start = max(1, ((idx - 1) * page_count) // total + 1)
+                    p_end = max(p_start, (idx * page_count) // total)
+                    extra_pages = [
+                        p for p in table_pages_for_text(chunk, inventory) if 1 <= p <= page_count
+                    ]
+                    aligned_nums = sorted(set(range(p_start, p_end + 1)) | set(extra_pages))
+                    anchor_block = "\n\n".join(rendered_pages[p - 1] for p in aligned_nums)
+                    # Keep aligned anchor context bounded without duplicating the whole paper.
+                    if len(anchor_block) > limit:
+                        anchor_block = anchor_block[:limit]
+                    prompt_text = (
+                        f"{chunk}\n\n"
+                        f"=== 对应物理页原文与短锚点（仅供表格核对与 [[证据ID:P页-S段]] 引用）===\n"
+                        f"{anchor_block}"
+                    )
+                    page_range = (aligned_nums[0], aligned_nums[-1])
+                else:
+                    prompt_text = chunk
+                    page_range = (0, 0)
+                shards.append(
+                    SourceShard(
+                        index=idx,
+                        total=total,
+                        prompt_text=prompt_text,
+                        page_range=page_range,
+                    )
+                )
+
+        return cls(
+            shards=tuple(shards),
+            table_inventory=inventory,
+            front_supplement=source_supplement(parsed),
+            parser=parsed.parser,
+            page_texts=tuple(pages),
+            anchor_map=anchor_map,
+            _parsed=parsed,
+        )
+
+    def resolve_citations(self, text: str) -> str:
+        """Deterministically expand compact [P3-S4] anchors into canonical Q1 IDs and ground legacy quotes."""
+        if not text:
+            return text
+        anchor_map = self.anchor_map
+
+        def expand_list(raw_list: str) -> str:
+            tags = [item.strip() for item in re.split(r"[,，、]", raw_list) if item.strip()]
+            resolved = [f"[[证据ID:{anchor_map[tag]}]]" for tag in tags if tag in anchor_map]
+            return " ".join(resolved)
+
+        # Protect fenced code blocks from anchor rewriting.
+        parts: list[str] = []
+        fenced = False
+        buf: list[str] = []
+
+        def flush_prose(lines: list[str]) -> str:
+            chunk = "".join(lines)
+            chunk = _GROUPED_ANCHOR_BLOCK.sub(
+                lambda m: " ".join(
+                    f"[[{item.strip().strip('[]')}]]"
+                    for item in re.findall(r"\[证据ID:[^\]]+\]", m[1])
+                ),
+                chunk,
+            )
+            chunk = _ANCHOR_ID_TOKEN.sub(lambda m: expand_list(m[1]), chunk)
+            chunk = _BARE_ANCHOR_TOKEN.sub(lambda m: expand_list(m[1]) or m[0], chunk)
+            return chunk
+
+        for line in text.splitlines(keepends=True):
+            if re.match(r"^ {0,3}(?:`{3,}|~{3,})", line):
+                if not fenced:
+                    if buf:
+                        parts.append(flush_prose(buf))
+                        buf.clear()
+                    fenced = True
+                    parts.append(line)
+                else:
+                    fenced = False
+                    parts.append(line)
+            elif fenced:
+                parts.append(line)
+            else:
+                buf.append(line)
+        if buf:
+            parts.append(flush_prose(buf))
+        resolved_text = "".join(parts)
+        resolved_text = normalize_grouped_source_ids(resolved_text)
+        if self._parsed is not None and "[[证据:" in resolved_text:
+            try:
+                grounded, _, _ = ground_note_quotes([resolved_text], self._parsed, {})
+                resolved_text = grounded[0]
+            except Exception:
+                pass
+        return resolved_text

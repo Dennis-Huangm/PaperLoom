@@ -53,13 +53,15 @@ llm:
   api_key_env: LLM_API_KEY
   base_url_env: LLM_BASE_URL
   temperature: 0.1
-  max_chunk_chars: 18000
+  max_chunk_chars: 100000
   # Read inactivity timeout per attempt; transport + compatibility share 2 attempts.
   request_timeout_seconds: 600
   # Concurrent figure/chunk analysis tasks per report (positive integer; 1 = serial).
-  analysis_workers: 2
+  analysis_workers: 4
   # 完整阅读报告的正文分片、表格整理和最终整合。留空使用模型服务默认值。
   report_output_limit: null
+  # 可选：为方法图与实验图解读单独指定模型预设 ID；留空沿用当前主模型。
+  figure_model_preset_id: ""
 
 metadata:
   openalex_email: your-email@example.com

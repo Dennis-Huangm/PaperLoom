@@ -134,13 +134,39 @@ class ModelPresets:
             save_config_settings(self.config_path, {"model_presets": entries})
             return entry["name"]
 
+    def resolve_endpoint(self, preset_id: str):
+        """Resolve a saved model preset into a ModelEndpoint, or None if unavailable."""
+        preset_id = str(preset_id or "").strip()
+        if not preset_id or not self.config_path.is_file():
+            return None
+        from .llm import ModelEndpoint
+
+        try:
+            entry = self._find(self._entries(), preset_id)
+            model, key, url = self._values(entry)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not key and not url:
+            return None
+        raw_limit = entry.get("report_output_limit")
+        output_limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else None
+        return ModelEndpoint(
+            model=model,
+            api_key=key,
+            base_url=url,
+            report_output_limit=output_limit,
+        )
+
     def delete(self, preset_id: str) -> None:
         with settings_transaction(self.config_path.parent):
             settings = self._settings()
             entries = settings.get("model_presets", [])
             entries.remove(self._find(entries, preset_id))
-            changes = {"model_presets": entries}
+            changes: dict = {"model_presets": entries}
             if settings.get("active_model_preset_id") == preset_id:
                 changes["active_model_preset_id"] = None
+            llm_settings = settings.get("llm")
+            if isinstance(llm_settings, dict) and llm_settings.get("figure_model_preset_id") == preset_id:
+                changes["llm"] = {"figure_model_preset_id": ""}
             save_config_settings(self.config_path, changes)
             update_dotenv(self.env_path, {}, set(self._env_names(preset_id)))

@@ -136,19 +136,22 @@ def test_long_first_page_cannot_crowd_out_table_on_next_page_of_same_note():
 @pytest.mark.parametrize('marker', ['[[证据ID:{key}]]', '[{key}]'])
 def test_production_generation_carries_ids_into_final_report_and_protects_names(marker):
     parsed = ParsedPaper(SOURCE, [SOURCE])
-    key = next(iter(source_spans(parsed)))
     calls = []
     def chat(system, user):
         calls.append(user)
         if len(calls) == 1:
-            return 'GPT-4o mini MSE 8526 ' + marker.format(key=key)
-        if len(calls) == 2:
-            assert key in user and 'GPT-4o mini 0.9040 0.8058 8526 14' in user
-            assert f'"id": "{key}"' in user
-        return '# Wrong title\n\n| 字段 | 内容 |\n| --- | --- |\n| 作者 | Marek K駆lcík |\n| 机构 | Masaryk University |\n\n## 关键结果\nGPT-4o mini MSE 8526 ' + marker.format(key=key)
+            assert '[P1-S1]' in user
+            return 'GPT-4o mini MSE 8526 ' + marker.format(key='P1-S1')
+        key = re.search(r'Q1-[a-f0-9]{24}-\d+-\d+-\d+', user)[0]
+        return (
+            '# Wrong title\n\n| 字段 | 内容 |\n| --- | --- |\n'
+            '| 作者 | Marek K駆lcík |\n| 机构 | Masaryk University |\n\n'
+            '## 研究问题与背景\n背景。\n\n## 核心方法\n方法。\n\n## 实验设置\n设置。\n\n'
+            '## 关键结果\nGPT-4o mini MSE 8526 ' + marker.format(key=key) + '\n\n## 局限性\n局限。'
+        )
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
     final, evidence = attach_evidence(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert 'Marek Kadlčík' in final and 'K駆lcík' not in final
     assert '机构（论文摘录，未核实） | Masaryk University' in final
     assert final.startswith('# VectorEdits')
@@ -183,18 +186,22 @@ def test_page_only_source_changes_invalidate_checkpoint_prompts(tmp_path):
     from paperloom.config import AppConfig
     from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint
     config = AppConfig(output_dir=str(tmp_path), profile_id='test')
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value='# Paper\n\n## 核心方法\nBody'), client=None)
+    valid_report = (
+        '# Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nBody\n\n'
+        '## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。'
+    )
+    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=valid_report), client=None)
     generator = ReportGenerator(llm, config.llm)
     checkpoint = ReportCheckpoint(tmp_path, config, paper())
     with bind_report_checkpoint(checkpoint):
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE]), None)
-        assert llm.chat.call_count == 3
+        assert llm.chat.call_count == 2
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE]), None)
-        assert llm.chat.call_count == 3
+        assert llm.chat.call_count == 2
         # Parser Markdown is identical, but changed physical-page text must not
         # reuse a chunk response carrying IDs from the former page snapshot.
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE + ' changed']), None)
-        assert llm.chat.call_count >= 4
+        assert llm.chat.call_count >= 3
 
 
 def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
@@ -214,8 +221,13 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
     parser = PDFParser(config.pdf)
     import re
     def chat(system, user):
-        key = re.search(r'S1-[a-f0-9]{24}-\d+-\d+-\d+', user)[0]
-        return f'# Paper\n\n## 关键结果\nMSE 8526 [[证据ID:{key}]]'
+        if '[P1-S1]' in user:
+            return '- 核心结果：MSE 8526 [[证据ID:P1-S1]]'
+        key = re.search(r'Q1-[a-f0-9]{24}-\d+-\d+-\d+', user)[0]
+        return (
+            '# Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\n方法。\n\n'
+            f'## 实验设置\n设置。\n\n## 关键结果\nMSE 8526 [[证据ID:{key}]]\n\n## 局限性\n局限。'
+        )
     llm = SimpleNamespace(enabled=True, chat=chat)
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, config.llm), parser=parser,
                               verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata()),
@@ -225,11 +237,11 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
     for p in papers:
         result = DailyPipeline(config, tmp_path, clients=clients)._process_paper(p, tmp_path / 'run/2026-09-25', False, local_pdf=source)
         evidence = read_json(result.report_path.with_name('evidence.json'))
-        assert evidence['citations'][0]['source_id'].startswith('S1-')
+        assert evidence['citations'][0]['source_id'].startswith('Q1-')
         assert evidence['source_spans']['cited'] == 1
     snapshot = ComparisonService(config, tmp_path, clients=SimpleNamespace(llm=None)).prepare(['2506.15903v1', '2502.19453v1'])
     for entry in snapshot['sources']:
         quotes = [q for q in entry['evidence'] if q['kind'] == 'quote']
         assert len(quotes) == 1 and quotes[0]['page'] == 1 and '8526' in quotes[0]['text']
-        assert quotes[0]['source_id'].startswith('S1-') and quotes[0]['start'] == 0
+        assert quotes[0]['source_id'].startswith('Q1-') and quotes[0]['start'] == 0
         assert len(quotes[0]['text_sha256']) == 64

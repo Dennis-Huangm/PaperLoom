@@ -35,7 +35,9 @@ class PaperVersionSync:
         self.config, self.project_root = config, project_root
         output = Path(config.output_dir)
         self.output_root = (output if output.is_absolute() else project_root / output).resolve()
-        self.clients = clients if clients is not None else ResearchClients(config)
+        self.clients = (
+            clients if clients is not None else ResearchClients(config, project_root=project_root)
+        )
         self._owns_clients = clients is None
 
     def __enter__(self):

@@ -22,7 +22,7 @@ def test_primary_front_matter_and_wrapped_resource_survive_lossy_chunk_notes():
     parsed = ParsedPaper(front, [front], total_pages=1)
     ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(
         paper, VerifiedMetadata(), parsed, None)
-    assert len(prompts) == 3
+    assert len(prompts) == 2
     synthesis = prompts[1][1]
     assert front.strip() in synthesis
     assert "- arXiv 类别：cs.LG" in synthesis

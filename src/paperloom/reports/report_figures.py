@@ -1,11 +1,147 @@
 """Experiment figure slots keep illustrations beside the discussion that owns them."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from html import escape
 import re
+from typing import Literal
 
-from ..papers.models import FigureCandidate
+from ..papers.models import FigureCandidate, Paper, ParsedPaper
+from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
+from ..runtime.model_access.llm import (
+    ModelGateway,
+    ModelRequest,
+    VISION_MAX_TOKENS,
+    build_figure_prompt,
+)
+from ..runtime.model_access.model_budget import ModelBudgetExceeded
+from ..utils import normalize_space
+from .report_checkpoint import CheckpointWriteError, file_digest
+
+
+FIGURE_READING_VERSION = "figure-reading-v5"
+
+
+@dataclass(frozen=True, slots=True)
+class FigureCue:
+    """Caption and placement cue only; statically excludes vision explanations."""
+
+    number: int
+    role: Literal["method", "experiment"]
+    caption: str
+    section: str = ""
+
+    @property
+    def is_numbered_experiment(self) -> bool:
+        return self.role == "experiment" and self.number < 10_000
+
+
+def figure_cues(figures: list[FigureCandidate]) -> tuple[FigureCue, ...]:
+    return tuple(
+        FigureCue(
+            number=figure_number(figure),
+            role="experiment" if figure.role == "experiment" else "method",
+            caption=figure.caption,
+            section=figure.section,
+        )
+        for figure in figures
+    )
+
+
+def _valid_figure_reading(text: str, caption: str) -> bool:
+    cleaned = text.strip()
+    return bool(cleaned and cleaned != caption and re.search(r"[一-鿿]", cleaned))
+
+
+def read_figure(
+    index: int,
+    paper: Paper,
+    figure: FigureCandidate,
+    parsed: ParsedPaper | None,
+    gateway: ModelGateway,
+) -> None:
+    """Populate figure.explanation via ModelGateway (visual first, then text fallback)."""
+    experiment = figure.role == "experiment"
+    if experiment and figure.review_signature and figure.explanation:
+        return
+    if not experiment and _valid_figure_reading(figure.explanation, figure.caption):
+        return
+    context = ""
+    if parsed and experiment:
+        if 0 < figure.page <= len(parsed.page_texts):
+            context = parsed.page_texts[figure.page - 1][:10000]
+        else:
+            context = "\n".join(
+                page for page in parsed.page_texts if figure.caption[:30] in normalize_space(page)
+            )[:10000]
+    figure.explanation = ""
+    figure.explanation_basis = ""
+    image_salt = file_digest(figure.path) if figure.image_available and figure.path.is_file() else "missing"
+    figure_role: Literal["method", "experiment"] = "experiment" if experiment else "method"
+    modes: tuple[Literal["visual", "text"], ...] = ("visual", "text") if figure.image_available else ("text",)
+    def _accept_reading(text: str, cap: str = figure.caption) -> bool:
+        return _valid_figure_reading(text, cap)
+
+    vision_identity = gateway.endpoint_identity("vision") if figure.image_available else None
+    requests: list[tuple[Literal["visual", "text"], ModelRequest]] = []
+    for mode in modes:
+        stage = f"figure-{index}" if mode == "visual" else f"figure-{index}-text"
+        system, prompt = build_figure_prompt(
+            paper.title,
+            paper.abstract,
+            figure.caption,
+            figure_role=figure_role,
+            mode=mode,
+            context=context,
+        )
+        salt: tuple[object, ...] = (
+            (FIGURE_READING_VERSION, image_salt, figure_role, mode, vision_identity)
+            if mode == "text" and vision_identity is not None
+            else (FIGURE_READING_VERSION, image_salt, figure_role, mode)
+        )
+        requests.append(
+            (
+                mode,
+                ModelRequest(
+                    role="vision" if mode == "visual" else "extraction",
+                    system=system,
+                    user=prompt,
+                    image_path=figure.path if mode == "visual" else None,
+                    max_tokens=VISION_MAX_TOKENS,
+                    stage=stage,
+                    cache_key=stage,
+                    cache_salt=salt,
+                    accept=_accept_reading,
+                    legacy_figure_args=(
+                        (figure.path, paper.title, paper.abstract, figure.caption, figure_role, context)
+                        if mode == "visual"
+                        else None
+                    ),
+                ),
+            )
+        )
+    cached_lookup = getattr(gateway, "cached_text", None)
+    if callable(cached_lookup):
+        for mode, request in requests:
+            hit = cached_lookup(request)
+            if isinstance(hit, str) and _valid_figure_reading(hit, figure.caption):
+                figure.explanation, figure.explanation_basis = hit.strip(), mode
+                return
+    for mode, request in requests:
+        task_checkpoint()
+        try:
+            response = gateway.complete(request)
+            text = response.text.strip()
+            if not _valid_figure_reading(text, figure.caption):
+                raise ValueError("missing Chinese figure reading")
+        except (CheckpointWriteError, ModelBudgetExceeded):
+            raise
+        except Exception as exc:
+            if mode == modes[-1]:
+                task_warning("LLM 图片解读", f"图示解读未完成，已保留原文图注（{type(exc).__name__}）。")
+            continue
+        figure.explanation, figure.explanation_basis = text, mode
+        return
 
 
 def figure_number(figure: FigureCandidate) -> int:

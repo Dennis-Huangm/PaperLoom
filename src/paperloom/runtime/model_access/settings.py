@@ -61,6 +61,13 @@ def _env_name(form: Any, name: str) -> str:
     return value
 
 
+def _preset_id_value(form: Any, name: str) -> str:
+    value = str(form.get(name, "")).strip()
+    if value and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+        raise ValueError(f"{name} 不是有效的模型配置 ID")
+    return value
+
+
 def build_config_update(form: Any) -> dict[str, Any]:
     provider = str(form.get("discovery_provider", DiscoveryConfig().provider)).strip()
     if provider not in {"auto", "arxiv", "hybrid"}:
@@ -181,7 +188,17 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "api_key_env": _env_name(form, "llm_api_key_env"),
             "base_url_env": _env_name(form, "llm_base_url_env"),
             "temperature": _float_value(form, "llm_temperature", 0, 2),
-            "max_chunk_chars": _int_value(form, "max_chunk_chars", 4000, 100000),
+            "max_chunk_chars": _int_value(form, "max_chunk_chars", 4000, 200000),
+            **(
+                {"analysis_workers": _int_value(form, "analysis_workers", 1, 16)}
+                if "analysis_workers" in form
+                else {}
+            ),
+            **(
+                {"figure_model_preset_id": _preset_id_value(form, "figure_model_preset_id")}
+                if "figure_model_preset_id" in form
+                else {}
+            ),
         },
         "metadata": {
             "openalex_email": str(form.get("openalex_email", "")).strip(),

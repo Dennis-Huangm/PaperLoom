@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+import hashlib
+import inspect
 import json
 import logging
 import math
 import mimetypes
-import re
-import time
-from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+import re
+from threading import Lock
+import time
+from typing import Any, Callable, Literal, Protocol
 
 import httpx
 from openai import APIConnectionError, APIError, APIStatusError, OpenAI
@@ -19,30 +26,168 @@ from pydantic import ValidationError
 from ...config import LLMConfig
 from ...papers.models import Paper
 from ...papers.paper_data import base_id
+from ...utils import env, extract_json_object, normalize_space
+from ..jobs.task_runtime import task_checkpoint, task_subprogress
 from .model_budget import current_model_budget
 from .model_connection import connection_address, verify_report_connection
-from ...utils import env, extract_json_object
-from ..jobs.task_runtime import task_checkpoint, task_subprogress
-from ...reports.report_checkpoint import REWRITE_STAGE, TABLE_ORGANIZATION_STAGE, current_report_checkpoint, current_request_stage, report_text_stage
 
 
 logger = logging.getLogger(__name__)
+
+ModelRole = Literal["general", "vision", "extraction", "table_org", "writing"]
+REPORT_TEXT_ROLES = frozenset({"extraction", "table_org", "writing"})
+LOW_REASONING_ROLES = frozenset({"vision", "extraction", "table_org"})
+VISION_MAX_TOKENS = 4096
+
+AttemptCallback = Callable[[dict[str, Any]], None]
 
 
 class ReportOutputError(RuntimeError):
     """The report step did not receive a complete answer."""
 
 
-def _is_streaming_report_stage(stage: str) -> bool:
-    return stage in {"report", REWRITE_STAGE}
+@dataclass(frozen=True, slots=True)
+class ModelEndpoint:
+    model: str
+    api_key: str
+    base_url: str
+    report_output_limit: int | None = None
 
 
-def _report_stage_label(stage: str) -> str:
-    if stage == TABLE_ORGANIZATION_STAGE:
+@dataclass(frozen=True, slots=True)
+class ModelRequest:
+    role: ModelRole
+    system: str
+    user: str
+    image_path: Path | None = None
+    json_mode: bool = False
+    temperature: float | None = None
+    retry_on_error: bool = True
+    stream: bool | None = None
+    max_tokens: int | None = None
+    reasoning_effort: str | None = "auto"
+    stage: str = ""
+    cache_key: str = ""
+    cache_salt: tuple[Any, ...] = ()
+    accept: Callable[[str], bool] | None = None
+    legacy_figure_args: tuple[Any, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelResponse:
+    text: str
+    finish_reason: str | None
+    completion_tokens: int | None = None
+    streamed: bool = False
+    elapsed_seconds: float = 0.0
+    from_cache: bool = False
+
+
+class ModelGateway(Protocol):
+    @property
+    def enabled(self) -> bool: ...
+
+    def complete(
+        self,
+        request: ModelRequest,
+        *,
+        on_attempt: AttemptCallback | None = None,
+    ) -> ModelResponse: ...
+
+    def endpoint_identity(self, role: ModelRole = "general") -> str: ...
+
+
+_CALL_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar("model_call_context", default=None)
+
+
+@contextmanager
+def bind_model_call_context(
+    *,
+    stage: str | None = None,
+    role: ModelRole | None = None,
+    on_attempt: AttemptCallback | None = None,
+):
+    """Downward runtime context for legacy callers that do not pass ModelRequest explicitly."""
+    previous = _CALL_CONTEXT.get()
+    merged = dict(previous or {})
+    if stage is not None:
+        merged["stage"] = stage
+    if role is not None:
+        merged["role"] = role
+    if on_attempt is not None:
+        merged["on_attempt"] = on_attempt
+    token = _CALL_CONTEXT.set(merged)
+    try:
+        yield
+    finally:
+        _CALL_CONTEXT.reset(token)
+
+
+def current_model_call_context() -> dict[str, Any]:
+    return dict(_CALL_CONTEXT.get() or {})
+
+
+def _stage_label(role: ModelRole, stage: str) -> str:
+    if role == "table_org":
         return "表格整理"
-    if stage == REWRITE_STAGE:
-        return "精读改写"
-    return "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+    if role == "writing":
+        return "最终整合" if stage == "report" else "精读改写"
+    if role == "vision":
+        return "图示解读"
+    if stage.startswith("chunk-"):
+        return f"第 {stage.removeprefix('chunk-')} 个正文分片"
+    if role == "extraction":
+        return "正文抽取"
+    return "模型请求"
+
+
+def build_figure_prompt(
+    paper_title: str,
+    paper_abstract: str,
+    caption: str,
+    *,
+    figure_role: Literal["method", "experiment"] = "method",
+    mode: Literal["visual", "text"] = "visual",
+    context: str = "",
+) -> tuple[str, str]:
+    """Single source of truth for 方法图解析 and 实验图解读 prompts (visual & text fallback)."""
+    experiment = figure_role == "experiment"
+    if mode == "text":
+        guidance = (
+            "按 `- **在比什么**`、`- **主要结果**`、`- **原文补充与边界**` 3 条短要点说明实验条件、比较对象、作者报告的结果及其适用范围。"
+            if experiment
+            else "按 `- **一句话看懂**`、`- **核心流程**`、`- **重点抓住**` 3 条短要点说明方法图的输入、步骤和输出。"
+        )
+        return (
+            "你是论文图示讲解助手。仅依据提供的原文，不猜测。",
+            f"论文：{paper_title}\n摘要：{paper_abstract[:1200]}\n原始 caption：{caption}"
+            f"\n原文上下文：{context}\n请用简洁中文{guidance}每条 1–2 句短话，不要描述未看到的曲线或图像。",
+        )
+    if experiment:
+        prompt = f"""论文标题：{paper_title}
+原图注：{caption}
+原文上下文：{context}
+请观察完整实验图，用通俗、清晰的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段文字墙，不输出额外标题）：
+- **在比什么**：交代实验条件、坐标轴或各子图以及比较对象；
+- **图上能直接看到什么**：只写图中清晰可见的趋势与现象；多面板或多曲线时一次只比较同一面板、同一数据划分，先核对图例，保留关键单位与指标方向，不能从曲线目测编造精确数值，不要把训练与测试合并排序；
+- **原文补充与边界**：区分图像本身可见事实与作者正文解释，说明结论适用范围、局限或混合流程图的补充说明；论文未明确给出的总体排名、精确差距和跨面板结论应省略。
+
+不要猜测无法确认的细节。"""
+    else:
+        prompt = f"""论文标题：{paper_title}
+论文摘要：{paper_abstract[:1800]}
+作者原始图注（仅作为事实线索，不得翻译或照抄）：{caption}
+
+请直接观察图片，用通俗、清爽的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段长文，不要逐字复述图注，不要声称看到了无法确认的细节）：
+- **一句话看懂**：这张图在整体上展示什么问题或机制；
+- **核心流程**：按从左到右或从上到下的顺序，说明关键模块、箭头、输入输出或对比关系如何衔接；
+- **重点抓住**：读者最应该从图中记住的核心方法思想。
+
+只输出以上 3 条要点，不要额外加总标题。"""
+    return (
+        "你是严谨的论文图示讲解助手，优先依据图片本身，并用面向研究者的通俗中文解释。",
+        prompt,
+    )
 
 
 def _completion_fields(response: ChatCompletion):
@@ -52,12 +197,19 @@ def _completion_fields(response: ChatCompletion):
     return choice.message.content or "", choice.finish_reason, response.usage
 
 
-def _read_completion(client, kwargs, *, stream):
+def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, strict_text: bool, stage_label: str):
     if not stream:
         return _completion_fields(client.chat.completions.create(**kwargs))
-    parts = []
+    stream_kwargs = dict(kwargs)
+    stream_kwargs["stream"] = True
+    if include_usage:
+        stream_kwargs["stream_options"] = {"include_usage": True}
+    parts: list[str] = []
     reason = usage = None
-    with client.chat.completions.create(**kwargs, stream=True) as events:
+    raw_stream = client.chat.completions.create(**stream_kwargs)
+    if not hasattr(raw_stream, "__enter__"):
+        return _completion_fields(raw_stream)
+    with raw_stream as events:
         try:
             # Some compatible gateways ignore stream=true and send a complete JSON response.
             media_type = events.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -69,25 +221,26 @@ def _read_completion(client, kwargs, *, stream):
                     raise APIError("模型服务返回了无效的 JSON 响应", events.response.request, body=None) from exc
             for event in events:
                 task_checkpoint()
-                usage = event.usage or usage
-                for choice in event.choices:
+                usage = getattr(event, "usage", None) or usage
+                for choice in getattr(event, "choices", ()) or ():
                     if choice.index == 0:
-                        if choice.delta.content:
+                        if choice.delta and choice.delta.content:
                             parts.append(choice.delta.content)
                         reason = choice.finish_reason or reason
         except (httpx.TransportError, APIError) as exc:
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
-            stage = current_request_stage()
-            if parts and _is_streaming_report_stage(stage):
-                raise ReportOutputError(f"{_report_stage_label(stage)}传输中断，已收到部分正文。可手动继续全文分析。") from exc
-            if isinstance(exc, httpx.TransportError) and report_text_stage(stage):
+            if parts and strict_text:
+                raise ReportOutputError(
+                    f"{stage_label}传输中断，已收到部分正文。可手动继续全文分析。"
+                ) from exc
+            if isinstance(exc, httpx.TransportError) and strict_text:
                 raise APIConnectionError(request=events.response.request) from exc
             raise
     return "".join(parts), reason, usage
 
 
-def _unsupported_parameter(exc: APIError, kwargs: dict) -> str | None:
+def _unsupported_parameter(exc: APIError, kwargs: dict[str, Any]) -> str | None:
     if isinstance(exc, APIStatusError) and exc.status_code not in {400, 422}:
         return None
     if not isinstance(exc.body, dict):
@@ -96,13 +249,30 @@ def _unsupported_parameter(exc: APIError, kwargs: dict) -> str | None:
     if not isinstance(body, dict):
         return None
     message = str(body.get("message", "")).lower()
-    unsupported = body.get("code") in {"unsupported_parameter", "unsupported_value", "unknown_parameter"} or re.search(
-        r"unsupported|not supported|does not support|not support|not allowed|unknown parameter|unrecognized request argument", message)
+    unsupported = body.get("code") in {
+        "unsupported_parameter",
+        "unsupported_value",
+        "unknown_parameter",
+    } or re.search(
+        r"unsupported|not supported|does not support|not support|not allowed|unknown parameter|unrecognized request argument",
+        message,
+    )
     if unsupported:
-        for parameter in ("temperature", "response_format", "max_tokens", "stream"):
-            pattern = r"\bstream(?:ing)?\b" if parameter == "stream" else rf"\b{parameter}\b"
-            matches = body.get("param") == parameter if body.get("param") else re.search(pattern, message)
-            if parameter in kwargs and matches:
+        # Match stream_options before stream so stripping stream_options keeps streaming enabled.
+        candidates = (
+            ("stream_options", r"\bstream_options\b|include_usage"),
+            ("reasoning_effort", r"\breasoning[_-]?effort\b"),
+            ("temperature", r"\btemperature\b"),
+            ("response_format", r"\bresponse_format\b"),
+            ("max_tokens", r"\bmax_tokens\b"),
+            ("stream", r"\bstream(?:ing)?\b"),
+        )
+        param = body.get("param")
+        for parameter, pattern in candidates:
+            if parameter not in kwargs:
+                continue
+            matches = (param == parameter) if param else bool(re.search(pattern, message))
+            if matches:
                 return parameter
     return None
 
@@ -130,6 +300,10 @@ def _retry_delay(exc: APIConnectionError | APIStatusError) -> float | None:
         pass
     # Leave long server cooldowns to an explicit task resume, never retry early.
     return max(0.0, delay) if math.isfinite(delay) and delay <= 10 else None
+
+
+def _hash_identity(model: str, base_url: str) -> str:
+    return hashlib.sha256(f"{model}\n{base_url}".encode("utf-8")).hexdigest()[:24]
 
 
 _RERANK_BATCH_MAX_PAPERS = 10
@@ -239,7 +413,7 @@ def _apply_rerank_batch(
         if not paper:
             continue
         raw_score = item.get("score")
-        if isinstance(raw_score, bool):
+        if raw_score is None or isinstance(raw_score, bool):
             continue
         try:
             score = float(raw_score)
@@ -254,53 +428,230 @@ def _apply_rerank_batch(
 
 
 class LLMClient:
-    def _completion(self, *, single_attempt=False, kind="text", **kwargs):
+    """Deep ModelGateway over OpenAI-compatible endpoints, with role policies & streaming."""
+
+    def __init__(
+        self,
+        config: LLMConfig,
+        *,
+        vision_endpoint: ModelEndpoint | None = None,
+    ) -> None:
+        self.config = config
+        api_key = env(config.api_key_env)
+        base_url = env(config.base_url_env)
+        self.enabled = bool(api_key or base_url)
+        address = base_url or connection_address(config)
+        verify_report_connection(config.model, address)
+        timeout = httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0)
+        self.client = (
+            OpenAI(
+                api_key=api_key or "ollama",
+                base_url=address,
+                max_retries=0,
+                timeout=timeout,
+            )
+            if self.enabled
+            else None
+        )
+        self._vision_endpoint = vision_endpoint
+        self._vision_client = (
+            OpenAI(
+                api_key=vision_endpoint.api_key or "ollama",
+                base_url=vision_endpoint.base_url or "https://api.openai.com/v1",
+                max_retries=0,
+                timeout=timeout,
+            )
+            if self.enabled and vision_endpoint is not None
+            else None
+        )
+        self._unsupported_params: dict[str, set[str]] = {}
+        self._param_lock = Lock()
+
+    def close(self) -> None:
+        client = getattr(self, "client", None)
+        if client is not None:
+            client.close()
+        vision_client = getattr(self, "_vision_client", None)
+        if vision_client is not None and vision_client is not client:
+            vision_client.close()
+
+    def _runtime_state(self) -> tuple[dict[str, set[str]], Lock]:
+        # Support legacy tests constructing LLMClient via LLMClient.__new__(LLMClient).
+        unsupported = getattr(self, "_unsupported_params", None)
+        lock = getattr(self, "_param_lock", None)
+        if unsupported is None or lock is None:
+            unsupported = {}
+            lock = Lock()
+            self._unsupported_params = unsupported
+            self._param_lock = lock
+        return unsupported, lock
+
+    def _endpoint_for_role(self, role: ModelRole) -> tuple[Any, str, int | None, str]:
+        vision_client = getattr(self, "_vision_client", None)
+        vision_endpoint = getattr(self, "_vision_endpoint", None)
+        if role == "vision" and vision_client is not None and vision_endpoint is not None:
+            base_url = str(getattr(vision_client, "base_url", "") or vision_endpoint.base_url)
+            ep_id = _hash_identity(vision_endpoint.model, base_url)
+            return vision_client, vision_endpoint.model, vision_endpoint.report_output_limit, ep_id
+        client = getattr(self, "client", None)
+        base_url = str(getattr(client, "base_url", "")) if client is not None else ""
+        ep_id = _hash_identity(self.config.model, base_url)
+        return client, self.config.model, self.config.report_output_limit, ep_id
+
+    def endpoint_identity(self, role: ModelRole = "general") -> str:
+        _, _, _, ep_id = self._endpoint_for_role(role)
+        return ep_id
+
+    def _build_messages(self, request: ModelRequest) -> list[dict[str, Any]]:
+        if request.image_path is None:
+            return [
+                {"role": "system", "content": request.system},
+                {"role": "user", "content": request.user},
+            ]
+        mime_type = mimetypes.guess_type(request.image_path.name)[0] or "image/png"
+        encoded = base64.b64encode(request.image_path.read_bytes()).decode("ascii")
+        return [
+            {"role": "system", "content": request.system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": request.user},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
+                    },
+                ],
+            },
+        ]
+
+    def complete(
+        self,
+        request: ModelRequest,
+        *,
+        on_attempt: AttemptCallback | None = None,
+    ) -> ModelResponse:
+        client, model_name, endpoint_limit, ep_id = self._endpoint_for_role(request.role)
+        if client is None:
+            raise RuntimeError(
+                f"LLM 未配置：请设置 {self.config.api_key_env}，或同时配置本地 OpenAI-compatible base URL。"
+            )
+        ctx = current_model_call_context()
+        effective_observer = on_attempt if on_attempt is not None else ctx.get("on_attempt")
+        stage = request.stage or request.cache_key or str(ctx.get("stage") or "") or request.role
+        strict_text = request.role in REPORT_TEXT_ROLES
+        stage_label = _stage_label(request.role, stage)
+        kind = "figure" if request.role == "vision" else "text"
+
+        unsupported_map, param_lock = self._runtime_state()
+        with param_lock:
+            known_unsupported = set(unsupported_map.get(ep_id, ()))
+
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "messages": self._build_messages(request),
+        }
+        temperature = self.config.temperature if request.temperature is None else request.temperature
+        if "temperature" not in known_unsupported:
+            kwargs["temperature"] = temperature
+        if request.json_mode and "response_format" not in known_unsupported:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        if request.max_tokens is not None:
+            effective_limit: int | None = (
+                min(endpoint_limit, request.max_tokens) if endpoint_limit is not None else request.max_tokens
+            )
+        elif request.role == "vision":
+            effective_limit = (
+                min(endpoint_limit, VISION_MAX_TOKENS) if endpoint_limit is not None else VISION_MAX_TOKENS
+            )
+        elif strict_text:
+            effective_limit = endpoint_limit
+        else:
+            effective_limit = None
+
+        if effective_limit is not None:
+            limit_key = "max_completion_tokens" if "max_tokens" in known_unsupported else "max_tokens"
+            kwargs[limit_key] = effective_limit
+
+        effort = (
+            ("low" if request.role in LOW_REASONING_ROLES else None)
+            if request.reasoning_effort == "auto"
+            else request.reasoning_effort
+        )
+        if effort and "reasoning_effort" not in known_unsupported:
+            kwargs["reasoning_effort"] = effort
+
+        default_stream = request.role in {"vision", "extraction", "table_org", "writing"}
+        stream = default_stream if request.stream is None else request.stream
+        if "stream" in known_unsupported:
+            stream = False
+        include_usage = stream and ("stream_options" not in known_unsupported)
+
         budget = current_model_budget()
-        # One policy owns all outbound attempts, including budget accounting.
-        client = self.client.with_options(max_retries=0)
-        stage = current_request_stage()
-        report_text = report_text_stage(stage)
-        if report_text and self.config.report_output_limit is not None:
-            kwargs["max_tokens"] = self.config.report_output_limit
-        stream = _is_streaming_report_stage(stage)
-        for attempt in range(1, (1 if single_attempt else 2) + 1):
+        raw_client = client.with_options(max_retries=0)
+
+        attempt = 0
+        transient_retries = 0
+        compat_retries = 0
+        opt_param_probes = 0
+        max_retries = 1 if request.retry_on_error else 0
+
+        while True:
+            attempt += 1
             task_checkpoint()
             if budget is not None:
                 budget.reserve()
-            # Budget persistence can wait behind a sibling or disk write.
             task_checkpoint()
             started = time.monotonic()
-            checkpoint = current_report_checkpoint()
-            if checkpoint:
-                checkpoint.record_request({"event": "started", "kind": kind, "attempt": attempt})
+            if effective_observer is not None:
+                try:
+                    effective_observer({"event": "started", "kind": kind, "role": request.role, "stage": stage, "attempt": attempt})
+                except Exception:
+                    pass
             outcome = "interrupted"
             status = None
             delay = 0.0
-            diagnostics = {"stream": stream} if report_text else {}
+            diagnostics: dict[str, Any] = {
+                "stream": stream,
+                "role": request.role,
+                "output_limit": effective_limit,
+            }
             try:
-                content, reason, usage = _read_completion(client, kwargs, stream=stream)
-                if report_text:
-                    diagnostics.update(finish_reason=reason, output_limit=self.config.report_output_limit,
-                                       completion_tokens=usage.completion_tokens if usage else None)
-                if not content.strip() and reason in {"stop", None} and not single_attempt and attempt == 1:
+                content, reason, usage = _read_completion(
+                    raw_client,
+                    kwargs,
+                    stream=stream,
+                    include_usage=include_usage,
+                    strict_text=strict_text,
+                    stage_label=stage_label,
+                )
+                completion_tokens = getattr(usage, "completion_tokens", None) if usage is not None else None
+                diagnostics.update(finish_reason=reason, completion_tokens=completion_tokens)
+                if (
+                    not content.strip()
+                    and reason in {"stop", None}
+                    and (transient_retries + compat_retries) < max_retries
+                ):
                     # Compatible relays occasionally return HTTP 200 with a 0-token empty body;
-                    # spend the single retry attempt before failing the whole step.
+                    # spend the single retry before failing the step.
                     outcome = "EmptyCompletion"
+                    transient_retries += 1
                     delay = 1.0
                 else:
-                    if report_text:
-                        label = _report_stage_label(stage)
+                    if strict_text:
                         if reason == "length":
-                            hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
-                            raise ReportOutputError(f"{label}达到输出上限{hint}")
+                            hint = "" if request.role == "table_org" else "，请调整报告输出上限后继续全文分析。"
+                            raise ReportOutputError(f"{stage_label}达到输出上限{hint}")
                         if reason != "stop" or not content.strip():
-                            if _is_streaming_report_stage(stage) and content and not reason:
-                                raise ReportOutputError(f"{label}未收到结束标记，已收到部分正文。可手动继续全文分析。")
+                            if stream and content and not reason:
+                                raise ReportOutputError(
+                                    f"{stage_label}未收到结束标记，已收到部分正文。可手动继续全文分析。"
+                                )
                             detail = "，返回空内容" if not content.strip() else ""
-                            raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}{detail}）。")
-                        if stage == TABLE_ORGANIZATION_STAGE:
-                            # A gateway can report stop even for a partial JSON string.
-                            # Check syntax before the response is recorded or cached.
+                            raise ReportOutputError(
+                                f"{stage_label}未收到完整内容（结束原因 {reason or '未知'}{detail}）。"
+                            )
+                        if request.role == "table_org" and request.json_mode:
                             try:
                                 extract_json_object(content)
                             except json.JSONDecodeError as exc:
@@ -310,57 +661,97 @@ class LLMClient:
                                     content_tail=content[-160:],
                                 )
                                 raise
+                    elif not content.strip():
+                        raise RuntimeError("LLM 返回空内容")
                     outcome = "success"
-                    return content
+                    elapsed = time.monotonic() - started
+                    return ModelResponse(
+                        text=content,
+                        finish_reason=reason,
+                        completion_tokens=completion_tokens,
+                        streamed=stream,
+                        elapsed_seconds=elapsed,
+                    )
             except APIError as exc:
                 outcome = type(exc).__name__
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
-                sent = {**kwargs, "stream": True} if stream else kwargs
+                sent = dict(kwargs)
+                if stream:
+                    sent["stream"] = True
+                    if include_usage:
+                        sent["stream_options"] = {"include_usage": True}
                 parameter = _unsupported_parameter(exc, sent)
+                is_optional_hint = parameter in {"stream_options", "reasoning_effort", "stream"}
+                if parameter and (is_optional_hint or request.retry_on_error):
+                    if is_optional_hint and opt_param_probes < 3:
+                        opt_param_probes += 1
+                    elif request.retry_on_error and (transient_retries + compat_retries) < max_retries:
+                        compat_retries += 1
+                    else:
+                        raise
+                    with param_lock:
+                        unsupported_map.setdefault(ep_id, set()).add(parameter)
+                    if parameter == "stream_options":
+                        include_usage = False
+                    elif parameter == "stream":
+                        stream = False
+                        include_usage = False
+                    elif parameter == "max_tokens":
+                        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+                    else:
+                        kwargs.pop(parameter, None)
+                    continue
                 transient = isinstance(exc, APIConnectionError) or (
                     status is not None and (status in {408, 409, 429} or status >= 500)
                 )
-                if single_attempt or attempt == 2 or not (transient or parameter):
+                if not transient or (transient_retries + compat_retries) >= max_retries:
                     raise
-                if parameter == "stream":
-                    stream = False
-                elif parameter == "max_tokens":
-                    kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-                elif parameter:
-                    kwargs.pop(parameter)
-                else:
-                    delay = _retry_delay(exc)
-                    if delay is None:
-                        raise
-                    if report_text and status == 524:
-                        stream = True
+                if not isinstance(exc, (APIConnectionError, APIStatusError)):
+                    raise
+                delay_value = _retry_delay(exc)
+                if delay_value is None:
+                    raise
+                transient_retries += 1
+                delay = delay_value
+                if strict_text and status == 524 and not stream:
+                    stream = True
+                    include_usage = "stream_options" not in known_unsupported
             except BaseException as exc:
                 outcome = type(exc).__name__
                 raise
             finally:
                 elapsed = time.monotonic() - started
-                logger.info("model_request kind=%s attempt=%d outcome=%s status=%s elapsed_seconds=%.3f",
-                            kind, attempt, outcome, status, elapsed)
-                if checkpoint:
-                    checkpoint.record_request({"event": "finished", "kind": kind, "attempt": attempt, "outcome": outcome,
-                                               "status": status, "elapsed_seconds": round(elapsed, 3), **diagnostics})
+                logger.info(
+                    "model_request kind=%s role=%s attempt=%d outcome=%s status=%s elapsed_seconds=%.3f",
+                    kind,
+                    request.role,
+                    attempt,
+                    outcome,
+                    status,
+                    elapsed,
+                )
+                if effective_observer is not None:
+                    try:
+                        effective_observer(
+                            {
+                                "event": "finished",
+                                "kind": kind,
+                                "role": request.role,
+                                "stage": stage,
+                                "attempt": attempt,
+                                "outcome": outcome,
+                                "status": status,
+                                "elapsed_seconds": round(elapsed, 3),
+                                **diagnostics,
+                            }
+                        )
+                    except Exception:
+                        pass
             while delay > 0:
                 task_checkpoint()
                 interval = min(delay, 0.25)
                 time.sleep(interval)
                 delay -= interval
-
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-        api_key = env(config.api_key_env)
-        base_url = env(config.base_url_env)
-        self.enabled = bool(api_key or base_url)
-        address = base_url or connection_address(config)
-        verify_report_connection(config.model, address)
-        self.client = OpenAI(
-            api_key=api_key or "ollama", base_url=address, max_retries=0,
-            timeout=httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0),
-        ) if self.enabled else None
 
     def chat(
         self,
@@ -371,21 +762,21 @@ class LLMClient:
         retry_on_error: bool = True,
         temperature: float | None = None,
     ) -> str:
-        if not self.client:
-            raise RuntimeError(
-                f"LLM 未配置：请设置 {self.config.api_key_env}，或同时配置本地 OpenAI-compatible base URL。"
+        ctx = current_model_call_context()
+        role: ModelRole = ctx.get("role") or "general"
+        stage = str(ctx.get("stage") or "")
+        response = self.complete(
+            ModelRequest(
+                role=role,
+                system=system,
+                user=user,
+                json_mode=json_mode,
+                temperature=temperature,
+                retry_on_error=retry_on_error,
+                stage=stage,
             )
-        kwargs: dict[str, Any] = {
-            "model": self.config.model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": self.config.temperature if temperature is None else temperature,
-        }
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-        content = self._completion(single_attempt=not retry_on_error, **kwargs)
-        if not content.strip():
-            raise RuntimeError("LLM 返回空内容")
-        return content
+        )
+        return response.text
 
     def rerank(self, papers: list[Paper], interest_description: str) -> None:
         if not self.enabled or not papers:
@@ -438,50 +829,133 @@ class LLMClient:
         paper_title: str,
         paper_abstract: str,
         caption: str,
-        *, role: str = "method", context: str = "",
+        *,
+        role: str = "method",
+        context: str = "",
     ) -> str:
-        if not self.client:
+        """Compatibility shim delegating visual prompts to report_figures & ModelGateway."""
+        if not self.enabled or (getattr(self, "client", None) is None and getattr(self, "_vision_client", None) is None):
             return ""
-        mime_type = mimetypes.guess_type(image_path.name)[0] or "image/png"
-        encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
-        prompt = f"""论文标题：{paper_title}
-论文摘要：{paper_abstract[:1800]}
-作者原始图注（仅作为事实线索，不得翻译或照抄）：{caption}
+        system, prompt = build_figure_prompt(
+            paper_title,
+            paper_abstract,
+            caption,
+            figure_role="experiment" if role == "experiment" else "method",
+            mode="visual",
+            context=context,
+        )
+        ctx = current_model_call_context()
+        response = self.complete(
+            ModelRequest(
+                role="vision",
+                system=system,
+                user=prompt,
+                image_path=image_path,
+                stage=str(ctx.get("stage") or "figure"),
+            )
+        )
+        return response.text.strip()
 
-请直接观察图片，用通俗、清爽的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段长文，不要逐字复述图注，不要声称看到了无法确认的细节）：
-- **一句话看懂**：这张图在整体上展示什么问题或机制；
-- **核心流程**：按从左到右或从上到下的顺序，说明关键模块、箭头、输入输出或对比关系如何衔接；
-- **重点抓住**：读者最应该从图中记住的核心方法思想。
 
-只输出以上 3 条要点，不要额外加总标题。"""
-        if role == "experiment":
-            prompt = f"""论文标题：{paper_title}
-原图注：{caption}
-原文上下文：{context}
-请观察完整实验图，用通俗、清晰的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段文字墙，不输出额外标题）：
-- **在比什么**：交代实验条件、坐标轴或各子图以及比较对象；
-- **图上能直接看到什么**：只写图中清晰可见的趋势与现象；多面板或多曲线时一次只比较同一面板、同一数据划分，先核对图例，保留关键单位与指标方向，不能从曲线目测编造精确数值，不要把训练与测试合并排序；
-- **原文补充与边界**：区分图像本身可见事实与作者正文解释，说明结论适用范围、局限或混合流程图的补充说明；论文未明确给出的总体排名、精确差距和跨面板结论应省略。
+class _LegacyLLMAdapter:
+    """Adapt duck-typed test doubles (chat / describe_figure) to the ModelGateway seam."""
 
-不要猜测无法确认的细节。"""
-        kwargs: dict[str, Any] = {
-            "model": self.config.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "你是严谨的论文图示讲解助手，优先依据图片本身，并用面向研究者的通俗中文解释。",
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
+    def __init__(self, llm: Any, config: LLMConfig) -> None:
+        self._llm = llm
+        self._config = config
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self._llm, "enabled", False))
+
+    def endpoint_identity(self, role: ModelRole = "general") -> str:
+        client = getattr(self._llm, "client", None)
+        base_url = str(getattr(client, "base_url", "")) if client is not None else ""
+        return _hash_identity(self._config.model, base_url)
+
+    def complete(
+        self,
+        request: ModelRequest,
+        *,
+        on_attempt: AttemptCallback | None = None,
+    ) -> ModelResponse:
+        started = time.monotonic()
+        kind = "figure" if request.role == "vision" else "text"
+        stage = request.stage or request.cache_key or request.role
+        if on_attempt is not None:
+            try:
+                on_attempt({"event": "started", "kind": kind, "role": request.role, "stage": stage, "attempt": 1})
+            except Exception:
+                pass
+        outcome = "error"
+        try:
+            if request.role == "vision" and request.legacy_figure_args is not None and hasattr(self._llm, "describe_figure"):
+                image_path, title, abstract, caption, figure_role, context = request.legacy_figure_args
+                kwargs = {"role": "experiment", "context": context} if figure_role == "experiment" else {}
+                text = self._llm.describe_figure(image_path, title, abstract, caption, **kwargs)
+            else:
+                text = _call_legacy_chat(
+                    self._llm,
+                    request.system,
+                    request.user,
+                    json_mode=request.json_mode,
+                    retry_on_error=request.retry_on_error,
+                    temperature=request.temperature,
+                )
+            outcome = "success"
+            return ModelResponse(
+                text=text,
+                finish_reason="stop",
+                elapsed_seconds=time.monotonic() - started,
+            )
+        finally:
+            if on_attempt is not None:
+                try:
+                    on_attempt(
                         {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
-                        },
-                    ],
-                },
-            ],
-            "temperature": self.config.temperature,
-        }
-        return self._completion(kind="figure", **kwargs).strip()
+                            "event": "finished",
+                            "kind": kind,
+                            "role": request.role,
+                            "stage": stage,
+                            "attempt": 1,
+                            "outcome": outcome,
+                            "status": None,
+                            "elapsed_seconds": round(time.monotonic() - started, 3),
+                        }
+                    )
+                except Exception:
+                    pass
+
+
+def _call_legacy_chat(
+    llm: Any,
+    system: str,
+    user: str,
+    *,
+    json_mode: bool = False,
+    retry_on_error: bool = True,
+    temperature: float | None = None,
+) -> str:
+    try:
+        params: Mapping[str, inspect.Parameter] = inspect.signature(llm.chat).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_varkw = False
+    kwargs: dict[str, Any] = {}
+    if json_mode and (has_varkw or "json_mode" in params):
+        kwargs["json_mode"] = True
+    if not retry_on_error and (has_varkw or "retry_on_error" in params):
+        kwargs["retry_on_error"] = False
+    if temperature is not None and (has_varkw or "temperature" in params):
+        kwargs["temperature"] = temperature
+    return llm.chat(system, user, **kwargs)
+
+
+def as_model_gateway(llm: Any, config: LLMConfig) -> ModelGateway:
+    """Return a ModelGateway for both native LLMClient/gateways and legacy test doubles."""
+    if isinstance(llm, LLMClient):
+        return llm
+    if hasattr(llm, "complete") and hasattr(llm, "endpoint_identity"):
+        return llm
+    return _LegacyLLMAdapter(llm, config)

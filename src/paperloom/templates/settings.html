@@ -238,7 +238,12 @@
         <label>Temperature<input type="number" name="llm_temperature" min="0" max="2" step="0.01" value="{{ config.llm.temperature }}"></label>
         <input type="hidden" name="llm_api_key_env" value="{{ config.llm.api_key_env }}">
         <input type="hidden" name="llm_base_url_env" value="{{ config.llm.base_url_env }}">
-        <label>报告分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="100000" value="{{ config.llm.max_chunk_chars }}"></label>
+        <label>报告单遍/分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="200000" value="{{ config.llm.max_chunk_chars }}"><small>常规论文（≤100,000 字符）单遍直读，超长论文自动切分。</small></label>
+        <label>报告分析并发数<input type="number" name="analysis_workers" min="1" max="16" value="{{ config.llm.analysis_workers }}"><small>后台看图与超长分片的最大并发请求数。</small></label>
+        <label>图示解读模型预设<select name="figure_model_preset_id">
+          <option value="" {% if not config.llm.figure_model_preset_id %}selected{% endif %}>沿用当前主模型</option>
+          {% for preset in model_presets %}<option value="{{ preset.id }}" {% if config.llm.figure_model_preset_id == preset.id %}selected{% endif %}>{{ preset.name }} · {{ preset.model }}{% if not preset.available %}（凭据缺失）{% endif %}</option>{% endfor %}
+        </select><small>仅用于方法图解析与实验图解读，留空则继续走主模型。</small></label>
       </div>
     </details>
     </section>

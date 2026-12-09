@@ -72,10 +72,11 @@ class LLMConfig:
     api_key_env: str = "LLM_API_KEY"
     base_url_env: str = "LLM_BASE_URL"
     temperature: float = 0.1
-    max_chunk_chars: int = 18000
+    max_chunk_chars: int = 100000
     request_timeout_seconds: float = 600.0
-    analysis_workers: int = 2
+    analysis_workers: int = 4
     report_output_limit: int | None = None
+    figure_model_preset_id: str = ""
 
     def __post_init__(self) -> None:
         if self.report_output_limit is not None and (
@@ -86,6 +87,7 @@ class LLMConfig:
             raise ValueError("模型请求读取超时必须是正的有限秒数")
         if type(self.analysis_workers) is not int or self.analysis_workers < 1:
             raise ValueError("报告分析并发数必须是正整数")
+        self.figure_model_preset_id = str(self.figure_model_preset_id or "").strip()
 
 
 @dataclass(slots=True)

@@ -40,7 +40,7 @@ class DailyPipeline:
         self.project_root = project_root
         output = Path(config.output_dir)
         self.output_root = output if output.is_absolute() else project_root / output
-        self.clients = clients if clients is not None else ResearchClients(config)
+        self.clients = clients if clients is not None else ResearchClients(config, project_root=project_root)
         self._owns_clients = clients is None
         self._search_log: list[dict] = []
         self._discovery_paths: dict[str, str] = {}

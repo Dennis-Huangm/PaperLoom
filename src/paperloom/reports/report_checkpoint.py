@@ -16,6 +16,15 @@ from threading import Lock
 
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_checkpoint_data, task_warning, task_progress
+from ..runtime.model_access.llm import (
+    AttemptCallback,
+    ModelGateway,
+    ModelRequest,
+    ModelResponse,
+    ModelRole,
+    REPORT_TEXT_ROLES,
+    bind_model_call_context,
+)
 from ..utils import read_json, write_json
 
 _PARSED_VERSION = 6
@@ -49,11 +58,27 @@ def current_request_stage() -> str:
     return _REQUEST_STAGE.get()
 
 
+def role_for_stage(key: str) -> ModelRole:
+    if key == TABLE_ORGANIZATION_STAGE:
+        return "table_org"
+    if key in {REWRITE_STAGE, "report"}:
+        return "writing"
+    if key.startswith("chunk-"):
+        return "extraction"
+    if key.startswith("figure-") and not key.endswith("-text"):
+        return "vision"
+    return "general"
+
+
+_role_for_stage = role_for_stage
+
+
 @contextmanager
 def request_stage(key):
     token = _REQUEST_STAGE.set(key)
     try:
-        yield
+        with bind_model_call_context(stage=key, role=role_for_stage(key)):
+            yield
     finally:
         _REQUEST_STAGE.reset(token)
 
@@ -65,8 +90,10 @@ def current_report_checkpoint():
 @contextmanager
 def bind_report_checkpoint(checkpoint):
     token = _CURRENT.set(checkpoint)
+    observer = checkpoint.record_request if checkpoint is not None else None
     try:
-        yield
+        with bind_model_call_context(on_attempt=observer):
+            yield
     finally:
         _CURRENT.reset(token)
 
@@ -234,6 +261,7 @@ class ReportCheckpoint:
         model_config.pop("request_timeout_seconds", None)
         model_config.pop("analysis_workers", None)
         model_config.pop("report_output_limit", None)
+        model_config.pop("figure_model_preset_id", None)
         identity = fingerprint([model_config, str(getattr(getattr(llm, "client", None), "base_url", "")), self.source])
         try:
             previous = read_json(self.root / "model.json", {})
@@ -247,15 +275,16 @@ class ReportCheckpoint:
     def signature(self, inputs):
         return fingerprint([self.model_identity, inputs])
 
-    def get(self, key, inputs):
+    def get(self, key, inputs, *, require_stop: bool | None = None):
         task_checkpoint()
+        needs_stop = report_text_stage(key) if require_stop is None else require_stop
         try:
             data = read_json(self.root / f"{key}.json", {})
             if not data:
                 return None
             if not isinstance(data, dict):
                 raise ValueError("invalid checkpoint record")
-            if report_text_stage(key) and data.get("finish_reason") != "stop":
+            if needs_stop and data.get("finish_reason") != "stop":
                 return None
             if data["signature"] != self.signature(inputs):
                 task_progress("部分模型输入或提示词已变化，对应步骤将重新生成。")
@@ -268,20 +297,100 @@ class ReportCheckpoint:
             task_warning("报告恢复", "部分中间分析无法校验，对应步骤将重新生成。")
             return None
 
-    def put(self, key, inputs, text):
+    def put(self, key, inputs, text, *, finish_reason: str | None = None):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("模型返回空内容，未保存为已完成步骤")
         # Preserve a completed response even if cancellation arrived in flight.
         record = {"signature": self.signature(inputs), "text": text, "hash": fingerprint(text)}
-        if report_text_stage(key):
+        if finish_reason is not None:
+            record["finish_reason"] = finish_reason
+        elif report_text_stage(key):
             record["finish_reason"] = "stop"
         self._write(self.root / f"{key}.json", record)
 
     def record_request(self, event):
         # Diagnostics must not discard a completed model response or mask errors.
         try:
+            stage = event.get("stage") or _REQUEST_STAGE.get()
             with self._request_lock, (self.root / "model-requests.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({**event, "stage": _REQUEST_STAGE.get(),
+                stream.write(json.dumps({**event, "stage": stage,
                     "recorded_at": datetime.now(timezone.utc).isoformat()}) + "\n")
         except OSError:
             logging.getLogger(__name__).warning("Could not save model request timing")
+
+
+class CachedModelGateway:
+    """Adapter adding verified checkpoint caching and request diagnostics at the ModelGateway seam."""
+
+    def __init__(self, inner: ModelGateway, checkpoint: ReportCheckpoint) -> None:
+        self._inner = inner
+        self._checkpoint = checkpoint
+
+    @property
+    def enabled(self) -> bool:
+        return self._inner.enabled
+
+    def endpoint_identity(self, role: ModelRole = "general") -> str:
+        return self._inner.endpoint_identity(role)
+
+    def _cache_inputs(self, request: ModelRequest) -> list[object]:
+        inputs: list[object] = [
+            request.role,
+            self._inner.endpoint_identity(request.role),
+            request.system,
+            request.user,
+        ]
+        if request.temperature is not None:
+            inputs.append(f"temperature={request.temperature}")
+        if request.json_mode:
+            inputs.append("json_mode=1")
+        if request.cache_salt:
+            inputs.append(list(request.cache_salt))
+        elif request.image_path is not None and request.image_path.is_file():
+            inputs.append(file_digest(request.image_path))
+        return inputs
+
+    def _lookup_cached(self, request: ModelRequest, inputs: list[object], needs_stop: bool) -> str | None:
+        cached = self._checkpoint.get(request.cache_key, inputs, require_stop=needs_stop)
+        if cached is not None and (request.accept is None or request.accept(cached)):
+            return cached
+        return None
+
+    def cached_text(self, request: ModelRequest) -> str | None:
+        if not request.cache_key:
+            return None
+        return self._lookup_cached(request, self._cache_inputs(request), request.role in REPORT_TEXT_ROLES)
+
+    def complete(
+        self,
+        request: ModelRequest,
+        *,
+        on_attempt: AttemptCallback | None = None,
+    ) -> ModelResponse:
+        inputs = self._cache_inputs(request) if request.cache_key else None
+        needs_stop = request.role in REPORT_TEXT_ROLES
+        if request.cache_key and inputs is not None:
+            cached = self._lookup_cached(request, inputs, needs_stop)
+            if cached is not None:
+                return ModelResponse(text=cached, finish_reason="stop", from_cache=True)
+
+        def record_and_forward(event: dict) -> None:
+            self._checkpoint.record_request(event)
+            if on_attempt is not None:
+                on_attempt(event)
+
+        task_checkpoint()
+        response = self._inner.complete(request, on_attempt=record_and_forward)
+        if (
+            request.cache_key
+            and inputs is not None
+            and (not needs_stop or response.finish_reason == "stop")
+            and (request.accept is None or request.accept(response.text))
+        ):
+            self._checkpoint.put(
+                request.cache_key,
+                inputs,
+                response.text,
+                finish_reason=response.finish_reason or ("stop" if needs_stop else None),
+            )
+        return response

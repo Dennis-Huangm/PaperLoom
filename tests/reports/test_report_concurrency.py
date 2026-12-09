@@ -41,7 +41,7 @@ def report_case(tmp_path):
                 match = re.search(r"这是论文第 (\d+)/(\d+) 个片段", user)
                 key = (f"chunk-{match[1]}" if match else "table" if
                        body["messages"][0]["content"].startswith("你是论文表格编辑") else
-                       "rewrite" if "待改写的事实底稿" in user else "report")
+                       "rewrite")
             content = respond(key, user)
             if isinstance(content, httpx.Response):
                 return content
@@ -68,6 +68,13 @@ def report_case(tmp_path):
         client.close()
 
 
+def _valid_concurrent_report(body: str = "complete report", *, extra: str = "") -> str:
+    return (
+        f"# Concurrent paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\n{body}\n\n"
+        f"## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n{extra}\n\n## 局限性\n局限。"
+    )
+
+
 def test_independent_figure_and_chunk_requests_overlap(report_case):
     chunk_started = Event()
     overlap = []
@@ -81,13 +88,17 @@ def test_independent_figure_and_chunk_requests_overlap(report_case):
             chunk_started.set()
             return f"evidence-{key}"
         synthesis.append(user)
-        return "# Concurrent paper\n\n## 核心方法\ncomplete report"
+        return _valid_concurrent_report("complete report")
 
-    _, checkpoint, _, generate = report_case(respond, figures=1)
-    assert "complete report" in generate()
+    _, checkpoint, figures, generate = report_case(respond, figures=1, workers=3)
+    output = generate()
+    assert "complete report" in output
     assert overlap == [True]
     assert synthesis[0].index("evidence-chunk-1") < synthesis[0].index("evidence-chunk-2")
-    assert "方法图解读" in synthesis[0]
+    # ADR 0016: method figure vision output is joined at assembly, not injected into synthesis prompt.
+    assert "方法图解读" not in synthesis[0]
+    assert figures[0].explanation == "方法图解读"
+    assert "方法图解读" in output
     assert checkpoint.state["chunks_done"] == 2
 
 
@@ -107,11 +118,14 @@ def test_parallel_model_budget_callbacks_remain_ordered_and_nonoverlapping(repor
         with guard:
             callback_active -= 1
 
-    _, _, _, generate = report_case(lambda key, user: f"evidence-{key}", chunks=4)
+    _, _, _, generate = report_case(
+        lambda key, user: _valid_concurrent_report(f"evidence-{key}") if key == "rewrite" else f"evidence-{key}",
+        chunks=4,
+    )
     with model_request_budget(8, record) as budget:
         generate()
     assert max(overlap) == 1
-    assert counts == [1, 2, 3, 4, 5, 6] and budget.used == 6
+    assert counts == [1, 2, 3, 4, 5] and budget.used == 5
 
 
 def test_out_of_order_completion_is_bounded_and_synthesized_in_source_order(report_case):
@@ -133,8 +147,9 @@ def test_out_of_order_completion_is_bounded_and_synthesized_in_source_order(repo
             active -= 1
         if key == "chunk-2":
             second_finished.set()
-        if key == "report":
+        if key == "rewrite":
             synthesis.append(user)
+            return _valid_concurrent_report("synthesized")
         return f"evidence-{key}"
 
     _, checkpoint, _, generate = report_case(respond, chunks=5)
@@ -144,8 +159,8 @@ def test_out_of_order_completion_is_bounded_and_synthesized_in_source_order(repo
         synthesis[0].index(f"evidence-chunk-{i}") for i in range(1, 6))
     assert checkpoint.state["chunks_done"] == 5
     records = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text().splitlines()]
-    assert len(records) == 14
-    assert {row["stage"] for row in records} == {"report", "report-rewrite", *(f"chunk-{i}" for i in range(1, 6))}
+    assert len(records) == 12
+    assert {row["stage"] for row in records} == {"report-rewrite", *(f"chunk-{i}" for i in range(1, 6))}
 
 
 def test_cancel_drains_inflight_responses_and_resumes_only_remaining_chunks(report_case):
@@ -162,7 +177,7 @@ def test_cancel_drains_inflight_responses_and_resumes_only_remaining_chunks(repo
                 cancelled.set()
             else:
                 assert cancelled.wait(2)
-        return f"evidence-{key}"
+        return _valid_concurrent_report(f"evidence-{key}") if key == "rewrite" else f"evidence-{key}"
 
     _, checkpoint, _, generate = report_case(respond, chunks=4)
     hooks = TaskHooks(lambda *a: None, lambda *a: None, cancelled.is_set)
@@ -173,7 +188,7 @@ def test_cancel_drains_inflight_responses_and_resumes_only_remaining_chunks(repo
     calls.clear()
     recovering = True
     generate()
-    assert set(calls) == {"chunk-3", "chunk-4", "report", "rewrite"}
+    assert set(calls) == {"chunk-3", "chunk-4", "rewrite"}
 
 
 def test_failure_stops_new_work_but_preserves_other_inflight_success(report_case):
@@ -189,7 +204,7 @@ def test_failure_stops_new_work_but_preserves_other_inflight_success(report_case
                 return httpx.Response(400, json={"error": {"message": "invalid request"}})
             second_started.set()
             time.sleep(0.05)
-        return f"evidence-{key}"
+        return _valid_concurrent_report(f"evidence-{key}") if key == "rewrite" else f"evidence-{key}"
 
     _, checkpoint, _, generate = report_case(respond, chunks=4)
     with pytest.raises(APIStatusError):
@@ -201,7 +216,7 @@ def test_failure_stops_new_work_but_preserves_other_inflight_success(report_case
     calls.clear()
     recovering = True
     generate()
-    assert set(calls) == {"chunk-1", "chunk-3", "chunk-4", "report", "rewrite"}
+    assert set(calls) == {"chunk-1", "chunk-3", "chunk-4", "rewrite"}
 
 
 def test_changing_concurrency_reuses_completed_responses_and_recomputes_corruption(report_case):
@@ -209,7 +224,7 @@ def test_changing_concurrency_reuses_completed_responses_and_recomputes_corrupti
 
     def respond(key, user):
         calls.append(key)
-        return f"evidence-{key}"
+        return _valid_concurrent_report(f"evidence-{key}") if key == "rewrite" else f"evidence-{key}"
 
     config, checkpoint, _, generate = report_case(respond)
     first = generate()
@@ -250,7 +265,7 @@ def test_cancellation_during_budget_persistence_does_not_send_reserved_request(r
 
 
 def test_multiple_figures_keep_distinct_checkpoints_and_source_order(report_case):
-    calls, synthesis = [], []
+    calls = []
 
     def respond(key, user):
         calls.append(key)
@@ -258,14 +273,14 @@ def test_multiple_figures_keep_distinct_checkpoints_and_source_order(report_case
             number = int(re.search(r"Figure (\d+)", user[0]["text"])[1])
             time.sleep(0.02 if number == 1 else 0.005)
             return f"图解-{number}"
-        if key == "report":
-            synthesis.append(user)
+        if key == "rewrite":
+            return _valid_concurrent_report("synthesized")
         return f"evidence-{key}"
 
     _, checkpoint, figures, generate = report_case(respond, figures=3)
     first = generate()
     assert [figure.explanation for figure in figures] == ["图解-1", "图解-2", "图解-3"]
-    assert synthesis[0].index("图解-1") < synthesis[0].index("图解-2") < synthesis[0].index("图解-3")
+    assert first.index("图解-1") < first.index("图解-2") < first.index("图解-3")
     assert all(json.loads((checkpoint.root / f"figure-{i}.json").read_text(encoding="utf-8"))["text"] == f"图解-{i+1}"
                for i in range(3))
     for figure in figures:
@@ -282,19 +297,24 @@ def test_table_organization_and_synthesis_wait_for_all_analysis_and_run_once(rep
 
     def respond(key, user):
         calls.append(key)
-        if key in {"figure", "chunk-1", "chunk-2"}:
+        if key in {"chunk-1", "chunk-2"}:
             time.sleep(0.01)
             completed.add(key)
-            return "方法图解读" if key == "figure" else "### Table 1: Scores\n| Model | Score |\n|---|---|\n| A | 91.2 |"
-        assert completed == {"figure", "chunk-1", "chunk-2"}
+            return "### Table 1: Scores\n| Model | Score |\n|---|---|\n| A | 91.2 |"
+        if key == "figure":
+            time.sleep(0.02)
+            return "方法图解读"
+        # Table organization and Stage 2 wait for ALL chunks, NOT background figures (ADR 0016).
+        assert {"chunk-1", "chunk-2"}.issubset(completed)
         if key == "table":
             return json.dumps(plan)
         assert calls.count("table") == 1
-        return "# Concurrent paper\n\n## 关键结果\n[[表格:table-1]]"
+        return _valid_concurrent_report("分析。", extra="[[表格:table-1]]")
 
     _, _, _, generate = report_case(respond, figures=1)
-    assert "91.2" in generate()
-    assert calls.count("table") == calls.count("report") == calls.count("rewrite") == 1 and len(calls) == 6
+    output = generate()
+    assert "91.2" in output and "方法图解读" in output
+    assert calls.count("table") == calls.count("rewrite") == 1 and len(calls) == 5
 
 
 def test_serial_setting_sends_only_one_analysis_request_at_a_time(report_case):

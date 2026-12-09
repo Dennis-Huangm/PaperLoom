@@ -77,15 +77,19 @@ def test_report_generation_uses_organized_tables_without_semantic_rule_import(mo
     from paperloom.reports.report import ReportGenerator
     note = '### Table 1\n| Model | Score |\n|---|---|\n| A | 91.2 |'
     plan = {'tables': [{'number': 1, 'caption': '模型表现', 'variants': [
-        {'schema': 'e1', 'condition': '', 'note': '分数越高越好。', 'rows': [['e1-r1']]}]}]}
+        {'schema': 'e1', 'condition': '', 'note': '分数越高越好。', 'rows': [['e1-r1', 'e2-r1']]}]}]}
+    prose = (
+        '# Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\n方法。\n\n'
+        '## 实验设置\n设置。\n\n## 关键结果\n\n精读分析。\n\n[[表格:table-1]]\n\n## 局限性\n局限。'
+    )
     legacy = Mock(side_effect=AssertionError('Legacy semantic importer must not run'))
     monkeypatch.setattr(ReportTables, 'from_notes', legacy)
-    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, json.dumps(plan),
-        '# Paper\n\n## 关键结果\n\n分析。\n\n[[表格:table-1]]',
-        '# Paper\n\n## 关键结果\n\n精读分析。\n\n[[表格:table-1]]']))
-    result = ReportGenerator(llm, LLMConfig()).generate(
+    # Multi-shard extraction with duplicate Table 1 triggers ADR 0008 LLM table organization.
+    big_text = ('A' * 3000) + '\n\n' + ('B' * 3000)
+    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, note, json.dumps(plan), prose]))
+    result = ReportGenerator(llm, LLMConfig(max_chunk_chars=4000, analysis_workers=1)).generate(
         Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
-        VerifiedMetadata(), ParsedPaper(note, [note]), [])
+        VerifiedMetadata(), ParsedPaper(big_text, [big_text]), [])
     assert '模型表现' in result and '分数越高越好。' in result and '| A | 91.2 |' in result
     assert llm.chat.call_count == 4
     legacy.assert_not_called()

@@ -131,8 +131,14 @@ def test_generator_keeps_owned_tables_without_a_citation_repair_call(monkeypatch
     from paperloom.reports.report import ReportGenerator
     import paperloom.reports.report as module
     note = '### Table 1: Results\n\n| Model | Score |\n|---|---|\n| A | 91.2 |\n| B | 87.1 |'
-    draft = ('# Paper\n\n## 关键结果\n\n### 主结果\n分析。\n\n'
-             '#### Table 1: Results\n\n| Model | Score |\n|---|---|\n| A | 999.0 |')
+    draft = ('# Paper\n\n'
+             '## 研究问题与背景\n背景。\n\n'
+             '## 核心方法\n方法。\n\n'
+             '## 实验设置\n设置。\n\n'
+             '## 关键结果\n\n### 主结果\n分析。\n\n'
+             '[[表格:table-1]]\n\n'
+             '#### Table 1: Results\n\n| Model | Score |\n|---|---|\n| A | 999.0 |\n\n'
+             '## 局限性\n局限。')
     def chat(system, prompt):
         if '这是论文第' in prompt:
             return note

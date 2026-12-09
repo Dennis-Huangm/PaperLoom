@@ -6,7 +6,7 @@ import re
 
 from ..evidence import TOKEN
 from ..report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint
-from ...runtime.model_access.llm import ReportOutputError
+from ...runtime.model_access.llm import ModelRequest, ReportOutputError
 from ...runtime.jobs.task_runtime import task_warning
 from ...runtime.model_access.model_budget import ModelBudgetExceeded
 from .table_extraction import section_headings as _headings
@@ -208,11 +208,13 @@ def _table_source_pages(parsed, inventory, extracted_numbers):
     return result
 
 
-def organize_tables(notes, inventory, parsed, chat):
+def organize_tables(notes, inventory, parsed, chat, *, skip_if_unique: bool = False):
     """One best-effort writing call; malformed output never blocks a report.
 
     Only structural references are checked. Semantic duplicate decisions belong
     to the writer; all original rows and its plan are kept in the catalogue.
+    When ``skip_if_unique`` is enabled and no table number appears more than
+    once across notes, skip the model call and freeze immutable tables directly.
     Cancellation (BaseException) propagates like other report writing calls.
     """
     resolutions = ()
@@ -222,26 +224,51 @@ def organize_tables(notes, inventory, parsed, chat):
         if not extractions:
             return ReportTables(())
         extracted_numbers = {e['number'] for e in extractions}
+        if skip_if_unique and len(extractions) == len(extracted_numbers):
+            result = ReportTables.from_notes(notes, inventory)
+            return replace(result, source_resolutions=result.source_resolutions + resolutions)
         material = {
             'extractions': extractions,
             'notes': _table_note_context(notes, extractions),
             'source_pages': _table_source_pages(parsed, inventory, extracted_numbers),
         }
         prompt = PROMPT + json.dumps(material, ensure_ascii=False) + PROMPT_TAIL
-        checkpoint = current_report_checkpoint()
-        inputs = [SYSTEM, prompt]
-        cached = checkpoint.get(TABLE_ORGANIZATION_STAGE, inputs) if checkpoint else None
-        result = None
-        if cached is not None:
-            try:
-                result = _assemble(extract_json_object(cached), extractions, inventory)
-            except (ValueError, KeyError, TypeError):
-                pass  # Older checkpoints may hold a parsed but unusable table plan.
-        if result is None:
-            raw = chat(TABLE_ORGANIZATION_STAGE, SYSTEM, prompt)
-            result = _assemble(extract_json_object(raw), extractions, inventory)
-            if checkpoint:
-                checkpoint.put(TABLE_ORGANIZATION_STAGE, inputs, raw)
+        if hasattr(chat, "complete"):
+            def _valid_plan(raw_text: str) -> bool:
+                try:
+                    _assemble(extract_json_object(raw_text), extractions, inventory)
+                    return True
+                except (ValueError, KeyError, TypeError):
+                    return False
+
+            response = chat.complete(
+                ModelRequest(
+                    role="table_org",
+                    system=SYSTEM,
+                    user=prompt,
+                    json_mode=True,
+                    retry_on_error=False,
+                    stage=TABLE_ORGANIZATION_STAGE,
+                    cache_key=TABLE_ORGANIZATION_STAGE,
+                    accept=_valid_plan,
+                )
+            )
+            result = _assemble(extract_json_object(response.text), extractions, inventory)
+        else:
+            checkpoint = current_report_checkpoint()
+            inputs = [SYSTEM, prompt]
+            cached = checkpoint.get(TABLE_ORGANIZATION_STAGE, inputs) if checkpoint else None
+            result = None
+            if cached is not None:
+                try:
+                    result = _assemble(extract_json_object(cached), extractions, inventory)
+                except (ValueError, KeyError, TypeError):
+                    pass  # Older checkpoints may hold a parsed but unusable table plan.
+            if result is None:
+                raw = chat(TABLE_ORGANIZATION_STAGE, SYSTEM, prompt)
+                result = _assemble(extract_json_object(raw), extractions, inventory)
+                if checkpoint:
+                    checkpoint.put(TABLE_ORGANIZATION_STAGE, inputs, raw)
         result = replace(result, organization=({**result.organization[0], 'notes': notes},))
     except (CheckpointWriteError, ModelBudgetExceeded):
         raise

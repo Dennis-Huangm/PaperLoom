@@ -161,8 +161,8 @@ def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm,
             with pytest.raises(RuntimeError, match="第 1 个正文分片"):
                 reporter.generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
             assert not (checkpoint.root / "chunk-1.json").exists()
-    assert len(requests) == (4 if finish == "stop" else 2)
-    assert not json.loads(requests[0].content).get("stream")
+    assert len(requests) == (3 if finish == "stop" else 2)
+    assert json.loads(requests[0].content).get("stream") is True
     assert all(json.loads(r.content)["max_tokens"] == 32768 for r in requests)
 
 
@@ -217,6 +217,12 @@ def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, 
     def respond(request):
         if len(requests) == 2:
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PartialStream())
+        if len(requests) == 3:
+            valid = (
+                "# Offline paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nstreamed answer\n\n"
+                "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events(parts=(valid,))))
         return completion(request)
 
     config = AppConfig(output_dir=str(tmp_path))
@@ -230,11 +236,10 @@ def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, 
             reporter.generate(*args)
         assert len(requests) == 2
         assert (checkpoint.root / "chunk-1.json").is_file()
-        assert not (checkpoint.root / "report.json").exists()
+        assert not (checkpoint.root / "report-rewrite.json").exists()
         assert "streamed answer" in reporter.generate(*args)
-    assert (checkpoint.root / "report.json").is_file()
     assert (checkpoint.root / "report-rewrite.json").is_file()
-    assert [json.loads(req.content).get("stream", False) for req in requests] == [False, True, True, True]
+    assert [json.loads(req.content).get("stream", False) for req in requests] == [True, True, True]
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])
@@ -272,8 +277,9 @@ def test_report_limit_preserved_when_service_requires_completion_token_parameter
     ReportGenerator(llm, config).generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
     llm.chat("system", "short request")
     payloads = [json.loads(req.content) for req in requests]
+    # Attempt 1 probes max_tokens -> switches to max_completion_tokens and memoizes it for Stage 2.
     assert [(p.get("max_tokens"), p.get("max_completion_tokens")) for p in payloads] == [
-        (8192, None), (None, 8192), (8192, None), (None, 8192), (8192, None), (None, 8192), (None, None)]
+        (8192, None), (None, 8192), (None, 8192), (None, None)]
 
 
 @pytest.mark.parametrize("retry_after", ["3", "120"])
@@ -309,10 +315,10 @@ def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(
     raw = (checkpoint.root / "model-requests.jsonl").read_text(encoding="utf-8")
     records = [json.loads(line) for line in raw.splitlines()]
     events = [record for record in records if record["event"] == "finished"]
-    assert [record["event"] for record in records] == ["started", "finished"] * 3
-    assert len(events) == len(requests) == 3
-    assert [event["stage"] for event in events] == ["chunk-1", "report", "report-rewrite"]
-    assert [json.loads(request.content).get("stream", False) for request in requests] == [False, True, True]
+    assert [record["event"] for record in records] == ["started", "finished"] * 2
+    assert len(events) == len(requests) == 2
+    assert [event["stage"] for event in events] == ["chunk-1", "report-rewrite"]
+    assert [json.loads(request.content).get("stream", False) for request in requests] == [True, True]
     assert all(event["outcome"] == "success" and event["elapsed_seconds"] >= 0 for event in events)
     assert "private-paper-text" not in raw and "offline-test-key" not in raw and "offline.test" not in raw
 
@@ -390,7 +396,7 @@ def test_completed_response_survives_inflight_cancellation(offline_llm, tmp_path
     def respond(request):
         nonlocal cancelled
         cancelled = True
-        return completion(request)
+        return completion()
 
     llm, requests, _ = offline_llm(respond)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
@@ -466,7 +472,13 @@ def test_cancelled_task_does_not_send_or_consume_budget(offline_llm):
 
 
 def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, tmp_path):
-    llm, requests, _ = offline_llm(completion)
+    valid = (
+        "# Offline paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nstreamed answer\n\n"
+        "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
+    )
+    llm, requests, _ = offline_llm(
+        lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events(parts=(valid,))))
+    )
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
@@ -474,8 +486,8 @@ def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, t
     with bind_report_checkpoint(checkpoint):
         result = ReportGenerator(llm, config.llm).generate(
             paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
-    assert "streamed answer" in result and len(requests) == 3
-    assert (checkpoint.root / "report.json").is_file()
+    assert "streamed answer" in result and len(requests) == 2
+    assert (checkpoint.root / "chunk-1.json").is_file()
     assert (checkpoint.root / "report-rewrite.json").is_file()
 
 
@@ -541,7 +553,7 @@ def test_empty_stop_completion_retries_once_and_recovers(offline_llm, tmp_path):
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
     with bind_report_checkpoint(checkpoint), request_stage("chunk-3"):
-        assert llm.chat("system", "chunk") == "complete report"
+        assert llm.chat("system", "chunk") == "streamed answer"
     assert len(requests) == 2
     assert sum(sleeps) == pytest.approx(1.0)
     rows = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text("utf-8").splitlines()]

@@ -33,7 +33,11 @@ def setup(tmp_path):
     # These legacy crash/fallback scenarios deliberately finish one call at a time.
     config.llm.analysis_workers = 1
     config.obsidian.enabled = False
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value="# Checkpoint Paper\n\n## 核心方法\nEvidence"),
+    valid_report = (
+        "# Checkpoint Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nEvidence\n\n"
+        "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
+    )
+    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=valid_report),
                           client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
     clients = SimpleNamespace(
         llm=llm, reporter=ReportGenerator(llm, config.llm), alphaxiv=None,
@@ -122,7 +126,7 @@ def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_repor
         child = manager.retry(identifier, "alpha")
         recovered = wait_job(manager, child.id)
         assert recovered.status == "succeeded"
-        assert clients.llm.chat.call_count == 4  # two remaining chunks plus fact draft and rewrite
+        assert clients.llm.chat.call_count == 3  # two remaining chunks plus sole Stage 2 rewrite
         assert clients.arxiv.download_pdf.call_count == clients.parser.parse.call_count == 1
         assert recovered.report_progress == {"parsed": True, "chunks_done": 3, "chunks_total": 3,
                                              "report_ready": True, "resumable": False}
@@ -162,9 +166,9 @@ def test_final_integration_failure_reuses_all_chunks_and_completed_report(tmp_pa
     target.mkdir()
     parsed = restored.restore_parsed(target)
     first = generate(clients, restored, parsed)
-    assert clients.llm.chat.call_count == 2
+    assert clients.llm.chat.call_count == 1
     assert generate(clients, restored, parsed) == first
-    assert clients.llm.chat.call_count == 2
+    assert clients.llm.chat.call_count == 1
 
 
 def test_request_timeout_change_reuses_completed_model_responses(tmp_path):
@@ -181,7 +185,7 @@ def test_higher_report_limit_keeps_confirmed_steps_and_rebuilds_legacy_notes(tmp
     generate(clients, checkpoint, parsed)
     clients.llm.chat.reset_mock()
     config.llm.report_output_limit = 32768
-    for name in ("chunk-1", "report"):
+    for name in ("chunk-1", "report-rewrite"):
         path = checkpoint.root / f"{name}.json"
         record = read_json(path)
         del record["finish_reason"]  # Simulate the legacy on-disk format.
@@ -208,7 +212,7 @@ def test_incompatible_processing_inputs_are_not_reused(tmp_path, monkeypatch, ch
     elif change == "chunks":
         config.llm.max_chunk_chars = 5000
     elif change == "prompt":
-        monkeypatch.setattr("paperloom.reports.report.CHUNK_SYSTEM", "Changed extraction instructions")
+        monkeypatch.setattr("paperloom.reports.synthesis.EXTRACTION_SYSTEM", "Changed extraction instructions")
     elif change == "source":
         pdf = tmp_path / "paper.pdf"
         pdf.write_bytes(b"different source PDF")
@@ -271,7 +275,7 @@ def test_cancel_inflight_keeps_completed_chunk_for_next_attempt(tmp_path):
     assert read_json(checkpoint.root / "chunk-1.json")["text"] == "completed before cancellation boundary"
     clients.llm.chat.reset_mock(side_effect=True)
     generate(clients, checkpoint, parsed)
-    assert clients.llm.chat.call_count == 4
+    assert clients.llm.chat.call_count == 3
 
 
 def test_failed_checkpoint_write_stops_without_marking_chunk_complete(tmp_path, monkeypatch):
@@ -354,7 +358,7 @@ with bind_report_checkpoint(cp):
     clients.llm.client = None
     restored = ReportCheckpoint(tmp_path, config, paper(), {"id": (tmp_path / "identifier").read_text()})
     generate(clients, restored, clients.parser.parse.return_value)
-    assert clients.llm.chat.call_count == 4
+    assert clients.llm.chat.call_count == 3
 
 
 def test_figure_explanations_reused_with_verified_image(tmp_path):

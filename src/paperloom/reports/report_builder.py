@@ -6,9 +6,12 @@ mutating configuration.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
 from pathlib import Path
 import shutil
+from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -58,7 +61,7 @@ class PaperReportBuilder:
             output = Path(config.output_dir)
             self.output_root = output if output.is_absolute() else project_root / output
         self._owns_clients = clients is None
-        self.clients = clients if clients is not None else ResearchClients(config)
+        self.clients = clients if clients is not None else ResearchClients(config, project_root=project_root)
 
     def close(self) -> None:
         if self._owns_clients:
@@ -108,7 +111,7 @@ class PaperReportBuilder:
         )
         with bind_report_checkpoint(checkpoint):
             if process_paper is not None:
-                kwargs = {"local_pdf": local_pdf}
+                kwargs: dict[str, Any] = {"local_pdf": local_pdf}
                 if auto_sync_obsidian is not None:
                     kwargs["auto_sync_obsidian"] = auto_sync_obsidian
                 artifact = process_paper(paper, run_dir, False, **kwargs)
@@ -151,75 +154,102 @@ class PaperReportBuilder:
         reviews = reviewed_material(self.output_root, paper) if not demo else {}
         publication = None
         if not demo:
-            task_progress("正在核验论文元数据…", 18)
-            try:
-                metadata = self.clients.verifier.verify(paper)
-            except Exception as exc:
-                errors.append(f"元数据核验失败：{exc}")
-                task_warning(
-                    "出版元数据核验",
-                    f"核验失败，已使用 arXiv 元数据：{type(exc).__name__}: {exc}",
-                )
-            if apply_publication_review(metadata, reviews.get("publication")):
-                publication = reviews["publication"]
+            task_progress("正在并行核验元数据、解析 PDF 与提取论文图示…", 22)
             pdf_path = paper_dir / "paper.pdf"
-            try:
-                task_progress("正在下载论文 PDF…", 27)
-                parsed = checkpoint.restore_parsed(paper_dir, local_pdf) if checkpoint else None
-                if parsed is None:
-                    if local_pdf:
-                        shutil.copy2(local_pdf, pdf_path)
-                    else:
-                        self.clients.arxiv.download_pdf(paper, pdf_path)
-                    task_progress("PDF 已下载，正在解析正文和图片…", 40)
-                    parsed = self.clients.parser.parse(pdf_path, paper_dir)
-                    if checkpoint and parsed.text.strip():
-                        checkpoint.save_parsed(parsed, pdf_path)
+            html_stage = paper_dir / "_html_stage"
+            # Restore reusable checkpoints synchronously before launching network/parse tasks.
+            parsed = checkpoint.restore_parsed(paper_dir, local_pdf) if checkpoint else None
+            selected_figures = checkpoint.restore_selection(paper_dir) if (checkpoint and parsed is not None) else None
+
+            def _verify_meta() -> VerifiedMetadata:
+                return self.clients.verifier.verify(paper)
+
+            def _download_and_parse():
+                if local_pdf:
+                    shutil.copy2(local_pdf, pdf_path)
                 else:
-                    task_progress("已复用校验通过的 PDF 正文与图片解析结果…", 40)
-                if not parsed.text.strip():
-                    raise ValueError("PDF 未提取到有效正文，将生成摘要级报告")
-                pdf_figures = [figure for figure in parsed.figures if figure.kind == "page_figure"]
-                selected_figures = checkpoint.restore_selection(paper_dir) if checkpoint else None
-                if selected_figures is None:
+                    self.clients.arxiv.download_pdf(paper, pdf_path)
+                return self.clients.parser.parse(pdf_path, paper_dir)
+
+            def _fetch_html() -> list[FigureCandidate]:
+                html_stage.mkdir(parents=True, exist_ok=True)
+                return self.clients.arxiv_html.fetch(f"{paper.arxiv_id}{revision}", html_stage)
+
+            try:
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="report-prefetch") as prefetch_pool:
+                    meta_future = prefetch_pool.submit(copy_context().run, _verify_meta)
+                    parse_future = (
+                        prefetch_pool.submit(copy_context().run, _download_and_parse)
+                        if parsed is None
+                        else None
+                    )
+                    html_future = (
+                        prefetch_pool.submit(copy_context().run, _fetch_html)
+                        if selected_figures is None
+                        else None
+                    )
+
                     try:
-                        task_progress("正在补充提取论文方法图与实验图…", 54)
-                        html_figures = self.clients.arxiv_html.fetch(f"{paper.arxiv_id}{revision}", paper_dir)
+                        metadata = meta_future.result()
+                    except Exception as exc:
+                        errors.append(f"元数据核验失败：{exc}")
+                        task_warning(
+                            "出版元数据核验",
+                            f"核验失败，已使用 arXiv 元数据：{type(exc).__name__}: {exc}",
+                        )
+                    if apply_publication_review(metadata, reviews.get("publication")):
+                        publication = reviews["publication"]
+
+                    try:
+                        if parse_future is not None:
+                            parsed = parse_future.result()
+                            if checkpoint and parsed.text.strip():
+                                checkpoint.save_parsed(parsed, pdf_path)
+                        else:
+                            task_progress("已复用校验通过的 PDF 正文与图片解析结果…", 40)
+                        if not parsed or not parsed.text.strip():
+                            raise ValueError("PDF 未提取到有效正文，将生成摘要级报告")
+                        pdf_figures = [figure for figure in parsed.figures if figure.kind == "page_figure"]
+                        if selected_figures is None:
+                            try:
+                                html_figures = html_future.result() if html_future is not None else []
+                            except CheckpointWriteError:
+                                raise
+                            except Exception as exc:
+                                task_warning(
+                                    "arXiv HTML",
+                                    f"HTML 图片提取失败，已仅使用 PDF 图片：{type(exc).__name__}: {exc}",
+                                )
+                                html_figures = []
+                            selected_figures = merge_report_figures(pdf_figures, html_figures)
+                            if checkpoint and html_figures:
+                                checkpoint.save_selection(selected_figures)
+                        for index, figure in enumerate(selected_figures, start=1):
+                            if figure.role == "method" and (not figure.image_available or len(method_figures) >= 8):
+                                continue
+                            suffix = figure.path.suffix or ".png"
+                            prefix = "experiment" if figure.role == "experiment" else "method"
+                            figure_copy = paper_dir / f"{prefix}-figure-{index:02d}{suffix}"
+                            if figure.image_available and figure_copy.resolve() != figure.path.resolve():
+                                shutil.copy2(figure.path, figure_copy)
+                            figure.path = figure_copy
+                            if figure.role == "experiment":
+                                apply_figure_review(figure, reviews.get("figures", {}))
+                            report_figures.append(figure)
+                            if figure.role == "method":
+                                method_figures.append(figure)
+                        main_figure = method_figures[0] if method_figures else None
                     except (CheckpointWriteError, OSError):
                         raise
                     except Exception as exc:
+                        errors.append(f"PDF下载或解析失败：{exc}")
                         task_warning(
-                            "arXiv HTML",
-                            f"HTML 图片提取失败，已仅使用 PDF 图片：{type(exc).__name__}: {exc}",
+                            "PDF 下载与解析",
+                            f"全文处理失败，将生成摘要级报告：{type(exc).__name__}: {exc}",
                         )
-                        html_figures = []
-
-                    selected_figures = merge_report_figures(pdf_figures, html_figures)
-                    if checkpoint and html_figures:
-                        checkpoint.save_selection(selected_figures)
-                for index, figure in enumerate(selected_figures, start=1):
-                    if figure.role == "method" and (not figure.image_available or len(method_figures) >= 8):
-                        continue
-                    suffix = figure.path.suffix or ".png"
-                    prefix = "experiment" if figure.role == "experiment" else "method"
-                    figure_copy = paper_dir / f"{prefix}-figure-{index:02d}{suffix}"
-                    if figure.image_available and figure_copy.resolve() != figure.path.resolve():
-                        shutil.copy2(figure.path, figure_copy)
-                    figure.path = figure_copy
-                    if figure.role == "experiment":
-                        apply_figure_review(figure, reviews.get("figures", {}))
-                    report_figures.append(figure)
-                    if figure.role == "method":
-                        method_figures.append(figure)
-                main_figure = method_figures[0] if method_figures else None
-            except (CheckpointWriteError, OSError):
-                raise
-            except Exception as exc:
-                errors.append(f"PDF下载或解析失败：{exc}")
-                task_warning(
-                    "PDF 下载与解析",
-                    f"全文处理失败，将生成摘要级报告：{type(exc).__name__}: {exc}",
-                )
+            finally:
+                if html_stage.exists():
+                    shutil.rmtree(html_stage, ignore_errors=True)
         task_progress("正在调用模型阅读全文并撰写报告…", 65)
         report_quality = "full" if parsed and parsed.text.strip() and self.clients.llm.enabled else "abstract"
         try:
