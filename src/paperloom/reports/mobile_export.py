@@ -103,10 +103,9 @@ def export_catalog(items: list[dict[str, Any]], output: Path, previous: Entries)
     static = PACKAGE_ROOT / "static"
     shutil.copytree(static / "vendor/katex", assets / "katex", dirs_exist_ok=True)
     shutil.copyfile(static / "math.js", assets / "math.js")
-    mermaid_vendor = static / "vendor/mermaid/mermaid.min.js"
-    if mermaid_vendor.is_file():
-        (assets / "mermaid").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(mermaid_vendor, assets / "mermaid/mermaid.min.js")
+    mermaid_vendor = static / "vendor/mermaid"
+    if (mermaid_vendor / "mermaid.min.js").is_file():
+        shutil.copytree(mermaid_vendor, assets / "mermaid", dirs_exist_ok=True)
         shutil.copyfile(static / "mermaid-init.js", assets / "mermaid-init.js")
     (assets / "reader.css").write_text(REPORT_STYLE + (static / "mobile-reports.css").read_text(encoding="utf-8"),
                                        encoding="utf-8")

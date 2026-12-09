@@ -18,7 +18,7 @@ from ..sources.pdf_pipeline import extract_report_figures
 from ..sources.source_spans import normalize_grouped_source_ids
 from ..utils import atomic_write_text, read_json, write_json
 from .evidence import attach_evidence
-from .report import ReportGenerator, _accept_rewritten_draft, finalize_report_structure
+from .report import accept_rewritten_draft, finalize_report_structure, normalize_report_title
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
 from .report_figures import experiment_block, expand_experiment_groups, figure_number
 from .report_metadata import protect_metadata
@@ -81,9 +81,9 @@ def _rewrite_from_draft(folder, paper, payload, clients):
     rewritten = clients.reporter.rewrite_for_readability(
         fact_draft, paper, tables=catalogue, figures=figures
     )
-    if not _accept_rewritten_draft(fact_draft, rewritten):
+    if not accept_rewritten_draft(fact_draft, rewritten):
         raise ValueError("精读改写结果不完整，未发布修订副本；原报告保持不变。")
-    rewritten = ReportGenerator._normalize_title(rewritten, paper.title)
+    rewritten = normalize_report_title(rewritten, paper.title)
     atomic_write_text(fact_path, fact_draft)
     atomic_write_text(draft_path, rewritten)
     return _republish(folder, paper, payload)

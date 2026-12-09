@@ -423,6 +423,25 @@ class ReportTables:
             blocks.append('\n'.join(lines))
         return '\n\n'.join(blocks)
 
+    @staticmethod
+    def _table_cells_match(table: SourceTable, text: str) -> bool:
+        actual = [rows for number, rows, *_ in _blocks(text) if number == table.number]
+        expected = [
+            [
+                tuple((h, _cell_value(v, h)) for h, v, role in zip(variant.headers, row.cells, variant.column_roles) if role == 'data')
+                for row in variant.rows
+            ]
+            for variant in table.variants
+        ]
+        observed = [
+            [
+                tuple((h, _cell_value(c[0], h)) for h, c in zip(row['headers'], row['cells']) if column_role(h) == 'data')
+                for row in rows
+            ]
+            for rows in actual
+        ]
+        return expected == observed
+
     def data_intact(self, report):
         """Compare only owned data cells and order, never citations or prose."""
         try:
@@ -435,33 +454,18 @@ class ReportTables:
                     managed_by_id[match[1]] = match[0]
                 if len(managed_by_id) != len(self.tables):
                     return False
-                for table in self.tables:
-                    block = managed_by_id.get(table.id)
-                    if block is None:
-                        return False
-                    actual = [rows for number, rows, *_ in _blocks(block) if number == table.number]
-                    expected = [[tuple((h, _cell_value(v, h)) for h, v, role in zip(variant.headers, row.cells, variant.column_roles)
-                                       if role == 'data') for row in variant.rows] for variant in table.variants]
-                    observed = [[tuple((h, _cell_value(c[0], h)) for h, c in zip(row['headers'], row['cells'])
-                                       if column_role(h) == 'data') for row in rows] for rows in actual]
-                    if expected != observed:
-                        return False
-                return True
-            for table in self.tables:
-                actual = [rows for number, rows, *_ in _blocks(report) if number == table.number]
-                expected = [[tuple((h, _cell_value(v, h)) for h, v, role in zip(variant.headers, row.cells, variant.column_roles)
-                                   if role == 'data') for row in variant.rows] for variant in table.variants]
-                observed = [[tuple((h, _cell_value(c[0], h)) for h, c in zip(row['headers'], row['cells'])
-                                   if column_role(h) == 'data') for row in rows] for rows in actual]
-                if expected != observed:
-                    return False
-            return True
+                return all(
+                    (block := managed_by_id.get(table.id)) is not None and self._table_cells_match(table, block)
+                    for table in self.tables
+                )
+            return all(self._table_cells_match(table, report) for table in self.tables)
         except Exception:
             return False
 
     def prepare_draft(self, draft):
         known = {table.number for table in self.tables}
         headings = list(_headings(draft))
+        slotted = {match[1] for match in _SLOT.finditer(draft)}
         edits = []
         # Replace raw copies of frozen tables only. Unnumbered prose comparison
         # mini-tables that sit alongside an explicit [[表格:table-N]] slot stay intact.
@@ -469,8 +473,7 @@ class ReportTables:
             if number not in known:
                 continue
             heading = next((h for h in reversed(headings) if h[0] < rows[0]['header_start']), None)
-            has_slot = bool(re.search(rf'(?m)^[ \t]*\[\[表格:table-{number}(?:\|(?:展开|折叠))?\]\][ \t]*$', draft))
-            if has_slot and (heading is None or _table_caption_heading(heading[3]) != number):
+            if f'table-{number}' in slotted and (heading is None or _table_caption_heading(heading[3]) != number):
                 continue
             edits.append((rows[0]['header_start'], rows[-1]['end'], f'[[表格:table-{number}]]'))
         for start, end, replacement in sorted(edits, reverse=True):
@@ -535,7 +538,7 @@ class ReportTables:
         folded = (
             display == '折叠'
             or (display is None and (total_rows >= 10 or max_cols >= 6))
-            or (display == '展开' and total_rows >= 15)
+            or (display == '展开' and (total_rows >= 15 or max_cols >= 8))
         )
         if folded:
             lines.insert(2, f'<details class="report-table-details">\n<summary>完整模型与指标结果（Table {table.number}）</summary>\n')

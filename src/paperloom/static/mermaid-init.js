@@ -1,20 +1,22 @@
 // Offline Mermaid enhancement: strict security, basic diagrams only, graceful text fallback.
 (() => {
   if (window.PaperLoomMermaid) return;
-  const ALLOWED = /^(?:flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?)\b/;
+  const ALLOWED = /^(?:flowchart|graph)\b/;
   const UNSAFE = /^\s*%%\{|\bclick\s+/im;
   let initialized = false;
   let seq = 0;
 
   function ensureInit() {
-    if (initialized || !window.mermaid) return false;
-    window.mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'neutral',
-      flowchart: {htmlLabels: false, useMaxWidth: true},
-    });
-    initialized = true;
+    if (!window.mermaid) return false;
+    if (!initialized) {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: 'neutral',
+        flowchart: {htmlLabels: false, useMaxWidth: true},
+      });
+      initialized = true;
+    }
     return true;
   }
 

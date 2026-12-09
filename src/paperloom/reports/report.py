@@ -29,7 +29,7 @@ from ..sources.source_spans import (
 from .report_metadata import metadata_link, protect_metadata
 from .tables.table_extraction import normalize_table_titles
 from .tables.report_tables import ReportTables, GeneratedReport
-from .report_figures import expand_experiment_groups, experiment_material, figure_reading, render_experiment_figures
+from .report_figures import expand_experiment_groups, experiment_material, figure_number, figure_reading, render_experiment_figures
 
 
 CHUNK_SYSTEM = """你是严谨的 AI 论文阅读助手。仅依据提供的论文片段抽取信息，不得补写不存在的结论。
@@ -131,6 +131,7 @@ REWRITE_GUIDANCE = """请按以下 6 条标尺把事实底稿重构为面向人�
 4. **通用审稿人批判视角与问题导向小节**：
    - 在 `## 核心方法` 和 `## 关键结果` 内，围绕这篇论文最值得追问的问题组织三级标题（例如“方法到底在优化什么？”“强基线还有效吗？”“独立搜索到底发现了什么机制？”“消融实验真的证明每个模块有效吗？”），按论文类型自适应展开，不机械套固定模板；
    - 主动区分“作者的宣传性结论”和“数据实际支撑的边界”，把弱基线落差、跨种子极端方差、消融混杂或统计显著性不足讲透；
+   - 全程保持通用研究者与审稿人视角，不围绕特定研究方向或私人课题规划发散，若底稿出现方向推荐分数或私人课题关联措辞予以剔除；
    - `## 局限性` 继续严格拆分为“作者明确陈述”和“基于报告材料的分析者推断”，后者每条带“推断”标签。
 
 5. **助读元素与原文事实严格隔离**：
@@ -148,7 +149,7 @@ REWRITE_GUIDANCE = """请按以下 6 条标尺把事实底稿重构为面向人�
    - 所有数学公式使用标准 LaTeX（行内 `\\(...\\)`、独立 `\\[...\\]`）；不输出“方法图解析”“主图说明”“阅读建议”“核验备注”。"""
 
 
-def _accept_rewritten_draft(fact_draft: str, rewritten: str) -> bool:
+def accept_rewritten_draft(fact_draft: str, rewritten: str) -> bool:
     """Reject empty, severely truncated, or structurally broken rewrites."""
     if not isinstance(rewritten, str) or not rewritten.strip():
         return False
@@ -164,11 +165,29 @@ def _accept_rewritten_draft(fact_draft: str, rewritten: str) -> bool:
     if len(fact_clean) >= 600 and len(cleaned) < len(fact_clean) * 0.30:
         return False
     fact_tables = set(re.findall(r"\[\[表格:(table-\d+)", fact_clean))
-    if len(fact_tables) >= 2:
+    if fact_tables:
         rewritten_tables = set(re.findall(r"\[\[表格:(table-\d+)", cleaned))
-        if not rewritten_tables:
+        if not fact_tables.issubset(rewritten_tables):
+            return False
+    fact_figures = {
+        int(n)
+        for m in re.finditer(r"(?m)^:::实验图组[ \t]+([\d ,，、]+)", fact_clean)
+        for n in re.findall(r"\d+", m[1])
+    } | {int(n) for n in re.findall(r"\[\[实验图:figure-(\d+)\]\]", fact_clean)}
+    if fact_figures:
+        rewritten_figures = {
+            int(n)
+            for m in re.finditer(r"(?m)^:::实验图组[ \t]+([\d ,，、]+)", cleaned)
+            for n in re.findall(r"\d+", m[1])
+        } | {int(n) for n in re.findall(r"\[\[实验图:figure-(\d+)\]\]", cleaned)}
+        if not fact_figures.issubset(rewritten_figures):
             return False
     return True
+
+
+def normalize_report_title(report: str, paper_title: str) -> str:
+    """Replace a literal prompt placeholder with the verified paper title."""
+    return ReportGenerator._normalize_title(report, paper_title)
 
 
 def _call_llm_chat(llm, system: str, user: str, *, temperature: float | None = None) -> str:
@@ -374,7 +393,7 @@ class ReportGenerator:
         self.llm = llm
         self.config = config
 
-    def _chat(self, key, system, user, *, temperature: float | None = None):
+    def _chat(self, key, system, user, *, temperature: float | None = None, validate=None):
         if key == TABLE_ORGANIZATION_STAGE:
             # The table organizer commits its checkpoint after resolving the plan's row IDs.
             task_checkpoint()
@@ -388,7 +407,7 @@ class ReportGenerator:
         task_checkpoint()
         with request_stage(key):
             result = _call_llm_chat(self.llm, system, user, temperature=temperature)
-        if checkpoint:
+        if checkpoint and (validate is None or validate(result)):
             checkpoint.put(key, inputs, result)
         return result
 
@@ -418,15 +437,14 @@ class ReportGenerator:
             if tables and tables.tables
             else "当前无托管原文表格。"
         )
+        experiment_numbers = [
+            num
+            for f in (figures or [])
+            if f.role == "experiment" and (num := figure_number(f)) < 10_000
+        ]
         figure_hint = (
-            "本报告包含的实验图编号："
-            + "、".join(
-                f"Figure {m.group(1)}"
-                for f in (figures or [])
-                if f.role == "experiment"
-                and (m := re.match(r"(?:Figure|Fig\.?)\s*(\d+)", f.caption, re.I))
-            )
-            if figures and any(f.role == "experiment" for f in figures)
+            "本报告包含的实验图编号：" + "、".join(f"Figure {n}" for n in experiment_numbers)
+            if experiment_numbers
             else "无额外实验图约束。"
         )
         prompt = f"""请将下面这份《{paper.title}》的中文事实底稿改写为面向人类研究者的精读报告。
@@ -445,6 +463,7 @@ class ReportGenerator:
             REWRITE_SYSTEM,
             prompt,
             temperature=REWRITE_TEMPERATURE,
+            validate=lambda text: accept_rewritten_draft(fact_draft, text),
         )
 
     def compose(
@@ -509,11 +528,6 @@ class ReportGenerator:
 ## 已核验/待核验元数据
 {metadata_text}
 
-## 推荐信息
-- 预筛分数：{paper.lexical_score:.2f}
-- LLM 相关性分数：{paper.llm_score if paper.llm_score is not None else '未使用'}
-- 推荐理由：{paper.recommendation_reason or '未生成'}
-
 ## 方法图材料（正文吸收原文支持的机制与连接，图示小节由程序生成）
 {figure_text}
 
@@ -542,7 +556,7 @@ class ReportGenerator:
 {table_catalogue.prompt_material()}
 
 每张表的 id 唯一。正文在讨论对应实验的小节中，用独立一行的 `[[表格:table-N]]` 选择展示位置。
-行数少且列数精简的核心小表可写 `[[表格:table-N|展开]]`；超过 10 行或 6 列的大表与补充矩阵写 `[[表格:table-N|折叠]]`。
+行数少且列数精简的核心小表可写 `[[表格:table-N|展开]]`；达到 10 行或 6 列的大表与补充矩阵写 `[[表格:table-N|折叠]]`。
 N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段落用普通文字引用原表号。
 {('不要输出已冻结实验表格的 Markdown 行、表头、Table 标题或表注；标题和指标定义由表格展示统一提供。' if table_catalogue.tables else '当前无托管表格，请直接根据分片笔记保留实验 Markdown 表格、中文标题、条件与脚注；不要使用表格位置指令。')}
 正文负责解释结果及其意义，不在表格位置指令前后复述表题、统计口径或单位。不重新抄写矩阵，不输出数据缺失占位行。
@@ -604,7 +618,7 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
             task_warning("精读改写", f"精读改写未完成，已保留事实底稿交付（{type(exc).__name__}）。")
             raw_draft = fact_draft
         else:
-            if _accept_rewritten_draft(fact_draft, rewritten):
+            if accept_rewritten_draft(fact_draft, rewritten):
                 raw_draft = rewritten
             else:
                 task_warning("精读改写", "改写结果不完整或丢失核心章节，已自动回退到事实底稿。")

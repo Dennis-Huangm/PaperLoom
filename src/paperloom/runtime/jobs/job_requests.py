@@ -13,6 +13,7 @@ from ..model_access.model_connection import bind_report_connection, connection_a
 
 
 RECOVERABLE = {"report", "digest", "weekly", "compare", "version-batch", "direction-overview"}
+REPORT_REVISION_STAGES = frozenset({"render", "metadata", "figure", "publish", "rewrite"})
 
 
 def full_report(request):
@@ -62,7 +63,7 @@ def restore_config(request, output_root):
 
 def recovery_note(kind, request=None):
     stage = ((request or {}).get("parameters") or {}).get("stage")
-    if kind == "report" and stage in {"figure", "render", "metadata", "publish", "rewrite"}:
+    if kind == "report" and stage in REPORT_REVISION_STAGES:
         if stage == "figure":
             return "按原图号重试局部更新，重新解读实验图并检查关联的跨图结论。"
         if stage == "rewrite":

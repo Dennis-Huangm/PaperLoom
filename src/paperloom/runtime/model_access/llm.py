@@ -33,6 +33,18 @@ class ReportOutputError(RuntimeError):
     """The report step did not receive a complete answer."""
 
 
+def _is_streaming_report_stage(stage: str) -> bool:
+    return stage in {"report", REWRITE_STAGE}
+
+
+def _report_stage_label(stage: str) -> str:
+    if stage == TABLE_ORGANIZATION_STAGE:
+        return "表格整理"
+    if stage == REWRITE_STAGE:
+        return "精读改写"
+    return "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+
+
 def _completion_fields(response: ChatCompletion):
     choice = response.choices[0] if response.choices else None
     if choice is None:
@@ -67,9 +79,8 @@ def _read_completion(client, kwargs, *, stream):
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
             stage = current_request_stage()
-            if parts and stage in {"report", REWRITE_STAGE}:
-                stage_label = "精读改写" if stage == REWRITE_STAGE else "最终整合"
-                raise ReportOutputError(f"{stage_label}传输中断，已收到部分正文。可手动继续全文分析。") from exc
+            if parts and _is_streaming_report_stage(stage):
+                raise ReportOutputError(f"{_report_stage_label(stage)}传输中断，已收到部分正文。可手动继续全文分析。") from exc
             if isinstance(exc, httpx.TransportError) and report_text_stage(stage):
                 raise APIConnectionError(request=events.response.request) from exc
             raise
@@ -251,7 +262,7 @@ class LLMClient:
         report_text = report_text_stage(stage)
         if report_text and self.config.report_output_limit is not None:
             kwargs["max_tokens"] = self.config.report_output_limit
-        stream = stage in {"report", REWRITE_STAGE}
+        stream = _is_streaming_report_stage(stage)
         for attempt in range(1, (1 if single_attempt else 2) + 1):
             task_checkpoint()
             if budget is not None:
@@ -278,17 +289,12 @@ class LLMClient:
                     delay = 1.0
                 else:
                     if report_text:
-                        if stage == TABLE_ORGANIZATION_STAGE:
-                            label = "表格整理"
-                        elif stage == REWRITE_STAGE:
-                            label = "精读改写"
-                        else:
-                            label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
+                        label = _report_stage_label(stage)
                         if reason == "length":
                             hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
                             raise ReportOutputError(f"{label}达到输出上限{hint}")
                         if reason != "stop" or not content.strip():
-                            if stage in {"report", REWRITE_STAGE} and content and not reason:
+                            if _is_streaming_report_stage(stage) and content and not reason:
                                 raise ReportOutputError(f"{label}未收到结束标记，已收到部分正文。可手动继续全文分析。")
                             detail = "，返回空内容" if not content.strip() else ""
                             raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}{detail}）。")

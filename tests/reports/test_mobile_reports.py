@@ -80,5 +80,6 @@ def test_phone_copy_bundles_offline_mermaid_assets_for_diagrams(tmp_path):
     assert "../../assets/mermaid/mermaid.min.js" in scripts
     assert "../../assets/mermaid-init.js" in scripts
     assert (output / "assets" / "mermaid" / "mermaid.min.js").is_file()
+    assert (output / "assets" / "mermaid" / "LICENSE").is_file()
     assert (output / "assets" / "mermaid-init.js").is_file()
 

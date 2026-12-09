@@ -359,3 +359,64 @@ flowchart LR
         resolved = urlsplit(urljoin(target.as_uri(), src))
         assert Path(url2pathname(resolved.path)).is_file(), f'Missing local script: {src}'
 
+
+def test_mermaid_init_script_re_renders_flowcharts_and_falls_back_on_disallowed_diagrams():
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node runtime unavailable')
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+let initCount = 0, renderCount = 0;
+function makeContainer(src) {
+  const pre = {hidden: false};
+  const code = {textContent: src};
+  const cls = new Set(['report-mermaid']);
+  return {
+    dataset: {},
+    isConnected: true,
+    children: [],
+    classList: {add: c => cls.add(c), has: c => cls.has(c)},
+    querySelector: sel => sel.includes('code') ? code : pre,
+    appendChild(el) { this.children.push(el); },
+    pre,
+  };
+}
+const c1 = makeContainer('flowchart LR\n  A --> B');
+const c2 = makeContainer('flowchart TD\n  X --> Y');
+const c3 = makeContainer('sequenceDiagram\n  A->>B: hi');
+const ctx = {
+  window: {
+    mermaid: {
+      initialize() { initCount++; },
+      async render(id, src) { renderCount++; return {svg: `<svg id="${id}">${src}</svg>`}; },
+    },
+  },
+  document: {
+    readyState: 'complete',
+    createElement: tag => ({tag, className: '', innerHTML: ''}),
+    querySelectorAll: sel => sel === '.report-mermaid' ? [c1] : [],
+  },
+};
+vm.runInNewContext(fs.readFileSync('src/paperloom/static/mermaid-init.js', 'utf8'), ctx);
+setTimeout(() => {
+  ctx.window.PaperLoomMermaid.render({querySelectorAll: () => [c2, c3]});
+  setTimeout(() => {
+    if (initCount !== 1) throw new Error(`expected 1 init, got ${initCount}`);
+    if (renderCount !== 2) throw new Error(`expected 2 renders, got ${renderCount}`);
+    if (c1.dataset.mermaidState !== 'rendered' || c2.dataset.mermaidState !== 'rendered') {
+      throw new Error('expected rendered state for flowcharts');
+    }
+    if (c3.dataset.mermaidState !== 'fallback' || !c3.classList.has('report-mermaid-fallback')) {
+      throw new Error('expected fallback for non-flowchart diagram');
+    }
+  }, 20);
+}, 20);
+"""
+    result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+

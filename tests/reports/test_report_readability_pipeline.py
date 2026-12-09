@@ -137,6 +137,9 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
     # Upstream chunk prompt explicitly requests concrete discoveries and credibility red flags.
     assert "发现" in CHUNK_SYSTEM or "机制" in CHUNK_SYSTEM
     assert "基线" in calls[0]["user"] or "疑点" in calls[0]["user"] or "方差" in calls[0]["user"]
+    # Stage 1 omits direction-specific recommendation scores; Stage 2 forbids personal-direction framing.
+    assert "## 推荐信息" not in calls[1]["user"]
+    assert "通用研究者与审稿人视角" in calls[2]["user"]
     # Stage 1 runs at default low temperature; Stage 2 runs at elevated readability temperature.
     assert calls[1]["temperature"] is None
     assert calls[2]["temperature"] is not None and calls[2]["temperature"] >= 0.3
@@ -150,8 +153,8 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
     assert REPORT_SECTION_ORDER[-1] == "论文速记卡"
 
 
-@pytest.mark.parametrize("bad_rewrite", ["error", "empty", "missing_sections"])
-def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(bad_rewrite: str) -> None:
+@pytest.mark.parametrize("bad_rewrite", ["error", "empty", "missing_sections", "missing_table_slot", "missing_figure_group"])
+def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path: Path, bad_rewrite: str) -> None:
     fact_draft = _sample_fact_draft()
     warnings: list[tuple[str, str]] = []
 
@@ -163,17 +166,25 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(bad_rewri
                 raise RuntimeError("temporary rewrite failure")
             if bad_rewrite == "empty":
                 return "   "
+            if bad_rewrite == "missing_table_slot":
+                return fact_draft.replace("[[表格:table-1|折叠]]", "")
+            if bad_rewrite == "missing_figure_group":
+                return fact_draft.replace(":::实验图组 2\n:::", "")
             return "# Title\n\n## 一句话总结\n只剩一句话，丢失了核心方法与关键结果。"
         return fact_draft
 
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    paper = _sample_paper()
+    parsed = ParsedPaper("Paper text", ["Paper text"])
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
     llm = SimpleNamespace(enabled=True, chat=chat, client=None)
-    generator = ReportGenerator(llm, LLMConfig())
+    generator = ReportGenerator(llm, config.llm)
     hooks = TaskHooks(lambda *_: None, lambda stage, msg: warnings.append((stage, msg)), lambda: False)
-    with bind_task_hooks(hooks):
+    with bind_task_hooks(hooks), bind_report_checkpoint(checkpoint):
         result = generator.compose(
-            _sample_paper(),
-            VerifiedMetadata(title=_sample_paper().title),
-            ParsedPaper("Paper text", ["Paper text"]),
+            paper,
+            VerifiedMetadata(title=paper.title),
+            parsed,
             [],
         )
 
@@ -181,6 +192,8 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(bad_rewri
     assert result.draft == fact_draft
     assert result.fact_draft == fact_draft
     assert any("精读改写" in stage for stage, _ in warnings)
+    # Rejected rewrites must never be cached as completed checkpoint steps.
+    assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
 
 
 def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_path: Path) -> None:
@@ -362,16 +375,21 @@ def test_large_frozen_tables_auto_fold_while_small_tables_stay_open() -> None:
         "### Table 4: Small\n\n| Level | Steps | Seeds |\n|---|---|---|\n"
         "| L0 | 50K | 1 |\n| L1 | 200K | 2 |\n| L2 | 1M | 3 |"
     )
+    ultra_wide = (
+        "### Table 5: UltraWide\n\n| C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 |\n"
+        "|---|---|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |"
+    )
     catalogue = ReportTables.from_notes(
-        [tall, wide, huge, small],
-        [{"number": 1}, {"number": 2}, {"number": 3}, {"number": 4}],
+        [tall, wide, huge, small, ultra_wide],
+        [{"number": 1}, {"number": 2}, {"number": 3}, {"number": 4}, {"number": 5}],
     )
     draft = (
         "## 关键结果\n\n"
         "[[表格:table-1]]\n\n"
         "[[表格:table-2]]\n\n"
         "[[表格:table-3|展开]]\n\n"
-        "[[表格:table-4|展开]]"
+        "[[表格:table-4|展开]]\n\n"
+        "[[表格:table-5|展开]]"
     )
     rendered = catalogue.render(draft)
 
@@ -384,6 +402,7 @@ def test_large_frozen_tables_auto_fold_while_small_tables_stay_open() -> None:
     assert "<details" in block_for("table-2")
     assert "<details" in block_for("table-3")
     assert "<details" not in block_for("table-4")
+    assert "<details" in block_for("table-5")
 
 
 def test_prose_comparison_mini_table_coexists_with_frozen_table_and_passes_preservation() -> None:

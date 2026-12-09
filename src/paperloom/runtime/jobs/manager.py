@@ -657,6 +657,9 @@ class JobManager:
                 request["config"]["llm"].update(model=llm.model, base_url_env=llm.base_url_env,
                     api_key_env=llm.api_key_env, report_output_limit=llm.report_output_limit)
                 request["report_connection"] = plan["connection"]
+            elif llm is not None and request["kind"] == "report" and request["parameters"].get("stage") == "rewrite":
+                request["config"]["llm"].update(model=llm.model, base_url_env=llm.base_url_env,
+                    api_key_env=llm.api_key_env, report_output_limit=llm.report_output_limit)
             checkpoint = copy.deepcopy(self.checkpoints[job_id])
             runner = recovery_runner(request, self.output_root, checkpoint)
             job = self.submit(previous.kind, previous.submitted_detail or previous.label, runner,

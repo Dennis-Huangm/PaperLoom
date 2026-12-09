@@ -233,7 +233,7 @@ def _decorate_front_metadata(tree: BeautifulSoup) -> None:
         return
     _add_css_class(front_table, 'report-metadata')
     rows = front_table.select('tbody tr')
-    fields: dict[str, tuple[str, str]] = {}
+    fields: dict[str, str] = {}
     link_href = ''
     for row in rows:
         cells = row.find_all('td', recursive=False)
@@ -241,33 +241,33 @@ def _decorate_front_metadata(tree: BeautifulSoup) -> None:
             continue
         key = cells[0].get_text(strip=True)
         text = cells[1].get_text(' ', strip=True)
-        fields[key] = (text, cells[1].decode_contents())
+        fields[key] = text
         if key == '链接':
             anchor = cells[1].find('a', href=True)
             if anchor:
                 link_href = str(anchor['href'])
 
     card = tree.new_tag('section', attrs={'class': 'report-meta-card', 'aria-label': '论文基本信息'})
-    zh_title = fields.get('中文标题', ('', ''))[0]
+    zh_title = fields.get('中文标题', '')
     if zh_title and zh_title not in {'未提供', '未核实'}:
         heading = tree.new_tag('p', attrs={'class': 'report-meta-title'})
         heading.string = zh_title
         card.append(heading)
 
     pills = tree.new_tag('div', attrs={'class': 'report-meta-pills'})
-    arxiv_id = fields.get('arXiv ID', ('', ''))[0]
-    revision = fields.get('arXiv 修订版', ('', ''))[0]
+    arxiv_id = fields.get('arXiv ID', '')
+    revision = fields.get('arXiv 修订版', '')
     if arxiv_id and arxiv_id != '未核实':
         pill = tree.new_tag('span')
         ver = f' v{revision}' if revision and revision.isdigit() else ''
         pill.string = f'arXiv:{arxiv_id}{ver}'
         pills.append(pill)
-    pub_date = fields.get('首次公开日期', ('', ''))[0]
+    pub_date = fields.get('首次公开日期', '')
     if pub_date and pub_date != '未核实':
         pill = tree.new_tag('span')
         pill.string = f'公开日期：{pub_date}'
         pills.append(pill)
-    venue = fields.get('会议或期刊', ('', ''))[0]
+    venue = fields.get('会议或期刊', '')
     if venue and venue != '未核实':
         pill = tree.new_tag('span')
         pill.string = f'会议/期刊：{venue}'

@@ -16,7 +16,7 @@ from ...papers.models import Paper
 from ...integrations.obsidian import ObsidianExporter
 from ..web_catalog import DATE_DIR_RE
 from ...runtime.jobs.manager import JobContext
-from ...runtime.jobs.job_requests import capture_request
+from ...runtime.jobs.job_requests import REPORT_REVISION_STAGES, capture_request
 
 from ..validation import ARXIV_ID_RE
 
@@ -40,7 +40,7 @@ def register_routes(
         current = task.config
         scoped = {}
         if stage != "full":
-            if stage not in {"render", "metadata", "figure", "publish", "rewrite"} or origin != "report" or not report_id:
+            if stage not in REPORT_REVISION_STAGES or origin != "report" or not report_id:
                 raise HTTPException(status_code=400, detail="局部更新需要指定本地报告和有效范围")
             if stage == "figure" and figure < 1:
                 raise HTTPException(status_code=400, detail="请填写要更新的实验图号")

@@ -251,3 +251,43 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
         assert resp.status_code == 202
         assert captured[0]['parameters']['stage'] == 'rewrite'
 
+
+def test_retry_failed_rewrite_revision_applies_updated_output_limit(tmp_path, monkeypatch):
+    from paperloom.config import LLMConfig
+    from paperloom.runtime.jobs.job_requests import capture_request
+    from paperloom.runtime.jobs.manager import JobManager
+
+    config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='alpha')
+    config.llm.report_output_limit = 8192
+    root = Path(config.output_dir)
+    manager = JobManager(root)
+    seen_limits = []
+    monkeypatch.setattr(
+        'paperloom.runtime.jobs.manager.recovery_runner',
+        lambda req, _out, _cp: (lambda: seen_limits.append(req['config']['llm']['report_output_limit']) or root / 'ok.html'),
+    )
+    request = capture_request(
+        'report', config, tmp_path,
+        arxiv_id='2610.09218', stage='rewrite', report_id='2026-12-08/reports/sample/report.html',
+        revision_id='012345abcdef', revision_date='2026-12-09',
+    )
+    try:
+        failed = manager.submit('report', 'rewrite', lambda: (_ for _ in ()).throw(RuntimeError('truncated')),
+                                request=request, profile_id='alpha')
+        import time
+        deadline = time.monotonic() + 5
+        while manager.get(failed.id).status not in {'failed', 'succeeded'}:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        updated = LLMConfig(model='new-model', report_output_limit=65536)
+        retried = manager.retry(failed.id, 'alpha', llm=updated)
+        deadline = time.monotonic() + 5
+        while manager.get(retried.id).status not in {'failed', 'succeeded'}:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert seen_limits == [65536]
+    finally:
+        manager.close()
+        manager.executor.shutdown(wait=True)
+
+
