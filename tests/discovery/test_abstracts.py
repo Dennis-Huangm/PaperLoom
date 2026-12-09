@@ -10,6 +10,7 @@ from paperloom.config import AppConfig
 from paperloom.discovery.abstracts import (
     _LOCALIZE_BATCH_MAX_CHARS,
     _LOCALIZE_BATCH_MAX_PAPERS,
+    _clip,
     localize_abstracts,
 )
 from paperloom.discovery.plan_selection import _EVALUATION_PROMPT_BUDGET, evaluate_plan
@@ -387,4 +388,131 @@ def test_daily_pipeline_reports_granular_monotonic_progress_across_all_stages(
     assert any("核验元数据（1/1）" in d for d in details)
     assert any("中文摘要与推荐依据（第 1/1 批" in d for d in details)
     assert any("生成推荐页面" in d for d in details)
+
+
+def test_localize_abstracts_preserves_mixed_cjk_english_summaries_beyond_220_chars(
+    tmp_path: Path, monkeypatch
+) -> None:
+    abstract_zh = (
+        "为解决科研智能体扩展后易趋同、传播虚假结论与搜索停滞，Inventa 构建了去中心化自改进系统："
+        "自主单元由变异体演化想法，局部编排器调优框架并在停滞时换模或重启，验证者仅将核验改进与违规记录写入唯一共享库。"
+        "其在 ScholarCatalyst、IdeaBench、IdeaScientist、EurekaBench、SciLaws-Bench 五项全科研基准均领先，"
+        "EurekaBench 达 73.6%（CORAL 56.2%），IdeaBench 减少 82% 模型调用。"
+    )
+    detail = (
+        "该文直击自主科研智能体迭代闭环中的记忆污染与探索停滞难题，其局部编排器自适应调优、换模重启与验证者门控共享知识库机制，"
+        "在 ScholarCatalyst、IdeaBench、IdeaScientist、EurekaBench 与 SciLaws-Bench 上给出了系统消融证据，"
+        "并在 IdeaBench 以减少 82% 模型调用的代价提升新想法产出，可直接用于设计抗回音室的多智能体假设演化与跨任务经验迁移架构。"
+    )
+    assert len(abstract_zh) > 220
+    assert len(detail) > 180
+
+    class MixedLangLLM:
+        enabled = True
+        client = None
+
+        def __init__(self, _config) -> None:
+            pass
+
+        def chat(self, _system: str, user: str, json_mode: bool = False) -> str:
+            ids = _extract_ids(user)
+            return json.dumps(
+                {
+                    "papers": [
+                        {
+                            "id": aid,
+                            "abstract_zh": abstract_zh,
+                            "recommendation_detail": detail,
+                        }
+                        for aid in ids
+                    ]
+                },
+                ensure_ascii=False,
+            )
+
+    monkeypatch.setattr("paperloom.discovery.abstracts.LLMClient", MixedLangLLM)
+    recs = _sample_recs(1, abstract_chars=200)
+    localize_abstracts(AppConfig(profile_id="p1"), tmp_path, recs)
+
+    assert recs[0]["paper"]["abstract_zh"] == abstract_zh
+    assert recs[0]["paper"]["recommendation_detail"] == detail
+    assert not recs[0]["paper"]["abstract_zh"].endswith("…")
+
+
+def test_clip_prefers_sentence_boundaries_and_avoids_mid_word_cuts() -> None:
+    # English sentence boundary after decimal number should keep the full first sentence.
+    english = (
+        "Inventa improves EurekaBench accuracy to 73.6% over CORAL 56.2% across autonomous runs. "
+        "Further ablations compare verifier gating and local orchestration restarts in detail."
+    )
+    clipped_en = _clip(english, 110)
+    assert clipped_en == "Inventa improves EurekaBench accuracy to 73.6% over CORAL 56.2% across autonomous runs."
+
+    # Single long sentence without sentence terminator in the second half should not split 'IdeaBench'.
+    long_clause = (
+        "该框架在多项科研基准上保持领先，包括 ScholarCatalyst 与 EurekaBench（73.6%），IdeaBench 下降 82% 调用开销"
+    )
+    cutoff = long_clause.index("IdeaBench") + len("Idea")
+    clipped_clause = _clip(long_clause, cutoff)
+    assert clipped_clause.endswith("…")
+    assert "Idea…" not in clipped_clause
+    assert clipped_clause.endswith("（73.6%）…")
+
+
+def test_localize_abstracts_regenerates_previously_clipped_cache_entries_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[list[str]] = []
+
+    class RefreshLLM:
+        enabled = True
+        client = None
+
+        def __init__(self, _config) -> None:
+            pass
+
+        def chat(self, _system: str, user: str, json_mode: bool = False) -> str:
+            ids = _extract_ids(user)
+            calls.append(ids)
+            return json.dumps(
+                {
+                    "papers": [
+                        {
+                            "id": aid,
+                            "abstract_zh": f"重新生成的完整摘要 {aid}。",
+                            "recommendation_detail": f"重新生成的推荐依据 {aid}。",
+                        }
+                        for aid in ids
+                    ]
+                },
+                ensure_ascii=False,
+            )
+
+    monkeypatch.setattr("paperloom.discovery.abstracts.LLMClient", RefreshLLM)
+    cfg = AppConfig(profile_id="p1")
+    recs = _sample_recs(2, abstract_chars=200)
+
+    # First run populates both entries.
+    localize_abstracts(cfg, tmp_path, recs)
+    assert calls == [["2612.00000", "2612.00001"]]
+
+    # Simulate an older truncated cache entry for the first paper only.
+    cache_path = tmp_path / "abstract-translations.json"
+    cache = read_json(cache_path, {})
+    cache["p1::2612.00000"]["abstract_zh"] = "旧缓存被硬截断的摘要，Idea…"
+    cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+    # Render-only read (generate=False) keeps cache without calling LLM.
+    recs_read = _sample_recs(2, abstract_chars=200)
+    localize_abstracts(cfg, tmp_path, recs_read, generate=False)
+    assert len(calls) == 1
+    assert recs_read[0]["paper"]["abstract_zh"].endswith("…")
+
+    # Next generation pass regenerates only the clipped entry, reusing the healthy one.
+    recs_regen = _sample_recs(2, abstract_chars=200)
+    localize_abstracts(cfg, tmp_path, recs_regen, generate=True)
+    assert calls == [["2612.00000", "2612.00001"], ["2612.00000"]]
+    assert recs_regen[0]["paper"]["abstract_zh"] == "重新生成的完整摘要 2612.00000。"
+    assert recs_regen[1]["paper"]["abstract_zh"] == "重新生成的完整摘要 2612.00001。"
+
 

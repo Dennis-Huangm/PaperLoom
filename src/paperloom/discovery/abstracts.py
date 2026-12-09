@@ -29,6 +29,12 @@ _LOCALIZE_BATCH_MAX_PAPERS = 8
 _LOCALIZE_BATCH_MAX_CHARS = 16_000
 _LOCALIZE_RETRY_MAX_PAPERS = 4
 _LOCALIZE_RETRY_MAX_CHARS = 10_000
+_LLM_ABSTRACT_MAX_CHARS = 480
+_LLM_DETAIL_MAX_CHARS = 360
+_FALLBACK_ABSTRACT_MAX_CHARS = 420
+_FALLBACK_DETAIL_MAX_CHARS = 280
+_SENTENCE_END_RE = re.compile(r"[。！？；]|(?<![0-9])[.!?](?=\s|$)")
+_TRAILING_WORD_RE = re.compile(r"[A-Za-z0-9_./%-]+$")
 
 _LOCALIZE_SYSTEM_PROMPT = (
     "你是严谨的 AI 论文阅读编辑。只依据提供的标题、摘要和研究兴趣写作，不得夸大贡献或补写结果。\n"
@@ -145,15 +151,30 @@ class _ReportSectionLookup:
         return _extract_section(markdown, heading)
 
 
+def _looks_clipped(entry: dict[str, Any]) -> bool:
+    return any(
+        str(entry.get(field) or "").rstrip().endswith(("…", "..."))
+        for field in ("abstract_zh", "recommendation_detail")
+    )
+
+
 def _clip(value: str, maximum: int) -> str:
     value = normalize_space(clean_summary_text(value))
     if len(value) <= maximum:
         return value
     prefix = value[:maximum]
-    cut = max(prefix.rfind(mark) for mark in "。！？；")
-    if cut >= maximum // 2:
-        return prefix[: cut + 1]
-    return prefix.rstrip("，、：; ") + "…"
+    sentence_cuts = [
+        match.start()
+        for match in _SENTENCE_END_RE.finditer(value[: maximum + 1])
+        if match.start() < maximum
+    ]
+    if sentence_cuts and sentence_cuts[-1] >= maximum // 2:
+        return prefix[: sentence_cuts[-1] + 1]
+    if re.match(r"[A-Za-z0-9_./%-]", value[maximum]):
+        trimmed = _TRAILING_WORD_RE.sub("", prefix)
+        if len(trimmed.rstrip()) >= maximum // 2:
+            prefix = trimmed
+    return prefix.rstrip("，、：,:;（( ") + "…"
 
 
 def _paper_localization_block(paper: dict[str, Any]) -> str:
@@ -244,9 +265,13 @@ def _request_localization_batch(
         matched_id = _resolve_batch_paper_id(item.get("id"), expected_ids, unique_base_ids)
         if not matched_id:
             continue
-        abstract_zh = _clip(clean_summary_text(str(item.get("abstract_zh") or "")), 220)
+        abstract_zh = _clip(
+            clean_summary_text(str(item.get("abstract_zh") or "")),
+            _LLM_ABSTRACT_MAX_CHARS,
+        )
         detail = _clip(
-            clean_summary_text(str(item.get("recommendation_detail") or "")), 180
+            clean_summary_text(str(item.get("recommendation_detail") or "")),
+            _LLM_DETAIL_MAX_CHARS,
         )
         if abstract_zh and detail:
             parsed[matched_id] = {
@@ -284,7 +309,13 @@ def localize_abstracts(
             and cached.get("signature") == _signature(config, paper)
             and cached.get("abstract_zh")
             and cached.get("recommendation_detail")
-            and (not generate or cached.get("source") == "llm-localization")
+            and (
+                not generate
+                or (
+                    cached.get("source") == "llm-localization"
+                    and not _looks_clipped(cached)
+                )
+            )
         ):
             paper["abstract_zh"] = clean_summary_text(str(cached["abstract_zh"]))
             paper["recommendation_detail"] = clean_summary_text(str(cached["recommendation_detail"]))
@@ -396,7 +427,10 @@ def localize_abstracts(
         abstract_zh = (
             str(generated.get("abstract_zh") or "")
             or existing_abstract_zh
-            or _clip(report_lookup.section(paper, "一句话总结"), 220)
+            or _clip(
+                report_lookup.section(paper, "一句话总结"),
+                _FALLBACK_ABSTRACT_MAX_CHARS,
+            )
         )
         if not abstract_zh:
             abstract_zh = _clip(
@@ -405,16 +439,20 @@ def localize_abstracts(
                     or paper.get("recommendation_reason")
                     or ""
                 ),
-                220,
+                _FALLBACK_ABSTRACT_MAX_CHARS,
             )
         recommendation_detail = (
             str(generated.get("recommendation_detail") or "")
             or existing_detail
-            or _clip(report_lookup.section(paper, "为什么值得阅读"), 180)
+            or _clip(
+                report_lookup.section(paper, "为什么值得阅读"),
+                _FALLBACK_DETAIL_MAX_CHARS,
+            )
         )
         if not recommendation_detail:
             recommendation_detail = _clip(
-                str(paper.get("recommendation_reason") or abstract_zh), 180
+                str(paper.get("recommendation_reason") or abstract_zh),
+                _FALLBACK_DETAIL_MAX_CHARS,
             )
         abstract_zh = clean_summary_text(abstract_zh)
         recommendation_detail = clean_summary_text(recommendation_detail)
