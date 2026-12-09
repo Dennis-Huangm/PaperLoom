@@ -61,8 +61,21 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}.re
 .report-article table.report-metadata{display:table;width:100%;table-layout:fixed}
 .report-article .report-metadata th,.report-article .report-metadata td{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .report-article .report-metadata th:first-child,.report-article .report-metadata td:first-child{width:11em}
+.report-meta-card{margin:-14px 0 28px;padding:14px 18px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle)}
+.report-meta-title{margin:0 0 8px;font-size:1.05em;font-weight:650;color:var(--ink)}
+.report-meta-pills{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:.82em;color:var(--muted);margin-bottom:8px}
+.report-meta-pills span{display:inline-flex;align-items:center;gap:4px}
+.report-metadata-details{margin-top:6px;border-top:1px dashed var(--line);padding-top:8px}
+.report-metadata-details>summary{cursor:pointer;font-size:.82em;font-weight:600;color:var(--accent)}
+.report-metadata-details[open]>summary{margin-bottom:10px}
+.report-cite{display:inline-block;font-size:.72em;line-height:1;vertical-align:super;margin:0 .12em;padding:1px 4px;border-radius:3px;color:var(--muted);background:transparent;text-decoration:none;transition:color .15s,background .15s}
+.report-cite:hover,.report-cite:focus-visible{color:var(--accent);background:var(--accent-soft);text-decoration:none}
+.report-mermaid{margin:20px 0 24px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle);overflow-x:auto}
+.report-mermaid-svg{display:flex;justify-content:center}
+.report-mermaid-svg svg{max-width:100%;height:auto}
+.report-mermaid-fallback pre{margin:0}
 @media(max-width:760px){.report-article .report-metadata th:first-child,.report-article .report-metadata td:first-child{width:8em}}
-@media print{.report-topbar,.report-sidebar{display:none!important}.report-shell{display:block;padding:0}.report-article{border:0;padding:0}.report-article h2{break-after:avoid}.report-article img,.math-block{break-inside:avoid}}
+@media print{.report-topbar,.report-sidebar{display:none!important}.report-shell{display:block;padding:0}.report-article{border:0;padding:0}.report-article h2{break-after:avoid}.report-article img,.math-block,.report-mermaid{break-inside:avoid}}
 """
 
 def clean_report_html(fragment: str, allowed_links: set[str] | None = None) -> str:
@@ -201,6 +214,104 @@ def _version_local_images(tree: BeautifulSoup, root: Path) -> None:
         image['src'] = urlunsplit(source._replace(query=urlencode(query)))
 
 
+def _add_css_class(tag, name: str) -> None:
+    raw = tag.get('class')
+    existing = raw.split() if isinstance(raw, str) else list(raw or ())
+    if name not in existing:
+        existing.append(name)
+        tag['class'] = ' '.join(existing)
+
+
+def _decorate_front_metadata(tree: BeautifulSoup) -> None:
+    """Present front-matter metadata as a compact summary card plus collapsible full table."""
+    front_table = tree.find('table')
+    if not (
+        front_table is not None
+        and not front_table.find_previous('h2')
+        and [th.get_text(strip=True) for th in front_table.select('thead th')] == ['字段', '内容']
+    ):
+        return
+    _add_css_class(front_table, 'report-metadata')
+    rows = front_table.select('tbody tr')
+    fields: dict[str, tuple[str, str]] = {}
+    link_href = ''
+    for row in rows:
+        cells = row.find_all('td', recursive=False)
+        if len(cells) < 2:
+            continue
+        key = cells[0].get_text(strip=True)
+        text = cells[1].get_text(' ', strip=True)
+        fields[key] = (text, cells[1].decode_contents())
+        if key == '链接':
+            anchor = cells[1].find('a', href=True)
+            if anchor:
+                link_href = str(anchor['href'])
+
+    card = tree.new_tag('section', attrs={'class': 'report-meta-card', 'aria-label': '论文基本信息'})
+    zh_title = fields.get('中文标题', ('', ''))[0]
+    if zh_title and zh_title not in {'未提供', '未核实'}:
+        heading = tree.new_tag('p', attrs={'class': 'report-meta-title'})
+        heading.string = zh_title
+        card.append(heading)
+
+    pills = tree.new_tag('div', attrs={'class': 'report-meta-pills'})
+    arxiv_id = fields.get('arXiv ID', ('', ''))[0]
+    revision = fields.get('arXiv 修订版', ('', ''))[0]
+    if arxiv_id and arxiv_id != '未核实':
+        pill = tree.new_tag('span')
+        ver = f' v{revision}' if revision and revision.isdigit() else ''
+        pill.string = f'arXiv:{arxiv_id}{ver}'
+        pills.append(pill)
+    pub_date = fields.get('首次公开日期', ('', ''))[0]
+    if pub_date and pub_date != '未核实':
+        pill = tree.new_tag('span')
+        pill.string = f'公开日期：{pub_date}'
+        pills.append(pill)
+    venue = fields.get('会议或期刊', ('', ''))[0]
+    if venue and venue != '未核实':
+        pill = tree.new_tag('span')
+        pill.string = f'会议/期刊：{venue}'
+        pills.append(pill)
+    if link_href:
+        anchor = tree.new_tag('a', href=link_href, target='_blank', rel='noopener noreferrer')
+        anchor.string = 'arXiv 原文页'
+        pills.append(anchor)
+    if pills.contents:
+        card.append(pills)
+
+    details = tree.new_tag('details', attrs={'class': 'report-metadata-details'})
+    summary = tree.new_tag('summary')
+    summary.string = f'展开完整论文信息（共 {len(rows)} 项）'
+    details.append(summary)
+    front_table.replace_with(card)
+    details.append(front_table)
+    card.append(details)
+
+
+def _decorate_citations(tree: BeautifulSoup) -> None:
+    """Style numeric PDF citation anchors as lightweight inline superscripts."""
+    for anchor in tree.find_all('a', href=True):
+        href = str(anchor['href'])
+        if not re.match(r'^(?:\./)?paper\.pdf#page=\d+$', href):
+            continue
+        if re.fullmatch(r'\d+', anchor.get_text(strip=True)):
+            _add_css_class(anchor, 'report-cite')
+
+
+def _decorate_mermaid(tree: BeautifulSoup) -> None:
+    """Wrap fenced Mermaid code blocks in a dedicated container for safe client rendering."""
+    for code in list(tree.select('pre > code')):
+        classes = list(code.get('class') or [])
+        if 'language-mermaid' not in classes:
+            continue
+        pre = code.parent
+        if pre is None or pre.parent is None or 'report-mermaid' in (pre.parent.get('class') or []):
+            continue
+        wrapper = tree.new_tag('div', attrs={'class': 'report-mermaid'})
+        pre.replace_with(wrapper)
+        wrapper.append(pre)
+
+
 def report_content(markdown_text: str, image_root: Path | None = None) -> tuple[str, str]:
     try:
         markdown_text = compact_report(markdown_text)
@@ -212,12 +323,9 @@ def report_content(markdown_text: str, image_root: Path | None = None) -> tuple[
         # blocks as escaped draft text. Saving errors remain real errors.
         body, toc = _readable_draft(markdown_text)
         tree = BeautifulSoup(body, 'html.parser')
-    # Front matter uses a fixed full-width layout, independent of the longest
-    # author list. Experimental matrices retain their horizontal scrolling.
-    front_table = tree.find('table')
-    if (front_table is not None and not front_table.find_previous('h2')
-            and [th.get_text(strip=True) for th in front_table.select('thead th')] == ['字段', '内容']):
-        front_table['class'] = [*front_table.get('class', []), 'report-metadata']
+    _decorate_front_metadata(tree)
+    _decorate_citations(tree)
+    _decorate_mermaid(tree)
     if image_root is not None:
         _version_local_images(tree, image_root)
     return str(tree), toc
@@ -247,6 +355,12 @@ def report_document(
             '<i class="far fa-bookmark" aria-hidden="true"></i>'
             '<span>加入文献库</span></button>'
         )
+    mermaid_scripts = (
+        f'<script defer src="{assets}/vendor/mermaid/mermaid.min.js"></script>'
+        f'<script defer src="{_reader_asset_url(asset_base, "mermaid-init.js")}"></script>'
+        if 'class="report-mermaid"' in body
+        else ""
+    )
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{escaped_title}</title>
 <script src="{_reader_asset_url(asset_base, 'display-preferences.js')}"></script>
 <link rel="stylesheet" href="{assets}/vendor/fontawesome/css/all.min.css">
@@ -281,7 +395,7 @@ def report_document(
 <nav id="report-papers-list" aria-label="切换论文报告"></nav></aside></div>
 <button id="report-toc-backdrop" class="report-nav-backdrop" type="button" aria-label="关闭目录边栏" tabindex="-1" hidden></button>
 <button id="report-papers-backdrop" class="report-nav-backdrop" type="button" aria-label="关闭论文边栏" tabindex="-1" hidden></button>
-<script async src="{assets}/vendor/katex/katex.min.js"></script><script defer src="{_reader_asset_url(asset_base, 'math.js')}"></script><script defer src="{reader_script}"></script><script defer src="{browser_script}"></script><script defer src="{_reader_asset_url(asset_base, 'reading-chat.js')}"></script></body></html>"""
+<script async src="{assets}/vendor/katex/katex.min.js"></script><script defer src="{_reader_asset_url(asset_base, 'math.js')}"></script>{mermaid_scripts}<script defer src="{reader_script}"></script><script defer src="{browser_script}"></script><script defer src="{_reader_asset_url(asset_base, 'reading-chat.js')}"></script></body></html>"""
 
 def _local_asset_base(destination: Path) -> str:
     # Disk artifacts must also work when opened via file://.

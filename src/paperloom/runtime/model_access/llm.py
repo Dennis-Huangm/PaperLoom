@@ -23,7 +23,7 @@ from .model_budget import current_model_budget
 from .model_connection import connection_address, verify_report_connection
 from ...utils import env, extract_json_object
 from ..jobs.task_runtime import task_checkpoint, task_subprogress
-from ...reports.report_checkpoint import TABLE_ORGANIZATION_STAGE, current_report_checkpoint, current_request_stage, report_text_stage
+from ...reports.report_checkpoint import REWRITE_STAGE, TABLE_ORGANIZATION_STAGE, current_report_checkpoint, current_request_stage, report_text_stage
 
 
 logger = logging.getLogger(__name__)
@@ -67,8 +67,9 @@ def _read_completion(client, kwargs, *, stream):
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
             stage = current_request_stage()
-            if parts and stage == "report":
-                raise ReportOutputError("最终整合传输中断，已收到部分正文。可手动继续全文分析。") from exc
+            if parts and stage in {"report", REWRITE_STAGE}:
+                stage_label = "精读改写" if stage == REWRITE_STAGE else "最终整合"
+                raise ReportOutputError(f"{stage_label}传输中断，已收到部分正文。可手动继续全文分析。") from exc
             if isinstance(exc, httpx.TransportError) and report_text_stage(stage):
                 raise APIConnectionError(request=events.response.request) from exc
             raise
@@ -250,7 +251,7 @@ class LLMClient:
         report_text = report_text_stage(stage)
         if report_text and self.config.report_output_limit is not None:
             kwargs["max_tokens"] = self.config.report_output_limit
-        stream = stage == "report"
+        stream = stage in {"report", REWRITE_STAGE}
         for attempt in range(1, (1 if single_attempt else 2) + 1):
             task_checkpoint()
             if budget is not None:
@@ -279,14 +280,16 @@ class LLMClient:
                     if report_text:
                         if stage == TABLE_ORGANIZATION_STAGE:
                             label = "表格整理"
+                        elif stage == REWRITE_STAGE:
+                            label = "精读改写"
                         else:
                             label = "最终整合" if stage == "report" else f"第 {stage.removeprefix('chunk-')} 个正文分片"
                         if reason == "length":
                             hint = "" if stage == TABLE_ORGANIZATION_STAGE else "，请调整报告输出上限后继续全文分析。"
                             raise ReportOutputError(f"{label}达到输出上限{hint}")
                         if reason != "stop" or not content.strip():
-                            if stage == "report" and content and not reason:
-                                raise ReportOutputError("最终整合未收到结束标记，已收到部分正文。可手动继续全文分析。")
+                            if stage in {"report", REWRITE_STAGE} and content and not reason:
+                                raise ReportOutputError(f"{label}未收到结束标记，已收到部分正文。可手动继续全文分析。")
                             detail = "，返回空内容" if not content.strip() else ""
                             raise ReportOutputError(f"{label}未收到完整内容（结束原因 {reason or '未知'}{detail}）。")
                         if stage == TABLE_ORGANIZATION_STAGE:
@@ -353,7 +356,15 @@ class LLMClient:
             timeout=httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0),
         ) if self.enabled else None
 
-    def chat(self, system: str, user: str, json_mode: bool = False, *, retry_on_error: bool = True) -> str:
+    def chat(
+        self,
+        system: str,
+        user: str,
+        json_mode: bool = False,
+        *,
+        retry_on_error: bool = True,
+        temperature: float | None = None,
+    ) -> str:
         if not self.client:
             raise RuntimeError(
                 f"LLM 未配置：请设置 {self.config.api_key_env}，或同时配置本地 OpenAI-compatible base URL。"
@@ -361,7 +372,7 @@ class LLMClient:
         kwargs: dict[str, Any] = {
             "model": self.config.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": self.config.temperature,
+            "temperature": self.config.temperature if temperature is None else temperature,
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
@@ -431,21 +442,22 @@ class LLMClient:
 论文摘要：{paper_abstract[:1800]}
 作者原始图注（仅作为事实线索，不得翻译或照抄）：{caption}
 
-请直接观察图片，用通俗中文解释这张图。说明：
-1. 图从左到右或从上到下展示了什么；
-2. 关键模块、箭头、输入输出或对比关系分别代表什么；
-3. 读者应从图中抓住的核心方法思想是什么。
+请直接观察图片，用通俗、清爽的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段长文，不要逐字复述图注，不要声称看到了无法确认的细节）：
+- **一句话看懂**：这张图在整体上展示什么问题或机制；
+- **核心流程**：按从左到右或从上到下的顺序，说明关键模块、箭头、输入输出或对比关系如何衔接；
+- **重点抓住**：读者最应该从图中记住的核心方法思想。
 
-只输出 3-5 句连贯说明，不要标题，不要逐字复述图注，不要声称看到了无法确认的细节。"""
+只输出以上 3 条要点，不要额外加总标题。"""
         if role == "experiment":
             prompt = f"""论文标题：{paper_title}
 原图注：{caption}
 原文上下文：{context}
-请观察完整实验图，用 3-5 句连贯中文解释实验条件、坐标轴或各子图、比较对象、主要趋势及支持的结论。
-区分图中可见事实与作者正文解释，保留关键单位和指标方向，不能从曲线目测编造精确数值或因果结论。
-有多面板或多条曲线时，一次只比较同一面板、同一数据划分。先核对每条曲线与图例的对应，
-只写能够辨认的具体现象。论文未明确给出的总体排名、精确差距和跨面板结论应省略。不要把训练与测试合并排序。
-混合流程和结果的图须解释各部分。只输出解读正文，不输出标题，不猜测无法确认的细节。"""
+请观察完整实验图，用通俗、清晰的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段文字墙，不输出额外标题）：
+- **在比什么**：交代实验条件、坐标轴或各子图以及比较对象；
+- **图上能直接看到什么**：只写图中清晰可见的趋势与现象；多面板或多曲线时一次只比较同一面板、同一数据划分，先核对图例，保留关键单位与指标方向，不能从曲线目测编造精确数值，不要把训练与测试合并排序；
+- **原文补充与边界**：区分图像本身可见事实与作者正文解释，说明结论适用范围、局限或混合流程图的补充说明；论文未明确给出的总体排名、精确差距和跨面板结论应省略。
+
+不要猜测无法确认的细节。"""
         kwargs: dict[str, Any] = {
             "model": self.config.model,
             "messages": [

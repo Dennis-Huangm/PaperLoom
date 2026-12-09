@@ -40,7 +40,7 @@ def register_routes(
         current = task.config
         scoped = {}
         if stage != "full":
-            if stage not in {"render", "metadata", "figure", "publish"} or origin != "report" or not report_id:
+            if stage not in {"render", "metadata", "figure", "publish", "rewrite"} or origin != "report" or not report_id:
                 raise HTTPException(status_code=400, detail="局部更新需要指定本地报告和有效范围")
             if stage == "figure" and figure < 1:
                 raise HTTPException(status_code=400, detail="请填写要更新的实验图号")

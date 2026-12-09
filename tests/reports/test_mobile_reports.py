@@ -63,3 +63,22 @@ def test_legacy_report_with_missing_figure_and_unknown_version_remains_readable(
     assert page.h1.get_text() == "Legacy"
     assert "Original chart" in page.article.get_text()
     assert page.find("a", string="PDF")["href"] == "https://arxiv.org/pdf/2407.05600"
+
+
+def test_phone_copy_bundles_offline_mermaid_assets_for_diagrams(tmp_path):
+    root = tmp_path / "run"
+    report = add_report(root, "2026-12-09", "diagram", version=1)
+    (report / "report.md").write_text(
+        "# Diagram Paper\n\n## 核心方法\n\n```mermaid\nflowchart LR\n  A --> B\n```\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "public"
+    export_catalog(grouped_report_library(report_library(root)), output, {})
+    page = BeautifulSoup(next(output.glob("papers/*/index.html")).read_text(encoding="utf-8"), "html.parser")
+    assert page.select_one(".report-mermaid") is not None
+    scripts = [tag["src"] for tag in page.select("script[src]")]
+    assert "../../assets/mermaid/mermaid.min.js" in scripts
+    assert "../../assets/mermaid-init.js" in scripts
+    assert (output / "assets" / "mermaid" / "mermaid.min.js").is_file()
+    assert (output / "assets" / "mermaid-init.js").is_file()
+

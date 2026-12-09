@@ -16,9 +16,9 @@ from ..papers.paper_data import base_id, requested_version
 from ..runtime.jobs.task_runtime import task_commit, task_checkpoint_data, task_progress, task_warning
 from ..sources.pdf_pipeline import extract_report_figures
 from ..sources.source_spans import normalize_grouped_source_ids
-from ..utils import read_json, write_json
+from ..utils import atomic_write_text, read_json, write_json
 from .evidence import attach_evidence
-from .report import finalize_report_structure
+from .report import ReportGenerator, _accept_rewritten_draft, finalize_report_structure
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
 from .report_figures import experiment_block, expand_experiment_groups, figure_number
 from .report_metadata import protect_metadata
@@ -65,6 +65,28 @@ def _republish(folder, paper, payload):
     write_json(folder / "evidence.json", evidence)
     payload["evidence"] = {k: v for k, v in evidence.items() if k != "citations"}
     return _mark_old_fields(report, payload.get("superseded_publication_fields", []))
+
+
+def _rewrite_from_draft(folder, paper, payload, clients):
+    fact_path = folder / "report-fact-draft.md"
+    draft_path = folder / "report-draft.md"
+    tables_path = folder / "tables.json"
+    source_path = fact_path if fact_path.is_file() else draft_path
+    if not source_path.is_file() or not tables_path.is_file():
+        raise ValueError("这份历史报告没有完整的底稿和表格快照，无法执行精读改写。")
+    fact_draft = source_path.read_text(encoding="utf-8")
+    catalogue = ReportTables.from_dict(read_json(tables_path, {}))
+    figures = saved_figures(folder, "method")[1] + saved_figures(folder, "experiment")[1]
+    task_progress("正在基于已保存底稿进行精读改写…", 45)
+    rewritten = clients.reporter.rewrite_for_readability(
+        fact_draft, paper, tables=catalogue, figures=figures
+    )
+    if not _accept_rewritten_draft(fact_draft, rewritten):
+        raise ValueError("精读改写结果不完整，未发布修订副本；原报告保持不变。")
+    rewritten = ReportGenerator._normalize_title(rewritten, paper.title)
+    atomic_write_text(fact_path, fact_draft)
+    atomic_write_text(draft_path, rewritten)
+    return _republish(folder, paper, payload)
 
 
 def refresh_metadata(report, paper, previous, verified):
@@ -253,6 +275,8 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
             _retain_used_citations(folder, report, payload)
         elif stage == "publish":
             report = _republish(folder, paper, payload)
+        elif stage == "rewrite":
+            report = _rewrite_from_draft(folder, paper, payload, clients)
         elif stage != "render":
             raise ValueError("未知的局部更新范围")
         now = datetime.now(ZoneInfo(config.timezone))

@@ -228,6 +228,11 @@ class SourceTable:
     variants: tuple[TableVariant, ...]
 
 
+def _table_caption_heading(title: str) -> int | None:
+    match = re.match(r'^(?:Table\s+(\d+)\b|表\s*(\d+)\b)', title.strip(), re.I)
+    return int(match[1] or match[2]) if match else None
+
+
 @dataclass(frozen=True)
 class ReportTables:
     tables: tuple[SourceTable, ...]
@@ -421,6 +426,27 @@ class ReportTables:
     def data_intact(self, report):
         """Compare only owned data cells and order, never citations or prose."""
         try:
+            managed_matches = list(_MANAGED.finditer(report))
+            if managed_matches:
+                managed_by_id = {}
+                for match in managed_matches:
+                    if match[1] in managed_by_id:
+                        return False
+                    managed_by_id[match[1]] = match[0]
+                if len(managed_by_id) != len(self.tables):
+                    return False
+                for table in self.tables:
+                    block = managed_by_id.get(table.id)
+                    if block is None:
+                        return False
+                    actual = [rows for number, rows, *_ in _blocks(block) if number == table.number]
+                    expected = [[tuple((h, _cell_value(v, h)) for h, v, role in zip(variant.headers, row.cells, variant.column_roles)
+                                       if role == 'data') for row in variant.rows] for variant in table.variants]
+                    observed = [[tuple((h, _cell_value(c[0], h)) for h, c in zip(row['headers'], row['cells'])
+                                       if column_role(h) == 'data') for row in rows] for rows in actual]
+                    if expected != observed:
+                        return False
+                return True
             for table in self.tables:
                 actual = [rows for number, rows, *_ in _blocks(report) if number == table.number]
                 expected = [[tuple((h, _cell_value(v, h)) for h, v, role in zip(variant.headers, row.cells, variant.column_roles)
@@ -435,18 +461,23 @@ class ReportTables:
 
     def prepare_draft(self, draft):
         known = {table.number for table in self.tables}
+        headings = list(_headings(draft))
         edits = []
-        # Replace cells only. Narrative around a generated table remains prose;
-        # source data always comes from the frozen extraction, not this copy.
+        # Replace raw copies of frozen tables only. Unnumbered prose comparison
+        # mini-tables that sit alongside an explicit [[表格:table-N]] slot stay intact.
         for number, rows, _, _ in _blocks(draft):
-            if number in known:
-                edits.append((rows[0]['header_start'], rows[-1]['end'], f'[[表格:table-{number}]]'))
+            if number not in known:
+                continue
+            heading = next((h for h in reversed(headings) if h[0] < rows[0]['header_start']), None)
+            has_slot = bool(re.search(rf'(?m)^[ \t]*\[\[表格:table-{number}(?:\|(?:展开|折叠))?\]\][ \t]*$', draft))
+            if has_slot and (heading is None or _table_caption_heading(heading[3]) != number):
+                continue
+            edits.append((rows[0]['header_start'], rows[-1]['end'], f'[[表格:table-{number}]]'))
         for start, end, replacement in sorted(edits, reverse=True):
             draft = draft[:start] + replacement + draft[end:]
         # Captions are owned by the renderer. Preserve mixed topic headings.
         for start, end, _, title in reversed(_headings(draft)):
-            match = re.match(r'^(?:Table\s+(\d+)\b|表\s*(\d+)\b)', title, re.I)
-            if match and int(match[1] or match[2]) in known:
+            if _table_caption_heading(title) in known:
                 draft = draft[:start] + draft[end:]
         return draft
 
@@ -499,7 +530,13 @@ class ReportTables:
                           '| ' + ' | '.join(['---'] * len(variant.headers)) + ' |'])
             lines.extend('| ' + ' | '.join(row.cells) + ' |' for row in variant.rows)
             lines.append('')
-        folded = display == '折叠' or (display is None and sum(len(v.rows) for v in table.variants) >= 15)
+        total_rows = sum(len(v.rows) for v in table.variants)
+        max_cols = max((len(v.headers) for v in table.variants), default=0)
+        folded = (
+            display == '折叠'
+            or (display is None and (total_rows >= 10 or max_cols >= 6))
+            or (display == '展开' and total_rows >= 15)
+        )
         if folded:
             lines.insert(2, f'<details class="report-table-details">\n<summary>完整模型与指标结果（Table {table.number}）</summary>\n')
             lines.extend(['</details>', ''])
@@ -569,8 +606,19 @@ class ReportTables:
                 issues.append({'table_id': table.id, 'reason': 'changed_cells_or_order'})
         expected_blocks = {table.number: len(table.variants) for table in self.tables}
         observed_blocks = {}
-        for number, *_ in _blocks(report):
-            if number in expected_blocks:
+        for table in self.tables:
+            blocks = displays.get(table.id, [])
+            for block in blocks:
+                for number, *_ in _blocks(block):
+                    if number == table.number:
+                        observed_blocks[number] = observed_blocks.get(number, 0) + 1
+        unmanaged = _MANAGED.sub('', report)
+        unmanaged_headings = list(_headings(unmanaged))
+        for number, rows, *_ in _blocks(unmanaged):
+            if number not in expected_blocks:
+                continue
+            heading = next((h for h in reversed(unmanaged_headings) if h[0] < rows[0]['header_start']), None)
+            if heading is not None and _table_caption_heading(heading[3]) == number:
                 observed_blocks[number] = observed_blocks.get(number, 0) + 1
         if expected_blocks != observed_blocks:
             issues.append({'reason': 'unmanaged_or_missing_table_blocks'})
@@ -580,8 +628,13 @@ class ReportTables:
 
 class GeneratedReport(str):
     """A report and its table provenance, carried together without shared state."""
-    def __new__(cls, text, tables, draft):
+    tables: ReportTables
+    draft: str
+    fact_draft: str
+
+    def __new__(cls, text, tables, draft, fact_draft=""):
         result = super().__new__(cls, text)
         result.tables = tables
         result.draft = draft
+        result.fact_draft = fact_draft
         return result

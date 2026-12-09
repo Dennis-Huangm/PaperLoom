@@ -244,6 +244,9 @@ class PaperReportBuilder:
         if table_catalogue is not None:
             write_json(paper_dir / "tables.json", table_catalogue.to_dict())
             atomic_write_text(paper_dir / "report-draft.md", report.draft)
+        fact_draft = getattr(report, "fact_draft", "")
+        if fact_draft:
+            atomic_write_text(paper_dir / "report-fact-draft.md", fact_draft)
         if errors:
             report += "\n\n## 运行警告\n\n" + "\n".join(f"- {error}" for error in errors)
         report, evidence = assemble_report(

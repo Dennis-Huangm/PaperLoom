@@ -40,7 +40,8 @@ def report_case(tmp_path):
             else:
                 match = re.search(r"这是论文第 (\d+)/(\d+) 个片段", user)
                 key = (f"chunk-{match[1]}" if match else "table" if
-                       body["messages"][0]["content"].startswith("你是论文表格编辑") else "report")
+                       body["messages"][0]["content"].startswith("你是论文表格编辑") else
+                       "rewrite" if "待改写的事实底稿" in user else "report")
             content = respond(key, user)
             if isinstance(content, httpx.Response):
                 return content
@@ -110,7 +111,7 @@ def test_parallel_model_budget_callbacks_remain_ordered_and_nonoverlapping(repor
     with model_request_budget(8, record) as budget:
         generate()
     assert max(overlap) == 1
-    assert counts == [1, 2, 3, 4, 5] and budget.used == 5
+    assert counts == [1, 2, 3, 4, 5, 6] and budget.used == 6
 
 
 def test_out_of_order_completion_is_bounded_and_synthesized_in_source_order(report_case):
@@ -143,8 +144,8 @@ def test_out_of_order_completion_is_bounded_and_synthesized_in_source_order(repo
         synthesis[0].index(f"evidence-chunk-{i}") for i in range(1, 6))
     assert checkpoint.state["chunks_done"] == 5
     records = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text().splitlines()]
-    assert len(records) == 12
-    assert {row["stage"] for row in records} == {"report", *(f"chunk-{i}" for i in range(1, 6))}
+    assert len(records) == 14
+    assert {row["stage"] for row in records} == {"report", "report-rewrite", *(f"chunk-{i}" for i in range(1, 6))}
 
 
 def test_cancel_drains_inflight_responses_and_resumes_only_remaining_chunks(report_case):
@@ -172,7 +173,7 @@ def test_cancel_drains_inflight_responses_and_resumes_only_remaining_chunks(repo
     calls.clear()
     recovering = True
     generate()
-    assert set(calls) == {"chunk-3", "chunk-4", "report"}
+    assert set(calls) == {"chunk-3", "chunk-4", "report", "rewrite"}
 
 
 def test_failure_stops_new_work_but_preserves_other_inflight_success(report_case):
@@ -200,7 +201,7 @@ def test_failure_stops_new_work_but_preserves_other_inflight_success(report_case
     calls.clear()
     recovering = True
     generate()
-    assert set(calls) == {"chunk-1", "chunk-3", "chunk-4", "report"}
+    assert set(calls) == {"chunk-1", "chunk-3", "chunk-4", "report", "rewrite"}
 
 
 def test_changing_concurrency_reuses_completed_responses_and_recomputes_corruption(report_case):
@@ -293,7 +294,7 @@ def test_table_organization_and_synthesis_wait_for_all_analysis_and_run_once(rep
 
     _, _, _, generate = report_case(respond, figures=1)
     assert "91.2" in generate()
-    assert calls.count("table") == calls.count("report") == 1 and len(calls) == 5
+    assert calls.count("table") == calls.count("report") == calls.count("rewrite") == 1 and len(calls) == 6
 
 
 def test_serial_setting_sends_only_one_analysis_request_at_a_time(report_case):

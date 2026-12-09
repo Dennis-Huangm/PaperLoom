@@ -21,6 +21,7 @@ from ..utils import read_json, write_json
 _PARSED_VERSION = 6
 _SELECTION_VERSION = 2
 TABLE_ORGANIZATION_STAGE = "table-organization-v2"
+REWRITE_STAGE = "report-rewrite"
 
 
 class CheckpointWriteError(RuntimeError):
@@ -41,7 +42,7 @@ _REQUEST_STAGE: ContextVar[str] = ContextVar("report_request_stage", default="mo
 
 
 def report_text_stage(key: str) -> bool:
-    return key in {"report", TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
+    return key in {"report", REWRITE_STAGE, TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
 
 
 def current_request_stage() -> str:

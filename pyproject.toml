@@ -57,6 +57,8 @@ paperloom = [
   "static/vendor/katex/*.css",
   "static/vendor/katex/*.js",
   "static/vendor/katex/fonts/*.woff2",
+  "static/vendor/mermaid/LICENSE",
+  "static/vendor/mermaid/*.js",
 ]
 
 [tool.pytest.ini_options]

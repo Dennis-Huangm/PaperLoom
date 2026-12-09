@@ -62,9 +62,12 @@ def restore_config(request, output_root):
 
 def recovery_note(kind, request=None):
     stage = ((request or {}).get("parameters") or {}).get("stage")
-    if kind == "report" and stage in {"figure", "render", "metadata", "publish"}:
-        return ("按原图号重试局部更新，重新解读实验图并检查关联的跨图结论。" if stage == "figure"
-                else "按提交时选择的范围重新处理这份本地报告，复用已保存的正文和图表。")
+    if kind == "report" and stage in {"figure", "render", "metadata", "publish", "rewrite"}:
+        if stage == "figure":
+            return "按原图号重试局部更新，重新解读实验图并检查关联的跨图结论。"
+        if stage == "rewrite":
+            return "复用已保存的事实底稿和冻结表格，重新执行精读改写并生成独立修订副本。"
+        return "按提交时选择的范围重新处理这份本地报告，复用已保存的正文和图表。"
     if kind == "direction-overview":
         return "按提交时的主题与参考论文重新检索并生成小综述；已有文章继续保留。"
     if kind == "version-batch":

@@ -161,7 +161,7 @@ def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm,
             with pytest.raises(RuntimeError, match="第 1 个正文分片"):
                 reporter.generate(paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
             assert not (checkpoint.root / "chunk-1.json").exists()
-    assert len(requests) == (3 if finish == "stop" else 2)
+    assert len(requests) == (4 if finish == "stop" else 2)
     assert not json.loads(requests[0].content).get("stream")
     assert all(json.loads(r.content)["max_tokens"] == 32768 for r in requests)
 
@@ -233,7 +233,8 @@ def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, 
         assert not (checkpoint.root / "report.json").exists()
         assert "streamed answer" in reporter.generate(*args)
     assert (checkpoint.root / "report.json").is_file()
-    assert [json.loads(req.content).get("stream", False) for req in requests] == [False, True, True]
+    assert (checkpoint.root / "report-rewrite.json").is_file()
+    assert [json.loads(req.content).get("stream", False) for req in requests] == [False, True, True, True]
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])
@@ -272,7 +273,7 @@ def test_report_limit_preserved_when_service_requires_completion_token_parameter
     llm.chat("system", "short request")
     payloads = [json.loads(req.content) for req in requests]
     assert [(p.get("max_tokens"), p.get("max_completion_tokens")) for p in payloads] == [
-        (8192, None), (None, 8192), (8192, None), (None, 8192), (None, None)]
+        (8192, None), (None, 8192), (8192, None), (None, 8192), (8192, None), (None, 8192), (None, None)]
 
 
 @pytest.mark.parametrize("retry_after", ["3", "120"])
@@ -308,10 +309,10 @@ def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(
     raw = (checkpoint.root / "model-requests.jsonl").read_text(encoding="utf-8")
     records = [json.loads(line) for line in raw.splitlines()]
     events = [record for record in records if record["event"] == "finished"]
-    assert [record["event"] for record in records] == ["started", "finished", "started", "finished"]
-    assert len(events) == len(requests) == 2
-    assert [event["stage"] for event in events] == ["chunk-1", "report"]
-    assert [json.loads(request.content).get("stream", False) for request in requests] == [False, True]
+    assert [record["event"] for record in records] == ["started", "finished"] * 3
+    assert len(events) == len(requests) == 3
+    assert [event["stage"] for event in events] == ["chunk-1", "report", "report-rewrite"]
+    assert [json.loads(request.content).get("stream", False) for request in requests] == [False, True, True]
     assert all(event["outcome"] == "success" and event["elapsed_seconds"] >= 0 for event in events)
     assert "private-paper-text" not in raw and "offline-test-key" not in raw and "offline.test" not in raw
 
@@ -473,8 +474,9 @@ def test_diagnostic_write_failure_does_not_discard_model_response(offline_llm, t
     with bind_report_checkpoint(checkpoint):
         result = ReportGenerator(llm, config.llm).generate(
             paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
-    assert "streamed answer" in result and len(requests) == 2
+    assert "streamed answer" in result and len(requests) == 3
     assert (checkpoint.root / "report.json").is_file()
+    assert (checkpoint.root / "report-rewrite.json").is_file()
 
 
 def test_extract_json_object_recovers_unescaped_latex_backslashes():

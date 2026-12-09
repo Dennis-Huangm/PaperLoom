@@ -85,12 +85,12 @@ def test_generation_survives_optional_table_organization_failure(monkeypatch, fa
     draft = '# Paper\n\n## 关键结果\n\n分析结论 91.2。\n\n[[表格:table-1]]'
     if failure == 'table_import':
         draft = draft.replace('[[表格:table-1]]', note)
-    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, RuntimeError("optional editor unavailable"), draft]))
+    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, RuntimeError("optional editor unavailable"), draft, draft]))
     generator = ReportGenerator(llm, LLMConfig())
     result = generator.generate(Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
                                 VerifiedMetadata(), ParsedPaper(note, [note]), [])
     assert '分析结论 91.2' in result and '| A | 91.2 |' in result
-    assert llm.chat.call_count == 3
+    assert llm.chat.call_count == 4
     retired.assert_not_called()
 
 

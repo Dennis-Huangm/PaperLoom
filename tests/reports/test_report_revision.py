@@ -139,3 +139,115 @@ def test_legacy_english_method_caption_is_collapsed_on_republication():
     output = finalize_report_structure('# Paper\n\n## 核心方法\n正文。', [fig])
     assert output.count(cap) == 1
     assert '中文解读暂不可用。' in output and f'<p>{cap}</p></details>' in output
+
+
+def test_rewrite_revision_upgrades_legacy_draft_and_prefers_saved_fact_draft(saved):
+    from paperloom.reports.tables.report_tables import ReportTables
+
+    note = '### Table 1: Scores\n\n| Model | Score |\n|---|---|\n| A | 91.2 |'
+    catalogue = ReportTables.from_notes([note], [{'number': 1}])
+    legacy_draft = '# Paper\n\n## 核心方法\n书面体原文转述。\n\n## 关键结果\n[[表格:table-1]]\n\n[[实验图:figure-3]]'
+    (saved / 'report-draft.md').write_text(legacy_draft, encoding='utf-8')
+    write_json(saved / 'tables.json', catalogue.to_dict())
+
+    seen_inputs = []
+
+    def rewrite_for_readability(fact_draft, paper, *, tables=None, figures=None):
+        seen_inputs.append(fact_draft)
+        return (
+            '# Paper\n\n## 核心方法\n先建立直觉再看细节。\n\n'
+            '## 关键结果\n[[表格:table-1]]\n\n[[实验图:figure-3]]\n\n'
+            '## 论文速记卡\n- **核心做法**：示例。'
+        )
+
+    clients = SimpleNamespace(reporter=SimpleNamespace(rewrite_for_readability=rewrite_for_readability))
+    revised_path = revise(saved, 'rewrite', clients)
+    revised_text = revised_path.read_text(encoding='utf-8')
+    revised_dir = revised_path.parent
+
+    assert seen_inputs == [legacy_draft]
+    assert '先建立直觉再看细节' in revised_text
+    assert '## 论文速记卡' in revised_text
+    assert '| A | 91.2 |' in revised_text
+    assert revised_text.count('旧解读3') == 1
+    assert (revised_dir / 'report-fact-draft.md').read_text(encoding='utf-8') == legacy_draft
+    assert '先建立直觉再看细节' in (revised_dir / 'report-draft.md').read_text(encoding='utf-8')
+    assert read_json(revised_dir / 'metadata.json')['revision_stage'] == 'rewrite'
+    assert (saved / 'report-draft.md').read_text(encoding='utf-8') == legacy_draft
+
+    # Re-rewriting a report that already has report-fact-draft.md reads the original fact draft, not the rewritten prose.
+    seen_inputs.clear()
+    second_path = revise_report(
+        saved.parents[2],
+        AppConfig(),
+        clients,
+        '1312.6114v11',
+        (revised_dir / 'report.html').relative_to(saved.parents[2]).as_posix(),
+        'rewrite',
+        'abcdef012345',
+        '2026-11-03',
+    )
+    assert seen_inputs == [legacy_draft]
+    assert second_path.is_file()
+
+
+def test_rewrite_revision_rejects_missing_draft_or_broken_rewrite(saved):
+    from paperloom.reports.tables.report_tables import ReportTables
+
+    with pytest.raises(ValueError, match='底稿'):
+        revise(saved, 'rewrite', SimpleNamespace(reporter=SimpleNamespace(rewrite_for_readability=lambda *a, **k: '')))
+
+    (saved / 'report-draft.md').write_text('# Paper\n\n## 核心方法\n原方法。\n\n## 关键结果\n原结果。', encoding='utf-8')
+    write_json(saved / 'tables.json', ReportTables(()).to_dict())
+    bad_clients = SimpleNamespace(reporter=SimpleNamespace(rewrite_for_readability=lambda *a, **k: '# Paper\n\n## 一句话总结\n截断'))
+    with pytest.raises(ValueError, match='不完整'):
+        revise(saved, 'rewrite', bad_clients)
+    assert list(saved.parents[2].glob('*/reports/*/metadata.json')) == [saved / 'metadata.json']
+
+
+def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
+    from fastapi.testclient import TestClient
+    from paperloom.runtime.jobs.job_requests import recovery_note
+    from paperloom.web import create_app
+
+    cfg = tmp_path / 'config.yaml'
+    cfg.write_text('output_dir: run\n', encoding='utf-8')
+    folder = tmp_path / 'run' / '2026-12-08' / 'reports' / 'sample'
+    folder.mkdir(parents=True)
+    paper = dict(arxiv_id='2610.09218', version=1, metadata_status='complete', title='RLDiscover',
+                 authors=[{'name': 'Haoran Li'}])
+    write_json(folder / 'metadata.json', dict(paper=paper, verified=VerifiedMetadata(title='RLDiscover').to_dict(),
+                                             profile_id='', report_quality='full'))
+    (folder / 'report.md').write_text('# RLDiscover\n\n## 核心方法\nBody', encoding='utf-8')
+    (folder / 'report.html').write_text('<html></html>', encoding='utf-8')
+
+    assert '精读改写' in recovery_note('report', {'parameters': {'stage': 'rewrite'}})
+    from dataclasses import dataclass
+
+    @dataclass
+    class _Queued:
+        id: str
+        status: str
+        detail: str
+
+    captured = []
+    with TestClient(create_app(cfg)) as client:
+        page = client.get('/reports?direction=').text
+        assert 'value="rewrite"' in page and '精读改写' in page
+        app = client.app
+        def _submit(detail, req, identity=''):
+            captured.append(req)
+            return _Queued(id='job-1', status='queued', detail=detail)
+        app.state.jobs.submit_request = _submit
+        resp = client.post(
+            '/api/jobs/report',
+            data={
+                'arxiv_id': '2610.09218',
+                'origin': 'report',
+                'report_id': '2026-12-08/reports/sample/report.html',
+                'stage': 'rewrite',
+            },
+        )
+        assert resp.status_code == 202
+        assert captured[0]['parameters']['stage'] == 'rewrite'
+

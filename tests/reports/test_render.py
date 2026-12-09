@@ -284,3 +284,78 @@ def test_layout_fallback_keeps_pdf_citations_with_hover_titles_clickable():
     tree = BeautifulSoup(report_document(source, 'Paper'), 'html.parser')
     assert tree.select_one('article .report-layout-fallback a')['href'] == 'paper.pdf#page=9'
     assert '1 | 2' in tree.select_one('article').get_text()
+
+
+def test_front_matter_metadata_renders_as_compact_card_with_collapsible_full_table():
+    from paperloom.reports.render import report_document
+    source = """# RLDiscover
+
+| 字段 | 内容 |
+| --- | --- |
+| 中文标题 | RLDiscover：自动发现强化学习算法 |
+| 作者 | Haoran Li |
+| arXiv ID | 2610.09218 |
+| arXiv 修订版 | 1 |
+| 首次公开日期 | 2026-10-06 |
+| 会议或期刊 | 未核实 |
+| 链接 | [https://arxiv.org/abs/2610.09218v1](<https://arxiv.org/abs/2610.09218v1>) |
+
+## 一句话总结
+
+让大模型自动演化强化学习算法。
+"""
+    tree = BeautifulSoup(report_document(source, 'RLDiscover'), 'html.parser')
+    card = tree.select_one('.report-meta-card')
+    assert card is not None
+    assert 'RLDiscover：自动发现强化学习算法' in card.get_text()
+    assert '2610.09218' in card.get_text()
+    details = card.select_one('details.report-metadata-details')
+    assert details is not None and not details.has_attr('open')
+    table = details.select_one('table.report-metadata')
+    assert table is not None and 'Haoran Li' in table.get_text()
+
+
+def test_numeric_pdf_citations_render_with_lightweight_superscript_class():
+    from paperloom.reports.render import report_document
+    source = '## 关键结果\n\n提升 39.8% [1](paper.pdf#page=2) [2](paper.pdf#page=6)。\n\n[查看论文原文](paper.pdf#page=2)'
+    tree = BeautifulSoup(report_document(source, 'Paper'), 'html.parser')
+    cites = tree.select('a.report-cite')
+    assert [a.get_text(strip=True) for a in cites] == ['1', '2']
+    full_link = tree.find('a', string='查看论文原文')
+    assert full_link is not None and 'report-cite' not in (full_link.get('class') or [])
+
+
+def test_mermaid_fenced_blocks_wrap_safely_and_resolve_local_vendor_assets(tmp_path: Path):
+    from urllib.parse import urljoin, urlsplit
+    from urllib.request import url2pathname
+
+    plain_target = tmp_path / 'plain.html'
+    render_report('# Plain\n\n## 核心方法\n普通段落。', plain_target, 'Plain')
+    assert 'mermaid.min.js' not in plain_target.read_text(encoding='utf-8')
+
+    diagram_md = """# Paper
+
+## 核心方法
+
+流程示意：
+
+```mermaid
+flowchart LR
+  A["Phase 1（单组件）"] --> B["Phase 2（联合演化）"]
+```
+"""
+    target = tmp_path / 'diagram.html'
+    render_report(diagram_md, target, 'Paper')
+    document = target.read_text(encoding='utf-8')
+    tree = BeautifulSoup(document, 'html.parser')
+    container = tree.select_one('.report-mermaid')
+    assert container is not None
+    code = container.select_one('pre code.language-mermaid')
+    assert code is not None and 'flowchart LR' in code.get_text()
+    scripts = [tag['src'] for tag in tree.select('script[src]')]
+    assert any('vendor/mermaid/mermaid.min.js' in src for src in scripts)
+    assert any('mermaid-init.js' in src for src in scripts)
+    for src in scripts:
+        resolved = urlsplit(urljoin(target.as_uri(), src))
+        assert Path(url2pathname(resolved.path)).is_file(), f'Missing local script: {src}'
+

@@ -16,16 +16,20 @@ IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"}
 Entries = dict[str, dict[str, str]]
 
 
-def _page(title: str, body: str, assets: str, *, math: bool = False) -> str:
+def _page(title: str, body: str, assets: str, *, math: bool = False, mermaid: bool = False) -> str:
     math_tags = ""
     if math:
         math_tags = (f'<link rel="stylesheet" href="{assets}/katex/katex.min.css">'
                      f'<script defer src="{assets}/katex/katex.min.js"></script>'
                      f'<script defer src="{assets}/math.js"></script>')
+    mermaid_tags = ""
+    if mermaid:
+        mermaid_tags = (f'<script defer src="{assets}/mermaid/mermaid.min.js"></script>'
+                        f'<script defer src="{assets}/mermaid-init.js"></script>')
     return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{html.escape(title)}</title><link rel="stylesheet" href="{assets}/reader.css">'
-            f'{math_tags}</head><body>{body}</body></html>')
+            f'{math_tags}{mermaid_tags}</head><body>{body}</body></html>')
 
 
 def _content(source: Path) -> tuple[str, str]:
@@ -86,10 +90,11 @@ def _copy_report(item: dict[str, Any], page: Path) -> None:
             continue
         if not href.startswith("#"):
             link["target"], link["rel"] = "_blank", "noopener noreferrer"
+    has_mermaid = bool(tree.select(".report-mermaid"))
     navigation = f'<details><summary>报告目录</summary><nav>{toc}</nav></details>' if toc else ""
     body = (f'<header><a href="../../">‹ 返回报告库</a>{navigation}</header>'
             f'<article class="report-article"><div class="report-content">{tree}</div></article>')
-    page.write_text(_page(item["title"], body, "../../assets", math=True), encoding="utf-8")
+    page.write_text(_page(item["title"], body, "../../assets", math=True, mermaid=has_mermaid), encoding="utf-8")
 
 
 def export_catalog(items: list[dict[str, Any]], output: Path, previous: Entries) -> Entries:
@@ -98,6 +103,11 @@ def export_catalog(items: list[dict[str, Any]], output: Path, previous: Entries)
     static = PACKAGE_ROOT / "static"
     shutil.copytree(static / "vendor/katex", assets / "katex", dirs_exist_ok=True)
     shutil.copyfile(static / "math.js", assets / "math.js")
+    mermaid_vendor = static / "vendor/mermaid/mermaid.min.js"
+    if mermaid_vendor.is_file():
+        (assets / "mermaid").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(mermaid_vendor, assets / "mermaid/mermaid.min.js")
+        shutil.copyfile(static / "mermaid-init.js", assets / "mermaid-init.js")
     (assets / "reader.css").write_text(REPORT_STYLE + (static / "mobile-reports.css").read_text(encoding="utf-8"),
                                        encoding="utf-8")
     entries = previous.copy()

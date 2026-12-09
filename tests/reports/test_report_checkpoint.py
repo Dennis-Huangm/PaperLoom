@@ -122,7 +122,7 @@ def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_repor
         child = manager.retry(identifier, "alpha")
         recovered = wait_job(manager, child.id)
         assert recovered.status == "succeeded"
-        assert clients.llm.chat.call_count == 3  # two remaining chunks plus synthesis
+        assert clients.llm.chat.call_count == 4  # two remaining chunks plus fact draft and rewrite
         assert clients.arxiv.download_pdf.call_count == clients.parser.parse.call_count == 1
         assert recovered.report_progress == {"parsed": True, "chunks_done": 3, "chunks_total": 3,
                                              "report_ready": True, "resumable": False}
@@ -162,9 +162,9 @@ def test_final_integration_failure_reuses_all_chunks_and_completed_report(tmp_pa
     target.mkdir()
     parsed = restored.restore_parsed(target)
     first = generate(clients, restored, parsed)
-    assert clients.llm.chat.call_count == 1
+    assert clients.llm.chat.call_count == 2
     assert generate(clients, restored, parsed) == first
-    assert clients.llm.chat.call_count == 1
+    assert clients.llm.chat.call_count == 2
 
 
 def test_request_timeout_change_reuses_completed_model_responses(tmp_path):
@@ -271,7 +271,7 @@ def test_cancel_inflight_keeps_completed_chunk_for_next_attempt(tmp_path):
     assert read_json(checkpoint.root / "chunk-1.json")["text"] == "completed before cancellation boundary"
     clients.llm.chat.reset_mock(side_effect=True)
     generate(clients, checkpoint, parsed)
-    assert clients.llm.chat.call_count == 3
+    assert clients.llm.chat.call_count == 4
 
 
 def test_failed_checkpoint_write_stops_without_marking_chunk_complete(tmp_path, monkeypatch):
@@ -354,7 +354,7 @@ with bind_report_checkpoint(cp):
     clients.llm.client = None
     restored = ReportCheckpoint(tmp_path, config, paper(), {"id": (tmp_path / "identifier").read_text()})
     generate(clients, restored, clients.parser.parse.return_value)
-    assert clients.llm.chat.call_count == 3
+    assert clients.llm.chat.call_count == 4
 
 
 def test_figure_explanations_reused_with_verified_image(tmp_path):

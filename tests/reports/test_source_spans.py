@@ -142,12 +142,13 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
         calls.append(user)
         if len(calls) == 1:
             return 'GPT-4o mini MSE 8526 ' + marker.format(key=key)
-        assert key in user and 'GPT-4o mini 0.9040 0.8058 8526 14' in user
-        assert f'"id": "{key}"' in user
+        if len(calls) == 2:
+            assert key in user and 'GPT-4o mini 0.9040 0.8058 8526 14' in user
+            assert f'"id": "{key}"' in user
         return '# Wrong title\n\n| 字段 | 内容 |\n| --- | --- |\n| 作者 | Marek K駆lcík |\n| 机构 | Masaryk University |\n\n## 关键结果\nGPT-4o mini MSE 8526 ' + marker.format(key=key)
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
     final, evidence = attach_evidence(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert 'Marek Kadlčík' in final and 'K駆lcík' not in final
     assert '机构（论文摘录，未核实） | Masaryk University' in final
     assert final.startswith('# VectorEdits')
@@ -187,13 +188,13 @@ def test_page_only_source_changes_invalidate_checkpoint_prompts(tmp_path):
     checkpoint = ReportCheckpoint(tmp_path, config, paper())
     with bind_report_checkpoint(checkpoint):
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE]), None)
-        assert llm.chat.call_count == 2
+        assert llm.chat.call_count == 3
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE]), None)
-        assert llm.chat.call_count == 2
+        assert llm.chat.call_count == 3
         # Parser Markdown is identical, but changed physical-page text must not
         # reuse a chunk response carrying IDs from the former page snapshot.
         generator.generate(paper(), VerifiedMetadata(), ParsedPaper(SOURCE, [SOURCE + ' changed']), None)
-        assert llm.chat.call_count >= 3
+        assert llm.chat.call_count >= 4
 
 
 def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):

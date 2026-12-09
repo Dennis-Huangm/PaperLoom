@@ -81,12 +81,13 @@ def test_report_generation_uses_organized_tables_without_semantic_rule_import(mo
     legacy = Mock(side_effect=AssertionError('Legacy semantic importer must not run'))
     monkeypatch.setattr(ReportTables, 'from_notes', legacy)
     llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, json.dumps(plan),
-        '# Paper\n\n## 关键结果\n\n分析。\n\n[[表格:table-1]]']))
+        '# Paper\n\n## 关键结果\n\n分析。\n\n[[表格:table-1]]',
+        '# Paper\n\n## 关键结果\n\n精读分析。\n\n[[表格:table-1]]']))
     result = ReportGenerator(llm, LLMConfig()).generate(
         Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
         VerifiedMetadata(), ParsedPaper(note, [note]), [])
     assert '模型表现' in result and '分数越高越好。' in result and '| A | 91.2 |' in result
-    assert llm.chat.call_count == 3
+    assert llm.chat.call_count == 4
     legacy.assert_not_called()
 
 

@@ -1,0 +1,414 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from paperloom.config import AppConfig, LLMConfig
+from paperloom.papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
+from paperloom.reports.report import (
+    CHUNK_SYSTEM,
+    REPORT_SECTION_ORDER,
+    ReportGenerator,
+    finalize_report_structure,
+)
+from paperloom.reports.report_builder import PaperReportBuilder
+from paperloom.reports.report_checkpoint import (
+    REWRITE_STAGE,
+    ReportCheckpoint,
+    bind_report_checkpoint,
+    report_text_stage,
+    request_stage,
+)
+from paperloom.reports.tables.report_tables import GeneratedReport, ReportTables
+from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
+from paperloom.runtime.model_access.llm import LLMClient, ReportOutputError
+from paperloom.utils import read_json
+
+
+def _sample_paper() -> Paper:
+    return Paper.from_dict(
+        {
+            "arxiv_id": "2610.09218",
+            "title": "RLDiscover: LLM-driven co-evolution of RL algorithms",
+            "version": 1,
+            "abstract": "Self-evolving RL algorithms via PCE and PPE.",
+            "metadata_status": "complete",
+            "authors": [{"name": "Haoran Li"}],
+        }
+    )
+
+
+def _sample_fact_draft() -> str:
+    return """# RLDiscover: LLM-driven co-evolution of RL algorithms
+
+| 字段 | 内容 |
+| --- | --- |
+| 中文标题 | RLDiscover：大语言模型驱动的强化学习算法协同演化 |
+
+## 一句话总结
+
+本文提出 RLDiscover，通过 PCE 与 PPE 在 26 个任务上提升 RL 性能 [[证据ID:S1-a]]。
+
+## 为什么值得阅读
+
+- 解决耦合搜索与昂贵评估问题 [[证据ID:S1-a]]。
+
+## 研究问题与背景
+
+组件耦合且随机种子方差大 [[证据ID:S1-b]]。
+
+## 核心方法
+
+### 方法总览
+
+系统通过五组件分解、PCE 与 PPE 协同搜索 [[证据ID:S1-c]]。
+
+### 关键模块与流程
+
+采用 UCB1 选择单组件变异并在 Phase 2 联合演化 [[证据ID:S1-d]]。
+
+### 流程走读
+
+从标准 SAC 出发筛选出自适应 Huber 损失与渐进式 Q 混合 [[证据ID:S1-e]]。
+
+## 实验设置
+
+覆盖 DMControl、Gymnasium、Meta-World 和 MetaDrive 共 26 项任务。
+
+## 关键结果
+
+在 26 个任务上全部超过自有基线；在 CleanRL 强基线上仅提升 0.6%。
+
+[[表格:table-1|折叠]]
+
+:::实验图组 2
+:::
+
+## 与已有工作的区别
+
+区别于 FunSearch 等数学程序演化方法。
+
+## 局限性
+
+### 作者明确陈述
+
+1. L0 50K 步可能过早淘汰慢热策略。
+
+### 基于报告材料的分析者推断
+
+1. 推断：部分观测编码承担了特定任务特征工程。
+
+## 可复现性
+
+代码与具体 LLM 模型将在录用后公开。
+"""
+
+
+def _sample_rewritten_draft() -> str:
+    return _sample_fact_draft().replace(
+        "本文提出 RLDiscover，通过 PCE 与 PPE 在 26 个任务上提升 RL 性能 [[证据ID:S1-a]]。",
+        "传统做法是人写算法、让智能体学策略；RLDiscover 把“改算法本身”也交给了大语言模型，并用三级漏斗把评估成本压到约 1/15 [[证据ID:S1-a]]。",
+    ) + "\n## 论文速记卡\n\n- **核心问题**：如何低成本自动发现更好的 RL 算法。\n"
+
+
+def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> None:
+    calls: list[dict] = []
+    fact_draft = _sample_fact_draft()
+    rewritten_draft = _sample_rewritten_draft()
+
+    def chat(system: str, user: str, json_mode: bool = False, *, retry_on_error: bool = True, temperature: float | None = None) -> str:
+        calls.append({"system": system, "user": user, "temperature": temperature})
+        if len(calls) == 1:
+            return "片段笔记：发现自适应 Huber、渐进式 Q 混合与 Symlog；强基线仅增 0.6%。"
+        if len(calls) == 2:
+            return fact_draft
+        return rewritten_draft
+
+    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    generator = ReportGenerator(llm, LLMConfig(temperature=0.1))
+    parsed = ParsedPaper("RLDiscover full paper text about PCE and PPE.", ["RLDiscover full paper text about PCE and PPE."])
+    result = generator.compose(_sample_paper(), VerifiedMetadata(title=_sample_paper().title), parsed, [])
+
+    assert isinstance(result, GeneratedReport)
+    assert len(calls) == 3  # 1 chunk + 1 fact draft + 1 readability rewrite
+    # Upstream chunk prompt explicitly requests concrete discoveries and credibility red flags.
+    assert "发现" in CHUNK_SYSTEM or "机制" in CHUNK_SYSTEM
+    assert "基线" in calls[0]["user"] or "疑点" in calls[0]["user"] or "方差" in calls[0]["user"]
+    # Stage 1 runs at default low temperature; Stage 2 runs at elevated readability temperature.
+    assert calls[1]["temperature"] is None
+    assert calls[2]["temperature"] is not None and calls[2]["temperature"] >= 0.3
+    # Stage 2 sees the fact draft, not raw chunk dumps.
+    assert "本文提出 RLDiscover" in calls[2]["user"]
+    assert "片段笔记" not in calls[2]["user"]
+    # GeneratedReport preserves both rewritten draft and raw fact draft.
+    assert result.fact_draft == fact_draft
+    assert result.draft == rewritten_draft
+    assert "论文速记卡" in str(result)
+    assert REPORT_SECTION_ORDER[-1] == "论文速记卡"
+
+
+@pytest.mark.parametrize("bad_rewrite", ["error", "empty", "missing_sections"])
+def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(bad_rewrite: str) -> None:
+    fact_draft = _sample_fact_draft()
+    warnings: list[tuple[str, str]] = []
+
+    def chat(system: str, user: str, **kwargs) -> str:
+        if user.startswith("这是论文第"):
+            return "片段笔记：核心内容。"
+        if "待改写的事实底稿" in user:
+            if bad_rewrite == "error":
+                raise RuntimeError("temporary rewrite failure")
+            if bad_rewrite == "empty":
+                return "   "
+            return "# Title\n\n## 一句话总结\n只剩一句话，丢失了核心方法与关键结果。"
+        return fact_draft
+
+    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    generator = ReportGenerator(llm, LLMConfig())
+    hooks = TaskHooks(lambda *_: None, lambda stage, msg: warnings.append((stage, msg)), lambda: False)
+    with bind_task_hooks(hooks):
+        result = generator.compose(
+            _sample_paper(),
+            VerifiedMetadata(title=_sample_paper().title),
+            ParsedPaper("Paper text", ["Paper text"]),
+            [],
+        )
+
+    assert isinstance(result, GeneratedReport)
+    assert result.draft == fact_draft
+    assert result.fact_draft == fact_draft
+    assert any("精读改写" in stage for stage, _ in warnings)
+
+
+def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_path: Path) -> None:
+    assert report_text_stage(REWRITE_STAGE) is True
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    config.llm.max_chunk_chars = 10000
+    config.llm.analysis_workers = 1
+    fact_draft = _sample_fact_draft()
+    rewritten_draft = _sample_rewritten_draft()
+    paper = _sample_paper()
+    parsed = ParsedPaper("Short full text", ["Short full text"])
+
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"pdf")
+    checkpoint.save_parsed(parsed, pdf)
+
+    calls: list[str] = []
+
+    def failing_chat(system: str, user: str, **kwargs) -> str:
+        if user.startswith("这是论文第"):
+            calls.append("chunk")
+            return "chunk note"
+        if "待改写的事实底稿" in user:
+            calls.append("rewrite")
+            raise ReportOutputError("精读改写达到输出上限，请调整报告输出上限后继续全文分析。")
+        calls.append("fact")
+        return fact_draft
+
+    llm = SimpleNamespace(enabled=True, chat=failing_chat, client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
+    with bind_report_checkpoint(checkpoint), pytest.raises(ReportOutputError, match="精读改写"):
+        ReportGenerator(llm, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
+
+    assert calls == ["chunk", "fact", "rewrite"]
+    assert checkpoint.state["report_ready"] is False
+    assert (checkpoint.root / "report.json").is_file()
+    assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
+
+    # Resume with higher limit: chunks and fact draft are reused; only rewrite runs.
+    calls.clear()
+    config.llm.report_output_limit = 65536
+    restored = ReportCheckpoint(config.output_dir, config, paper, {"id": checkpoint.root.name})
+    restored.restore_parsed(tmp_path / "restored")
+
+    def succeeding_chat(system: str, user: str, **kwargs) -> str:
+        calls.append("rewrite")
+        return rewritten_draft
+
+    llm2 = SimpleNamespace(enabled=True, chat=succeeding_chat, client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
+    with bind_report_checkpoint(restored):
+        result = ReportGenerator(llm2, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
+
+    assert calls == ["rewrite"]
+    assert restored.state["report_ready"] is True
+    assert read_json(restored.root / f"{REWRITE_STAGE}.json")["finish_reason"] == "stop"
+    assert result.draft == rewritten_draft
+    assert result.fact_draft == fact_draft
+
+
+def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_path: Path) -> None:
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    config.obsidian.enabled = False
+    fact_draft = _sample_fact_draft()
+    rewritten_draft = _sample_rewritten_draft()
+    catalogue = ReportTables(())
+    generated = GeneratedReport(rewritten_draft, catalogue, rewritten_draft, fact_draft=fact_draft)
+
+    clients = SimpleNamespace(
+        llm=SimpleNamespace(enabled=True),
+        reporter=SimpleNamespace(compose=Mock(return_value=generated)),
+        verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata(title=_sample_paper().title))),
+        arxiv=SimpleNamespace(download_pdf=lambda p, target: target.write_bytes(b"pdf")),
+        parser=SimpleNamespace(parse=lambda *args: ParsedPaper("Paper text", ["Paper text"])),
+        arxiv_html=SimpleNamespace(fetch=lambda *args: []),
+    )
+    builder = PaperReportBuilder(config, tmp_path, clients=clients)
+    artifact = builder.process_paper(_sample_paper(), builder.output_root / "2026-12-09", False)
+    folder = artifact.report_path.parent
+    assert (folder / "report-fact-draft.md").read_text(encoding="utf-8") == fact_draft
+    assert (folder / "report-draft.md").read_text(encoding="utf-8") == rewritten_draft
+    assert "## 论文速记卡" in artifact.report_path.read_text(encoding="utf-8")
+
+
+def test_llm_client_chat_supports_per_call_temperature_and_streams_rewrite_stage() -> None:
+    recorded_kwargs: list[dict] = []
+
+    class FakeStream:
+        def __init__(self, events):
+            self._events = events
+            self.response = SimpleNamespace(headers={"content-type": "text/event-stream"}, request=None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            return iter(self._events)
+
+    def create(**kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        if kwargs.get("stream"):
+            events = [
+                SimpleNamespace(
+                    usage=None,
+                    choices=[SimpleNamespace(index=0, delta=SimpleNamespace(content="部分改写"), finish_reason="length")],
+                )
+            ]
+            return FakeStream(events)
+        return SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+        )
+
+    client = Mock()
+    client.with_options.return_value = client
+    client.chat.completions.create.side_effect = create
+
+    llm = LLMClient.__new__(LLMClient)
+    llm.config = LLMConfig(temperature=0.1, report_output_limit=16384)
+    llm.client = client
+    llm.enabled = True
+
+    assert llm.chat("sys", "usr", temperature=0.35) == "ok"
+    assert recorded_kwargs[0]["temperature"] == 0.35
+
+    with request_stage(REWRITE_STAGE), pytest.raises(ReportOutputError, match="精读改写达到输出上限"):
+        llm.chat("sys", "usr", temperature=0.35)
+
+    assert recorded_kwargs[1]["stream"] is True
+    assert recorded_kwargs[1]["max_tokens"] == 16384
+    assert recorded_kwargs[1]["temperature"] == 0.35
+
+
+def test_figure_reading_prompts_request_structured_short_bullets_for_method_and_experiment(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    def create(**kwargs):
+        content = kwargs["messages"][1]["content"]
+        prompts.append(content[0]["text"] if isinstance(content, list) else content)
+        return SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="- **一句话看懂**：示意解读。"), finish_reason="stop")],
+        )
+
+    client = Mock()
+    client.with_options.return_value = client
+    client.chat.completions.create.side_effect = create
+    llm = LLMClient.__new__(LLMClient)
+    llm.config = LLMConfig()
+    llm.client = client
+    llm.enabled = True
+
+    img = tmp_path / "fig.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    llm.describe_figure(img, "RLDiscover", "Abstract", "Figure 1: Overview", role="method")
+    llm.describe_figure(img, "RLDiscover", "Abstract", "Figure 2: Results", role="experiment", context="Page 8")
+
+    assert "一句话看懂" in prompts[0] and "核心流程" in prompts[0] and "重点抓住" in prompts[0]
+    assert "在比什么" in prompts[1] and "图上能直接看到什么" in prompts[1] and "原文补充与边界" in prompts[1]
+
+
+def test_large_frozen_tables_auto_fold_while_small_tables_stay_open() -> None:
+    tall = (
+        "### Table 1: Tall\n\n| Task | Score |\n|---|---|\n"
+        + "\n".join(f"| T{i} | {i}.0 |" for i in range(10))
+    )
+    wide = (
+        "### Table 2: Wide\n\n| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n"
+        "| 1 | 2 | 3 | 4 | 5 | 6 |\n| 7 | 8 | 9 | 10 | 11 | 12 |"
+    )
+    huge = (
+        "### Table 3: Huge\n\n| Task | Score |\n|---|---|\n"
+        + "\n".join(f"| H{i} | {i}.5 |" for i in range(16))
+    )
+    small = (
+        "### Table 4: Small\n\n| Level | Steps | Seeds |\n|---|---|---|\n"
+        "| L0 | 50K | 1 |\n| L1 | 200K | 2 |\n| L2 | 1M | 3 |"
+    )
+    catalogue = ReportTables.from_notes(
+        [tall, wide, huge, small],
+        [{"number": 1}, {"number": 2}, {"number": 3}, {"number": 4}],
+    )
+    draft = (
+        "## 关键结果\n\n"
+        "[[表格:table-1]]\n\n"
+        "[[表格:table-2]]\n\n"
+        "[[表格:table-3|展开]]\n\n"
+        "[[表格:table-4|展开]]"
+    )
+    rendered = catalogue.render(draft)
+
+    def block_for(tid: str) -> str:
+        start = rendered.index(f"<!-- paperloom-table:{tid}:start -->")
+        end = rendered.index(f"<!-- paperloom-table:{tid}:end -->")
+        return rendered[start:end]
+
+    assert "<details" in block_for("table-1")
+    assert "<details" in block_for("table-2")
+    assert "<details" in block_for("table-3")
+    assert "<details" not in block_for("table-4")
+
+
+def test_prose_comparison_mini_table_coexists_with_frozen_table_and_passes_preservation() -> None:
+    note = (
+        "### Table 1: Main Results\n\n| Task | Baseline | Evolved |\n|---|---|---|\n"
+        + "\n".join(f"| Task-{i} | {i * 10} | {i * 20} |" for i in range(1, 13))
+    )
+    catalogue = ReportTables.from_notes([note], [{"number": 1}])
+    draft = """## 关键结果
+
+### 强基线与弱基线反差（摘自 Table 1）
+
+以下核心代表项摘自 Table 1，完整数据见下方折叠原表：
+
+| 起始基线 | 演化前 | 演化后 |
+| --- | --- | --- |
+| 自有 SAC | 5094 | 9054 |
+| CleanRL SAC | 11002 | 11065 |
+
+[[表格:table-1|折叠]]
+"""
+    rendered = catalogue.render(draft)
+    assert "| 自有 SAC | 5094 | 9054 |" in rendered
+    assert "| CleanRL SAC | 11002 | 11065 |" in rendered
+    assert "<details" in rendered and "| Task-12 | 120 | 240 |" in rendered
+    assert catalogue.data_intact(rendered) is True
+    assert catalogue.review(rendered)["status"] == "passed"
+

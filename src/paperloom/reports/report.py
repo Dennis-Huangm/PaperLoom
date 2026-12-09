@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+import inspect
 import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from functools import partial
 
 from ..config import LLMConfig
-from ..runtime.model_access.llm import LLMClient
+from ..runtime.model_access.llm import LLMClient, ReportOutputError
 from ..runtime.model_access.model_budget import ModelBudgetExceeded
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..utils import normalize_space
 from ..runtime.jobs.task_runtime import TaskCancelled, task_warning, task_progress, task_checkpoint
-from .report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint, file_digest, request_stage
+from .report_checkpoint import REWRITE_STAGE, TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint, file_digest, request_stage
 from .evidence import EVIDENCE_GUIDANCE, source_table_inventory
 from .report_citations import strip_tokens
 from .quality import QUALITY_GUIDANCE
@@ -35,8 +36,10 @@ CHUNK_SYSTEM = """你是严谨的 AI 论文阅读助手。仅依据提供的论�
 保留数据集、指标、模型、公式和数值的原名；保留连续原文摘录以便后续定位。使用清楚的中文，压缩重复表述而非方法细节。
 方法证据按原文模块或步骤分别记录：输入及来源 → 实际操作与中间表示 → 输出及接收它的下一步，并保留作者说明的设计目的。保留分支、循环、反馈、选择条件及训练与推理的差异；跨片段的依赖保留原名和原文章节线索，未在本片段说明的连接保持未知。
 核心改动展开到实际计算或处理动作，不能把具体操作缩写成“融合特征”“优化”“增强表示”等功能标签。常规组件简述其在本文中的作用。方法细节在附录、图注或算法中出现时同样提取，不因实验表格较多而省略。
+如果片段（含附录）包含具体算法发现、跨任务反复出现的共性机制、算法伪代码或典型源码实现，保留其核心步骤、触发条件和对应公式，不要压成一句泛泛概括。
 单独保留原文案例中贯穿方法的输入、中间状态和输出，注明它是案例还是实验结果；没有案例时不在抽取阶段创造示例。为方法操作、公式和案例保留对应原文摘录及证据 ID，供合成阶段连接不同片段。
 如果片段包含关键公式（包括附录中的指标定义），必须同时提取公式、符号定义、它连接的输入输出以及作者给出的设计目的。
+同时留意实验可信度与审稿疑点信号：如自有基线与成熟开源强基线的落差、跨随机种子的极端方差或双峰现象、消融是否混杂多个变量、统计检验是否显著、基准是否饱和或存在截断/死代码，凡原文有依据即如实记录并附出处。
 保留本片段出现的作者机构、代码/数据集/项目链接和复现参数，不要因其位于脚注或附录而省略。
 逐表保留实验表格，使用含原文 Table 编号的标题和 Markdown 表格，保留各模型行、表头、条件、单位与脚注；不要只摘最优结果。逐字保留原表列名和模型行标签，包括名称的缩写，不扩展版本后缀；中文解释写在表格外。跨片段表格不猜测缺失部分。
 原文表格与正文数值不一致时，矩阵内逐字保留原表数值，在表注单独说明差异；不得用正文、常识或其他版本的值“纠正”原表，不能添加原表没有的星号。原表空白单元格保持为空；若题注规定空白沿用基线，则在表注完整保留该规则，不写成“未提供”、不填充推测值。原表未命名的行标签列保留空表头，不另造“变体行”或“条件/变体”等标题。
@@ -99,7 +102,87 @@ REPORT_SECTION_ORDER = (
     "与已有工作的区别",
     "局限性",
     "可复现性",
+    "论文速记卡",
 )
+
+REWRITE_TEMPERATURE = 0.35
+
+_CORE_SECTIONS = ("研究问题与背景", "核心方法", "实验设置", "关键结果", "局限性")
+
+REWRITE_SYSTEM = """你是擅长把顶会 AI 论文讲透的资深研究员兼审稿人。你的任务是将下面的中文“事实底稿”改写为好读、有直觉、有批判性思考、同时严格忠实于原文事实的精读报告。
+你不是翻译官，也不是摘要压缩器；要像带研究生精读论文一样，先帮读者建立直观认识，再拆清真正关键的方法机制与实验证据。"""
+
+REWRITE_GUIDANCE = """请按以下 6 条标尺把事实底稿重构为面向人类读者的中文精读报告：
+
+1. **信息分层与认知动线**：
+   - 正文只为“把论文讲懂”服务，聚焦核心直觉、关键机制、代表性证据与批判判断，不再逐行复述长尾附录和大表细节（完整数据已由折叠原表托底）。
+   - 保持底稿原有的核心二级标题顺序（`## 一句话总结`、`## 为什么值得阅读`、`## 研究问题与背景`、`## 核心方法`、`## 主要贡献`、`## 实验设置`、`## 关键结果`、`## 与已有工作的区别`、`## 局限性`、`## 可复现性`），并在文末新增 `## 论文速记卡`（5–6 条凝练卡片：核心问题 / 核心难点 / 核心做法 / 关键结果 / 核心发现或亮点 / 研究空白）。
+   - `## 一句话总结` 用 2–3 句自然短话先交代“这篇论文到底在做什么、和传统做法最本质的区别是什么”，再给最关键的量化结果；不要写 120 字以上的嵌套长句。
+
+2. **先直觉后定义**：
+   - 每个核心问题、方法模块或公式出场前，先用 1–2 句大白话说清“为什么需要它、它在直觉上做什么”，再落回严谨定义与原式。
+   - 关键公式把各项直观含义拆开解释（例如“利用项 + 探索项”），必要时用承接上下文的**教学示例**（标明 `教学示例（非论文实验结果）`）或简短可读的简化伪代码（标明 `根据原文整理的简化流程，非官方源码`）帮助读者一眼看穿执行过程；没有关键公式或伪代码时不硬凑。
+
+3. **去翻译腔、术语白话化与短段节奏**：
+   - 领域通用英文专词（如 RL、SAC、PPO、DQN、UCB、Huber Loss、TD Error、LoRA、Symlog 等）直接保留英文原名，不生硬直译；
+   - 把生硬的英译书面名词串（如“墙钟时间上限造成的删失偏差”“非负相对适应度增益作为臂奖励”“自举目标”“退化槽位”）改写为自然中文，首次出现必要生僻概念时先说人话再括号附原词；
+   - 普通叙述段落控制在 2–4 句，避免超过 200 字的密文墙和多层嵌套定语；善用简洁加粗突出真正关键的结论与动作。
+
+4. **通用审稿人批判视角与问题导向小节**：
+   - 在 `## 核心方法` 和 `## 关键结果` 内，围绕这篇论文最值得追问的问题组织三级标题（例如“方法到底在优化什么？”“强基线还有效吗？”“独立搜索到底发现了什么机制？”“消融实验真的证明每个模块有效吗？”），按论文类型自适应展开，不机械套固定模板；
+   - 主动区分“作者的宣传性结论”和“数据实际支撑的边界”，把弱基线落差、跨种子极端方差、消融混杂或统计显著性不足讲透；
+   - `## 局限性` 继续严格拆分为“作者明确陈述”和“基于报告材料的分析者推断”，后者每条带“推断”标签。
+
+5. **助读元素与原文事实严格隔离**：
+   - 可适度引入以下助读手段，并与原文事实清晰隔离：
+     - **概念对照小表**（如外层/内层循环对比、两类不确定性对比）；
+     - **精读对照小表**（在折叠原表前用 3–7 行提炼最能说明问题的代表性对比，例如弱基线 vs 强基线反差；**严禁在自拟小表的标题中出现 `Table N` 或 `表 N`**，改在表前一句写“以下核心代表项摘自 Table N，完整数据见下方折叠原表”）；
+     - **基础 Mermaid 流程图**（至多 1–2 个，使用 ```mermaid 代码块，仅限简单 `flowchart LR` 或 `flowchart TD`，含括号/冒号等特殊字符的节点标签一律用双引号包裹，如 `A["阶段 1（单组件）"]`，并在图前标明“流程示意”）；
+   - 严禁捏造底稿中没有的实验数值、公式结论或作者声明；不加入“论文二刷 Checklist”或“自测题”。
+
+6. **必须原样保留的硬性结构与数据槽位**：
+   - 原样保留底稿文首的 `# 标题` 和基本信息表（不要改写作者拼写、链接或字段）；
+   - 原样保留底稿中全部 `[[表格:table-N]]` / `[[表格:table-N|展开]]` / `[[表格:table-N|折叠]]` 位置指令（独立成行，不删不改 id，不另抄完整冻结原表）；
+   - 原样保留底稿中全部 `:::实验图组 ... :::` 块（不增删图号，不在组外逐图复述）；
+   - 仅在关键实验数值、核心公式、具体方法机制和重要局限论断处保留底稿中**逐字不变**的 `[[证据ID:...]]`（通常每段或关键论断保留 1–2 个代表性出处），普通过渡句、白话解释和教学示例不硬塞引用；严禁修改、拼接或编造 ID；
+   - 所有数学公式使用标准 LaTeX（行内 `\\(...\\)`、独立 `\\[...\\]`）；不输出“方法图解析”“主图说明”“阅读建议”“核验备注”。"""
+
+
+def _accept_rewritten_draft(fact_draft: str, rewritten: str) -> bool:
+    """Reject empty, severely truncated, or structurally broken rewrites."""
+    if not isinstance(rewritten, str) or not rewritten.strip():
+        return False
+    cleaned = rewritten.strip()
+    fact_clean = fact_draft.strip()
+    fact_h2 = {m.group(1).strip() for m in re.finditer(r"(?m)^##\s+([^\n]+?)\s*$", fact_clean)}
+    rewritten_h2 = {m.group(1).strip() for m in re.finditer(r"(?m)^##\s+([^\n]+?)\s*$", cleaned)}
+    if fact_h2 and not rewritten_h2:
+        return False
+    required = {heading for heading in _CORE_SECTIONS if heading in fact_h2}
+    if not required.issubset(rewritten_h2):
+        return False
+    if len(fact_clean) >= 600 and len(cleaned) < len(fact_clean) * 0.30:
+        return False
+    fact_tables = set(re.findall(r"\[\[表格:(table-\d+)", fact_clean))
+    if len(fact_tables) >= 2:
+        rewritten_tables = set(re.findall(r"\[\[表格:(table-\d+)", cleaned))
+        if not rewritten_tables:
+            return False
+    return True
+
+
+def _call_llm_chat(llm, system: str, user: str, *, temperature: float | None = None) -> str:
+    if temperature is not None:
+        try:
+            params = inspect.signature(llm.chat).parameters
+            supports_temp = "temperature" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            supports_temp = False
+        if supports_temp:
+            return llm.chat(system, user, temperature=temperature)
+    return llm.chat(system, user)
 
 
 def _pop_section(markdown_text: str, heading: str) -> tuple[str, str]:
@@ -291,20 +374,20 @@ class ReportGenerator:
         self.llm = llm
         self.config = config
 
-    def _chat(self, key, system, user):
+    def _chat(self, key, system, user, *, temperature: float | None = None):
         if key == TABLE_ORGANIZATION_STAGE:
             # The table organizer commits its checkpoint after resolving the plan's row IDs.
             task_checkpoint()
             with request_stage(key):
                 return self.llm.chat(system, user, json_mode=True, retry_on_error=False)
         checkpoint = current_report_checkpoint()
-        inputs = [system, user]
+        inputs = [system, user] if temperature is None else [system, user, f"temperature={temperature}"]
         cached = checkpoint.get(key, inputs) if checkpoint else None
         if cached is not None:
             return cached
         task_checkpoint()
         with request_stage(key):
-            result = self.llm.chat(system, user)
+            result = _call_llm_chat(self.llm, system, user, temperature=temperature)
         if checkpoint:
             checkpoint.put(key, inputs, result)
         return result
@@ -318,7 +401,51 @@ class ReportGenerator:
         if not isinstance(composed, GeneratedReport):
             return composed
         text = prepare_publication(composed, paper, metadata, main_figure, composed.tables, finalize_report_structure)
-        return GeneratedReport(text, composed.tables, composed.draft)
+        return GeneratedReport(text, composed.tables, composed.draft, fact_draft=composed.fact_draft)
+
+    def rewrite_for_readability(
+        self,
+        fact_draft: str,
+        paper: Paper,
+        *,
+        tables: ReportTables | None = None,
+        figures: list[FigureCandidate] | None = None,
+    ) -> str:
+        """Stage 2: rewrite a grounded fact draft into human-readable deep-reading prose."""
+        table_hint = (
+            "本报告包含的冻结原文表格 ID："
+            + "、".join(f"`{t.id}`（{t.caption}）" for t in tables.tables)
+            if tables and tables.tables
+            else "当前无托管原文表格。"
+        )
+        figure_hint = (
+            "本报告包含的实验图编号："
+            + "、".join(
+                f"Figure {m.group(1)}"
+                for f in (figures or [])
+                if f.role == "experiment"
+                and (m := re.match(r"(?:Figure|Fig\.?)\s*(\d+)", f.caption, re.I))
+            )
+            if figures and any(f.role == "experiment" for f in figures)
+            else "无额外实验图约束。"
+        )
+        prompt = f"""请将下面这份《{paper.title}》的中文事实底稿改写为面向人类研究者的精读报告。
+
+## 结构槽位提醒
+- {table_hint}
+- {figure_hint}
+
+{REWRITE_GUIDANCE}
+
+## 待改写的事实底稿
+{fact_draft}
+"""
+        return self._chat(
+            REWRITE_STAGE,
+            REWRITE_SYSTEM,
+            prompt,
+            temperature=REWRITE_TEMPERATURE,
+        )
 
     def compose(
         self,
@@ -373,11 +500,11 @@ class ReportGenerator:
             if any(figure.role == "method" for figure in report_figures)
             else "没有可靠方法图；跳过方法图解析。"
         )
-        task_progress("正文分片已完成，正在整合或复用完整报告…", 84)
-        report = self._chat(
+        task_progress("正文分片已完成，正在整合事实底稿…", 80)
+        fact_draft = self._chat(
             "report",
-            "你是负责撰写可核验中文论文阅读报告的资深 AI 研究员。元数据和原文证据优先于常识。",
-            f"""请根据下列材料生成完整 Markdown 阅读报告。
+            "你是负责汇总可核验中文论文事实底稿的资深 AI 研究员。元数据和原文证据优先于常识，请完整准确沉淀论文事实、核心机制/算法步骤与公式、实验可信度疑点、表格槽位与出处 ID，供后续精读改写使用。",
+            f"""请根据下列材料生成完整 Markdown 事实底稿。
 
 ## 已核验/待核验元数据
 {metadata_text}
@@ -415,7 +542,7 @@ class ReportGenerator:
 {table_catalogue.prompt_material()}
 
 每张表的 id 唯一。正文在讨论对应实验的小节中，用独立一行的 `[[表格:table-N]]` 选择展示位置。
-主结果可写 `[[表格:table-N|展开]]`；较大的补充矩阵可写 `[[表格:table-N|折叠]]`。
+行数少且列数精简的核心小表可写 `[[表格:table-N|展开]]`；超过 10 行或 6 列的大表与补充矩阵写 `[[表格:table-N|折叠]]`。
 N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段落用普通文字引用原表号。
 {('不要输出已冻结实验表格的 Markdown 行、表头、Table 标题或表注；标题和指标定义由表格展示统一提供。' if table_catalogue.tables else '当前无托管表格，请直接根据分片笔记保留实验 Markdown 表格、中文标题、条件与脚注；不要使用表格位置指令。')}
 正文负责解释结果及其意义，不在表格位置指令前后复述表题、统计口径或单位。不重新抄写矩阵，不输出数据缺失占位行。
@@ -463,16 +590,31 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
 17. 对“随难度增加均下降”“单调退化”等趋势，逐模型、逐指标检查相邻难度；总体趋势不能写成每一行都成立。存在回升或指标间分歧时给出反例；原文作者的概括与表格观察分开表述，不能把作者概括强化成“不可避免”。
 18. 表格放在讨论该实验、比较或成本的正文小节，紧邻解释；同一表不要分别列节选与原文摘录。保留原始表头和模型行标签，不添加“vs.”或“(本文)”等改写；说明放在表格外。不要另设“原文表格摘录”章节。
 19. 表格标题使用原表号和内容名称，不添加“部分摘录”“部分数据重现”“具备文本引用之部分”等处理阶段标签。引用是否可定位不决定已提取数值是否应保留；不要用“当前材料截断”替换分片笔记中已有的单元格。确实发现缺失行列时，在对应讨论中说明具体缺失；未完成完整性检查不等于已确认缺失。
-20. 善用 Markdown **加粗**帮助读者扫读长段落：优先突出核心机制、模块的关键操作或中间结果、与基线的关键区别、实验结论及影响结论的限制条件。较长段落通常选择 1–2 个有信息量的短语，短段落无需强行加粗；重点应回答“做了什么、为何关键、结果说明什么”，不要只加粗模型名称、泛泛标签或孤立数值。流程走读突出各步实际发生的变化。保持正文连贯，避免整句整段加粗、连续堆叠重点或重复强调同一术语；公式、代码、引用标记及表格原始数据不嵌入强调符号。使用标准 **短语** 语法，不输出自定义高亮标签或颜色。
+20. 务必在正文中保留以下高价值事实弹药供后续精读改写展开：(a) 论文或附录中发现的具体算法机制、共性规律、关键公式和核心算法步骤；(b) 实验可信度与审稿疑点（如弱基线与开源强基线的性能落差、跨种子极端方差或单种子成功、消融是否混杂多变量、统计显著性或饱和任务偏差）。
 """,
         )
+        task_progress("事实底稿已完成，正在进行面向阅读的精读改写…", 85)
+        try:
+            rewritten = self.rewrite_for_readability(
+                fact_draft, paper, tables=table_catalogue, figures=report_figures
+            )
+        except (CheckpointWriteError, TaskCancelled, ModelBudgetExceeded, ReportOutputError):
+            raise
+        except Exception as exc:
+            task_warning("精读改写", f"精读改写未完成，已保留事实底稿交付（{type(exc).__name__}）。")
+            raw_draft = fact_draft
+        else:
+            if _accept_rewritten_draft(fact_draft, rewritten):
+                raw_draft = rewritten
+            else:
+                task_warning("精读改写", "改写结果不完整或丢失核心章节，已自动回退到事实底稿。")
+                raw_draft = fact_draft
         if checkpoint:
             checkpoint.publish(report_ready=True)
-        raw_draft = report
-        report = expand_experiment_groups(report, report_figures)
+        report = expand_experiment_groups(raw_draft, report_figures)
         report = normalize_grouped_source_ids(report)
         report = self._normalize_title(report, paper.title)
-        return GeneratedReport(report, table_catalogue, raw_draft)
+        return GeneratedReport(report, table_catalogue, raw_draft, fact_draft=fact_draft)
 
     def _analyze_material(self, paper, parsed, figures, chunks, banks):
         checkpoint = current_report_checkpoint()
@@ -564,7 +706,7 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
 本分片表格对应的完整 PDF 物理页（独立于 Docling 的列划分）：
 {table_material}
 
-请提取：研究问题、方法机制、关键公式及符号定义、主要贡献、实验设置、关键结果与数值、作者明确陈述的局限性。
+请提取：研究问题、方法机制与算法步骤、关键公式及符号定义、核心发现与具体机制实例（含附录代码或公式）、主要贡献、实验设置、关键结果与数值、实验可信度与审稿疑点信号（如基线强弱落差、极端方差、消融缺口、饱和任务）、作者明确陈述的局限性。
 没有出现的项目写“本片段未出现”，不要把 future work 自动当成局限性。
 另保留资源链接及附录中的指标定义。
 只从完整物理页或正文分片中能够同时确认原表号和表头的材料提取表格。短引用窗口只用来支持分析和引用，即使其中有多行连续数值，也不得据此另建矩阵或编造占位列名。无法确认表号或表头时，可记录原文能支持的分析，完整表格交给含有原表题和表头的分片提取。
@@ -587,7 +729,7 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
                 context = "\n".join(page for page in parsed.page_texts if figure.caption[:30] in normalize_space(page))[:10000]
         figure.explanation = ""
         figure.explanation_basis = ""
-        inputs = ["figure-reading-v4", file_digest(figure.path) if figure.image_available else "missing",
+        inputs = ["figure-reading-v5", file_digest(figure.path) if figure.image_available else "missing",
                   paper.title, paper.abstract, figure.caption, figure.role, context] if checkpoint else None
         modes = ("visual", "text") if figure.image_available else ("text",)
         stages = {"visual": f"figure-{index}", "text": f"figure-{index}-text"}
@@ -606,12 +748,15 @@ N 必须来自上述数据里的实际 id。每个 id 只放一次；其他段�
                         options = {"role": "experiment", "context": context} if experiment else {}
                         text = self.llm.describe_figure(figure.path, paper.title, paper.abstract, figure.caption, **options)
                     else:
-                        guidance = ("说明实验条件、比较对象、作者报告的结果及其适用范围。"
-                                    if experiment else "说明方法图的输入、步骤和输出。")
+                        guidance = (
+                            "按 `- **在比什么**`、`- **主要结果**`、`- **原文补充与边界**` 3 条短要点说明实验条件、比较对象、作者报告的结果及其适用范围。"
+                            if experiment
+                            else "按 `- **一句话看懂**`、`- **核心流程**`、`- **重点抓住**` 3 条短要点说明方法图的输入、步骤和输出。"
+                        )
                         text = self.llm.chat(
                             "你是论文图示讲解助手。仅依据提供的原文，不猜测。",
                             f"论文：{paper.title}\n摘要：{paper.abstract[:1200]}\n原始 caption：{figure.caption}"
-                            f"\n原文上下文：{context}\n请用 2–4 句中文{guidance}不要描述未看到的曲线或图像。",
+                            f"\n原文上下文：{context}\n请用简洁中文{guidance}每条 1–2 句短话，不要描述未看到的曲线或图像。",
                         )
                 text = text.strip()
                 if not text or text == figure.caption or not re.search(r"[一-鿿]", text):
