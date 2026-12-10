@@ -11,7 +11,7 @@ import pytest
 from paperloom.config import AppConfig
 from paperloom.runtime.jobs.job_requests import capture_request
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata, FigureCandidate
-from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint, CheckpointWriteError
 from paperloom.runtime.jobs.task_runtime import TaskHooks, TaskCancelled, bind_task_hooks
@@ -78,7 +78,7 @@ def test_pdf_failure_is_failed_even_when_abstract_report_is_saved(tmp_path, monk
     recipe = capture_request("report", config, tmp_path, arxiv_id=paper().arxiv_id)
     try:
         job = manager.submit("report", "fixture",
-                             lambda: DailyPipeline(config, tmp_path, clients=clients).report_arxiv_id(paper().arxiv_id),
+                             lambda: PaperReportBuilder(config, tmp_path, clients=clients).build_arxiv_id(paper().arxiv_id),
                              request=recipe, profile_id="alpha")
         failed = wait_job(manager, job.id)
         assert failed.status == "failed"
@@ -106,7 +106,7 @@ def test_pdf_failure_is_failed_even_when_abstract_report_is_saved(tmp_path, monk
 def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_report(tmp_path, monkeypatch):
     config, clients = setup(tmp_path)
     monkeypatch.setattr("paperloom.reports.report_builder.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
-    monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline", lambda cfg, root: DailyPipeline(cfg, root, clients=clients))
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder", lambda cfg, root: PaperReportBuilder(cfg, root, clients=clients))
     clients.llm.chat.side_effect = ["first chunk evidence", TimeoutError("offline fixture")]
     root = Path(config.output_dir)
     manager = JobManager(root)
@@ -321,7 +321,7 @@ def test_final_artifact_write_failure_remains_resumable(tmp_path, monkeypatch, f
         original(path, value)
     monkeypatch.setattr(module, 'write_json', fail)
     with bind_report_checkpoint(checkpoint), pytest.raises(OSError):
-        DailyPipeline(config, tmp_path, clients=clients)._process_paper(paper(), Path(config.output_dir) / '2026-10-02', False)
+        PaperReportBuilder(config, tmp_path, clients=clients).process_paper(paper(), Path(config.output_dir) / '2026-10-02', False)
     assert checkpoint.state['resumable'] is True
 
 
@@ -500,7 +500,8 @@ def test_selected_figure_recovery_checks_asset_and_source(tmp_path):
 def test_generated_report_republishes_saved_figure_and_exact_source(tmp_path):
     import fitz
     from paperloom.reports.report_revision import revise_report
-    from paperloom.reports.tables.report_tables import GeneratedReport, ReportTables
+    from paperloom.reports.report_publication import GeneratedReport
+    from paperloom.reports.tables import ReportTables
     from paperloom.sources.source_spans import source_spans
 
     config, clients = setup(tmp_path)
@@ -521,8 +522,8 @@ def test_generated_report_republishes_saved_figure_and_exact_source(tmp_path):
     draft = "# Paper\n\n## 关键结果\n\n共同设置 [[证据ID:" + source_id + "]]\n\n[[实验图:figure-2]]"
     clients.reporter.compose = Mock(return_value=GeneratedReport(draft, ReportTables(()), draft))
     root = Path(config.output_dir)
-    with DailyPipeline(config, tmp_path, clients=clients) as pipeline:
-        original = pipeline.report_arxiv_id("2407.05600v2", snapshot=paper(), local_pdf=pdf)
+    with PaperReportBuilder(config, tmp_path, clients=clients) as pipeline:
+        original = pipeline.build_arxiv_id("2407.05600v2", snapshot=paper(), local_pdf=pdf)
     original_bytes = original.read_bytes()
     rid = original.with_suffix(".html").relative_to(root).as_posix()
     revised = revise_report(root, config, None, "2407.05600v2", rid, "publish", "123456abcdef", "2026-11-26")

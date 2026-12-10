@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from paperloom.config import LLMConfig
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper, Paper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.sources.source_spans import ID_TOKEN, source_spans, ground_note_quotes, exact_span, cited_span_material
@@ -24,7 +24,7 @@ def test_exact_quote_preserves_offsets_and_does_not_borrow_adjacent_numbers():
     assert page[bank[key]['start']:bank[key]['end']] == QUOTE
     assert exact_span(key, parsed) == bank[key]
     raw = f'## 关键结果\n\nA 99.8% [[证据ID:{key}]]'
-    _, evidence = attach_evidence(raw, parsed, pdf_available=True, full_report=True)
+    _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     assert evidence['citations'][0]['source_id'] == key
     assert 'numeric_audit' not in evidence and 'publication_gate' not in evidence
 
@@ -65,7 +65,7 @@ def test_precise_ids_invalidated_by_source_changes_bounds_and_availability():
                     prefix + '-1-20-1', key.replace('Q1-', 'Q2-'), key + '-extra']:
         assert exact_span(invalid, parsed) is None
     for pdf, full in [(False, True), (True, False)]:
-        _, evidence = attach_evidence(f'[[证据ID:{key}]]', parsed, pdf_available=pdf, full_report=full)
+        _, evidence = attach_citations(f'[[证据ID:{key}]]', parsed, pdf_available=pdf, full_report=full)
         assert evidence['rejected_citations'] == 1 and not evidence['citations']
 
 
@@ -101,7 +101,7 @@ def test_auto_generation_promotes_chunk_quotes_without_an_extra_model_call():
     paper = Paper.from_dict({'arxiv_id': '2506.15903', 'title': 'Paper', 'version': 1})
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(
         paper, VerifiedMetadata(), parsed, None)
-    _, evidence = attach_evidence(raw, parsed, pdf_available=True, full_report=True)
+    _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     assert len(calls) == 2
     assert evidence['validated_citations'] == 1 and evidence['rejected_citations'] == 0
     assert 'numeric_audit' not in evidence and 'publication_gate' not in evidence
@@ -114,5 +114,5 @@ def test_neighboring_list_claims_cannot_borrow_numeric_evidence(first, second):
     raw = ('## 关键结果\n说明：\n'
            f'{first}A 91.2% [[证据ID:{key}]]\n'
            f'{second}B 91.2% 未附来源。')
-    _, evidence = attach_evidence(raw, parsed, pdf_available=True, full_report=True)
+    _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     assert 'numeric_audit' not in evidence and 'publication_gate' not in evidence

@@ -12,7 +12,6 @@ from paperloom.reports.report import (
     CHUNK_SYSTEM,
     REPORT_SECTION_ORDER,
     ReportGenerator,
-    finalize_report_structure,
 )
 from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.report_checkpoint import (
@@ -22,7 +21,8 @@ from paperloom.reports.report_checkpoint import (
     report_text_stage,
     request_stage,
 )
-from paperloom.reports.tables.report_tables import GeneratedReport, ReportTables
+from paperloom.reports.report_publication import GeneratedReport
+from paperloom.reports.tables import ReportTables
 from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
 from paperloom.runtime.model_access.llm import LLMClient, ReportOutputError
 from paperloom.utils import read_json
@@ -146,7 +146,7 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
     # GeneratedReport preserves both final prose draft and compact fact dossier.
     assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
     assert result.draft == rewritten_draft
-    assert "论文速记卡" in str(result)
+    assert "论文速记卡" in result.text
     assert REPORT_SECTION_ORDER[-1] == "论文速记卡"
 
 
@@ -440,6 +440,5 @@ def test_prose_comparison_mini_table_coexists_with_frozen_table_and_passes_prese
     assert "| 自有 SAC | 5094 | 9054 |" in rendered
     assert "| CleanRL SAC | 11002 | 11065 |" in rendered
     assert "<details" in rendered and "| Task-12 | 120 | 240 |" in rendered
-    assert catalogue.data_intact(rendered) is True
-    assert catalogue.review(rendered)["status"] == "passed"
+    assert catalogue.data_intact(rendered)
 

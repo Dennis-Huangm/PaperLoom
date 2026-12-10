@@ -71,7 +71,7 @@ def test_failed_scoped_revision_does_not_publish_or_modify_source(saved):
 
 
 def test_republish_uses_no_model_and_retains_source_page_links(saved):
-    from paperloom.reports.tables.report_tables import ReportTables
+    from paperloom.reports.tables import ReportTables
     (saved/'report-draft.md').write_text('# Paper\n\n## 关键结果\n\n[[实验图:figure-3]]', encoding='utf-8')
     write_json(saved/'tables.json', ReportTables(()).to_dict())
     text = revise(saved, 'publish').read_text(encoding='utf-8')
@@ -133,7 +133,7 @@ def test_local_publication_review_preserves_more_precise_verified_fields():
 
 
 def test_legacy_english_method_caption_is_collapsed_on_republication():
-    from paperloom.reports.report import finalize_report_structure
+    from paperloom.reports.report_publication import finalize_report_structure
     cap = 'Figure 1: Original explanation in English.'
     fig = FigureCandidate(Path('method.png'), 1, cap, explanation=cap)
     output = finalize_report_structure('# Paper\n\n## 核心方法\n正文。', [fig])
@@ -142,7 +142,7 @@ def test_legacy_english_method_caption_is_collapsed_on_republication():
 
 
 def test_rewrite_revision_upgrades_legacy_draft_and_prefers_saved_fact_draft(saved):
-    from paperloom.reports.tables.report_tables import ReportTables
+    from paperloom.reports.tables import ReportTables
 
     note = '### Table 1: Scores\n\n| Model | Score |\n|---|---|\n| A | 91.2 |'
     catalogue = ReportTables.from_notes([note], [{'number': 1}])
@@ -192,7 +192,7 @@ def test_rewrite_revision_upgrades_legacy_draft_and_prefers_saved_fact_draft(sav
 
 
 def test_rewrite_revision_rejects_missing_draft_or_broken_rewrite(saved):
-    from paperloom.reports.tables.report_tables import ReportTables
+    from paperloom.reports.tables import ReportTables
 
     with pytest.raises(ValueError, match='底稿'):
         revise(saved, 'rewrite', SimpleNamespace(reporter=SimpleNamespace(rewrite_for_readability=lambda *a, **k: '')))

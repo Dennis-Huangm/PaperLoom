@@ -7,8 +7,9 @@ import pytest
 
 from paperloom.config import AppConfig
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
-from paperloom.discovery.pipeline import DailyPipeline
-from paperloom.reports.tables.report_tables import GeneratedReport, ReportTables
+from paperloom.reports.report_builder import PaperReportBuilder
+from paperloom.reports.report_publication import GeneratedReport
+from paperloom.reports.tables import ReportTables
 from paperloom.utils import read_json
 
 
@@ -28,21 +29,20 @@ def test_pipeline_publishes_frozen_tables_or_preserves_them_after_failed_review(
         parser=SimpleNamespace(parse=lambda *args: ParsedPaper('Sparse source', ['Sparse source'])),
         arxiv_html=SimpleNamespace(fetch=lambda *args: []))
     if stage == 'outline':
-        import paperloom.reports.report_builder as module
+        import paperloom.reports.report_publication as module
         finalize = module.finalize_report_structure
         monkeypatch.setattr(module, 'finalize_report_structure',
                             lambda *args: finalize(*args).replace('91.2', '9.12'))
     if stage == 'evidence':
-        import paperloom.reports.report_builder as module
-        attach = module.attach_evidence
+        import paperloom.reports.report_publication as module
+        attach = module.attach_citations
         def damage_evidence(*args, **kwargs):
             report, evidence = attach(*args, **kwargs)
             return report.replace('91.2', '9.12'), evidence
-        monkeypatch.setattr(module, 'attach_evidence', damage_evidence)
-    damage = stage == 'evidence'
-    pipeline = DailyPipeline(config, tmp_path, clients=clients)
+        monkeypatch.setattr(module, 'attach_citations', damage_evidence)
+    pipeline = PaperReportBuilder(config, tmp_path, clients=clients)
     paper = Paper.from_dict({'arxiv_id':'2502.19453', 'title':'Paper', 'version':1})
-    artifact = pipeline._process_paper(paper, pipeline.output_root / '2026-10-02', False)
+    artifact = pipeline.process_paper(paper, pipeline.output_root / '2026-10-02', False)
     assert '91.2' in artifact.report_path.read_text(encoding='utf-8')
     assert '9.12' not in artifact.report_path.read_text(encoding='utf-8')
     assert artifact.report_path.with_suffix('.html').is_file()

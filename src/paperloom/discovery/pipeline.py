@@ -20,7 +20,7 @@ from .recent_interest import (
     prefilter_candidates,
     RECENT_LIBRARY_LIMIT,
 )
-from ..papers.models import Paper, ReportArtifact, VerifiedMetadata
+from ..papers.models import Paper, VerifiedMetadata
 from ..papers.reading_state import _locked
 from ..integrations.obsidian import ObsidianExporter
 from .ranker import matched_concept_groups, rank_papers, finish_explanation
@@ -472,47 +472,6 @@ class DailyPipeline:
                 (run_dir / "version-tracking-error.txt").write_text(
                     f"版本追踪失败：{type(exc).__name__}: {exc}", encoding="utf-8"
                 )
-
-    def _report_builder(self):
-        from ..reports.report_builder import PaperReportBuilder
-
-        return PaperReportBuilder(
-            self.config,
-            self.project_root,
-            clients=self.clients,
-            output_root=self.output_root,
-        )
-
-    def report_arxiv_id(self, arxiv_id: str, force: bool = True, *, snapshot: Paper | None = None,
-                        local_pdf: Path | None = None, resume: dict | None = None) -> Path:
-        return self._report_builder().build_arxiv_id(
-            arxiv_id,
-            snapshot=snapshot,
-            local_pdf=local_pdf,
-            resume=resume,
-            process_paper=self._process_paper,
-        )
-
-    def _paper_snapshot(self, arxiv_id: str):
-        """Find a locally saved paper before requiring another arXiv API call."""
-        return self._report_builder()._paper_snapshot(arxiv_id)
-
-    def _process_paper(
-        self,
-        paper,
-        run_dir: Path,
-        demo: bool,
-        *,
-        local_pdf: Path | None = None,
-        auto_sync_obsidian: bool | None = None,
-    ) -> ReportArtifact:
-        return self._report_builder().process_paper(
-            paper,
-            run_dir,
-            demo,
-            local_pdf=local_pdf,
-            auto_sync_obsidian=auto_sync_obsidian,
-        )
 
     def _interest_description(self) -> str:
         interest = getattr(self, "_recent_interest", RecentInterest())

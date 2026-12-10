@@ -73,7 +73,7 @@ def test_queued_report_uses_the_previewed_endpoint_even_after_normalization(tmp_
     recipe = capture_request("report", config, tmp_path, arxiv_id="2407.05600")
     def report(pipeline, *args, **kwargs):
         return pipeline.clients.llm.enabled
-    monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline.report_arxiv_id", report)
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder.build_arxiv_id", report)
     run = request_runner(recipe, tmp_path)
     monkeypatch.setenv(config.llm.base_url_env, "https://relay.example/v1/")
     assert run() is True
@@ -295,10 +295,10 @@ def test_retry_uses_pinned_paper_and_saved_config_without_duplicate_attempts(tmp
             calls.append(config.profile_id)
         def __enter__(self): return self
         def __exit__(self, *args): pass
-        def report_arxiv_id(self, aid, snapshot):
+        def build_arxiv_id(self, aid, snapshot):
             calls.append((aid, snapshot.version))
             return tmp_path / "report.html"
-    monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline", Pipeline)
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder", Pipeline)
     try:
         with pytest.raises(ValueError, match="研究方向"):
             manager.retry(old.id, "beta")
@@ -367,8 +367,8 @@ def test_captured_request_executes_and_recovers_through_queue(tmp_path, monkeypa
                     task_checkpoint_data("report_work", {"id": "a" * 32})
                 raise RuntimeError("fixture failure after capturing intent")
             return tmp_path / "result.html"
-        generate = report_arxiv_id = run
-    for module, name in [("discovery.pipeline", "DailyPipeline"), ("reports.weekly", "WeeklySynthesizer"),
+        generate = build_arxiv_id = run
+    for module, name in [("discovery.pipeline", "DailyPipeline"), ("reports.report_builder", "PaperReportBuilder"), ("reports.weekly", "WeeklySynthesizer"),
                          ("reports.comparison", "ComparisonService"), ("versions.version_batch", "VersionSyncBatch")]:
         monkeypatch.setattr(f"paperloom.{module}.{name}", Runner)
     params = {"report": {"arxiv_id": "2407.05600", "snapshot": {

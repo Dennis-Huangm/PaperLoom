@@ -17,15 +17,14 @@ from ..runtime.jobs.task_runtime import task_commit, task_checkpoint_data, task_
 from ..sources.pdf_pipeline import extract_report_figures
 from ..sources.source_spans import normalize_grouped_source_ids
 from ..utils import atomic_write_text, read_json, write_json
-from .evidence import attach_evidence
-from .report import accept_rewritten_draft, finalize_report_structure, normalize_report_title
+from .synthesis import accept_rewritten_draft
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
 from .report_figures import experiment_block, expand_experiment_groups, figure_cues, figure_number
 from .report_metadata import protect_metadata
 from .report_citations import strip_tokens
-from .report_publication import assemble_report, figure_record, figure_source_pdf, saved_figures, save_report_files
+from .report_publication import ReportPublisher, figure_record, figure_source_pdf, normalize_report_title, saved_figures, save_report_files
 from .report_store import catalog_lock, explicit_report
-from .tables.report_tables import ReportTables
+from .tables import ReportTables
 
 
 def _source_text(folder, page_limit=None):
@@ -58,10 +57,10 @@ def _republish(folder, paper, payload):
         prose = "\n\n".join(corrections.get(_finding_key(p), p) for p in prose.split("\n\n"))
     if payload.get("errors"):
         prose += "\n\n## 运行警告\n\n" + "\n".join("- " + error for error in payload["errors"])
-    report, evidence = assemble_report(prose, paper, VerifiedMetadata(**verified), figures, catalogue,
-                                       _source_text(folder, payload.get("parsed_pages")), folder, payload.get("report_quality"),
-                                       finalize_report_structure=finalize_report_structure,
-                                       attach_evidence=attach_evidence)
+    publisher = ReportPublisher(paper, VerifiedMetadata(**verified), figures, catalogue)
+    report, evidence = publisher.assemble(
+        prose, _source_text(folder, payload.get("parsed_pages")), folder, payload.get("report_quality"),
+    )
     write_json(folder / "evidence.json", evidence)
     payload["evidence"] = {k: v for k, v in evidence.items() if k != "citations"}
     return _mark_old_fields(report, payload.get("superseded_publication_fields", []))

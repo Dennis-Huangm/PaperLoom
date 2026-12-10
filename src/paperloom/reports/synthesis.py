@@ -12,12 +12,11 @@ from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint, task_pro
 from ..runtime.model_access.llm import ModelGateway, ModelRequest
 from ..runtime.model_access.model_budget import ModelBudgetExceeded
 from ..sources.source_spans import SourceMaterial, normalize_grouped_source_ids
-from .evidence import EVIDENCE_GUIDANCE
+from .report_citations import EVIDENCE_GUIDANCE
 from .quality import QUALITY_GUIDANCE
 from .report_checkpoint import CheckpointWriteError, REWRITE_STAGE
 from .report_figures import FigureCue
-from .tables.report_tables import ReportTables
-from .tables.table_organization import organize_tables
+from .tables import ReportTables, organize_tables
 
 
 DOSSIER_MARKER = "<!-- paperloom-fact-dossier:v1 -->"

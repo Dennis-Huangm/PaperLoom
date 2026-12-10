@@ -6,13 +6,13 @@ import json
 from pathlib import Path
 
 from paperloom.reports.comparison import ComparisonService
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper
 
 
 def evaluate(case):
     if case["type"] == "report":
-        _, evidence = attach_evidence(case["report"], ParsedPaper("", case["pages"], total_pages=len(case["pages"])),
+        _, evidence = attach_citations(case["report"], ParsedPaper("", case["pages"], total_pages=len(case["pages"])),
                                       pdf_available=True, full_report=True)
         audit = evidence.get('numeric_audit', {})
         diagnostics = audit.get('prose_diagnostics', [])

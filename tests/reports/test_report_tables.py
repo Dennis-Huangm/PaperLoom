@@ -1,5 +1,5 @@
 """The table catalogue is the source of displayed cells, independent of prose."""
-from paperloom.reports.tables.report_tables import ReportTables
+from paperloom.reports.tables import MANAGED_TABLE_BLOCK, ReportTables
 
 
 def test_multiple_category_columns_survive_json_roundtrip():
@@ -61,7 +61,7 @@ def test_repeated_multilevel_header_extraction_has_one_matrix():
     assert 'Hyperparams #L' in catalogue.tables[0].variants[0].headers
     output = catalogue.render('## 关键结果\n\n[[表格:table-6]]')
     assert output.count('| 3 | 768 |') == 1
-    assert catalogue.review(output)['status'] == 'passed'
+    assert catalogue.data_intact(output)
     # A changed value or a different split is not duplicate extraction.
     for different in [grouped.replace('77.9', '78.0'), grouped.replace('Dev Set Accuracy', 'Test Set Accuracy')]:
         retained = ReportTables.from_notes([plain, different], [{'number': 6}])
@@ -94,6 +94,7 @@ def test_one_source_table_has_one_display_with_all_rows_after_duplicate_slots():
     assert 'five runs' in rendered and 'MSE ↓' in rendered
     assert catalogue.render(rendered) == rendered
     stored = catalogue.to_dict()
+    assert not {'annotations', 'editorials', 'editorial_status'}.intersection(stored)
     assert stored['version'] == 4 and len(stored['tables']) == 1
     assert ReportTables.from_dict(stored).render(report) == rendered
 
@@ -106,9 +107,9 @@ def test_distinct_conditions_and_conflicting_values_stay_in_one_source_table():
     assert output.count('#### Table 3') == 1
     assert 'temperature=0.2' in output and 'temperature=0.8' in output
     assert '91.2' in output and '87.1' in output
-    assert catalogue.review(output)['status'] == 'passed'
-    assert catalogue.review(output.replace('91.2', '9.12'))['status'] == 'failed'
-    assert catalogue.review(output + '\n\n' + one)['status'] == 'failed'
+    assert catalogue.data_intact(output)
+    assert not catalogue.data_intact(output.replace('91.2', '9.12'))
+    assert len(MANAGED_TABLE_BLOCK.findall(catalogue.render(output))) == 1
 
 
 def test_catalogue_cannot_be_silently_modified_or_lose_source_references():
@@ -151,10 +152,11 @@ def test_generator_keeps_owned_tables_without_a_citation_repair_call(monkeypatch
     assert not hasattr(module, "repair_numeric_citations")
     generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig())
     paper = Paper.from_dict({'arxiv_id':'2502.19453', 'title':'Paper', 'version':1})
+    composed = generator.compose(paper, VerifiedMetadata(), ParsedPaper(note, [note]), [])
     output = generator.generate(paper, VerifiedMetadata(), ParsedPaper(note, [note]), [])
     assert '999.0' not in output and '91.2' in output and '87.1' in output
-    assert output.tables.review(output)['status'] == 'passed'
-    assert output.draft == draft
+    assert composed.tables is not None and composed.tables.data_intact(output)
+    assert composed.draft == draft
 
 
 def test_examples_do_not_insert_tables_and_unknown_directives_do_not_leak():
@@ -167,15 +169,15 @@ def test_examples_do_not_insert_tables_and_unknown_directives_do_not_leak():
 
 
 def test_publication_review_limits_do_not_reject_unchanged_experimental_cells():
-    from paperloom.reports.evidence import attach_evidence
+    from paperloom.reports.report_citations import attach_citations
     from paperloom.papers.models import ParsedPaper
     note = ('### Table 1: Scores\n| Model | Score | 原文依据 |\n|---|---|---|\n'
             '| A | 91.2 | [[证据ID:p1-s1]] |')
     catalogue = ReportTables.from_notes([note], [{'number':1}])
-    report, evidence = attach_evidence(catalogue.render('## 关键结果'),
+    report, evidence = attach_citations(catalogue.render('## 关键结果'),
                                        ParsedPaper('Sparse source', ['Sparse source']),
                                        pdf_available=True, full_report=True)
-    assert '91.2' in report and catalogue.review(report)['status'] == 'passed'
+    assert '91.2' in report and catalogue.data_intact(report)
 
 
 def test_adjacent_large_tables_do_not_import_presentation_as_scientific_context():
@@ -189,7 +191,7 @@ def test_adjacent_large_tables_do_not_import_presentation_as_scientific_context(
     assert output.count('<details') == output.count('</details>') == 2
     assert output.count('<summary>') == 2
     assert 'Footnote for table 1.' in output and 'Footnote for table 2.' in output
-    assert catalogue.review(output)['status'] == 'passed'
+    assert catalogue.data_intact(output)
 
 
 def test_extraction_analysis_is_input_for_prose_without_becoming_a_repeated_table_footnote():

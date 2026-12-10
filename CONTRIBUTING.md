@@ -47,6 +47,12 @@ src/paperloom/
 `runtime/artifacts.py` 统一处理。表格的放置规则由
 `reports/tables/placement.py` 统一处理，当前发布和旧格式恢复共用实现。
 
+单篇本地报告从 `reports/report_builder.py` 进入。`report.py` 编排模型调用，
+`report_publication.py` 中的 `ReportPublisher` 负责新报告和历史草稿的定稿，
+`report_citations.py` 绑定报告出处引用。表格改动从 `reports/tables/` 进入：
+`table_markdown.py` 解析摘录，`table_organization.py` 负责表格整理，
+`report_tables.py` 冻结和展示单元格，`legacy_tables.py` 读取历史表注并提供默认表注展示。
+
 `tests/` 按对应领域归组，`browser/` 与 `fixtures/` 保留原位置。
 `scripts/maintenance/` 保存报告修复及维护工具；Windows 启动与安装脚本
 保留原位置。Python 包和发行包统一命名为 `paperloom`；命令入口为

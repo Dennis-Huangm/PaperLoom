@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from paperloom.reports.evidence import TOKEN
+from paperloom.reports.report_citations import TOKEN
 from paperloom.reports.quality import normalized_excerpt
 from paperloom.reports.report_presentation import clean_report_diagnostics
 from paperloom.reports.render import report_document, _local_asset_base

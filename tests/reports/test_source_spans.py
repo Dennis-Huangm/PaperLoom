@@ -6,9 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from paperloom.config import LLMConfig
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import Author, Paper, ParsedPaper, VerifiedMetadata
-from paperloom.reports.report import ReportGenerator, finalize_report_structure
+from paperloom.reports.report import ReportGenerator
+from paperloom.reports.report_publication import finalize_report_structure
 from paperloom.reports.report_metadata import protect_metadata
 from paperloom.sources.source_spans import source_spans, span_batches, cited_span_material
 
@@ -20,7 +21,7 @@ def test_grouped_ids_expand_but_unknown_ids_never_become_valid_sources():
     text = f'Score 8526 [[证据ID: {key}], [证据ID: invented]]'
     output = normalize_grouped_source_ids(text)
     assert output == f'Score 8526 [[证据ID:{key}]] [[证据ID:invented]]'
-    published, evidence = attach_evidence(output, parsed, pdf_available=True, full_report=True)
+    published, evidence = attach_citations(output, parsed, pdf_available=True, full_report=True)
     assert evidence['validated_citations'] == 1
     assert evidence['rejected_citations'] == 1
     assert 'Score 8526' in published and 'paper.pdf#page=1' in published
@@ -52,7 +53,7 @@ def test_id_attaches_source_without_judging_claim_values():
     parsed = ParsedPaper(SOURCE, [SOURCE])
     key = next(iter(source_spans(parsed)))
     raw = f'## 关键结果\n\n| 模型 | MSE | 依据 |\n| --- | --- | --- |\n| GPT-4o mini | 8526 | [[证据ID:{key}]] |\n| wrong | 8527 | [[证据ID:{key}]] |'
-    report, evidence = attach_evidence(raw, parsed, pdf_available=True, full_report=True)
+    report, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     citation = evidence['citations'][0]
     assert citation['source_id'] == key and citation['page'] == 1
     assert citation['quote'] == ' '.join(SOURCE.split())
@@ -65,7 +66,7 @@ def test_id_attaches_source_without_judging_claim_values():
 def test_repeated_page_text_can_be_anchored_by_id_but_not_legacy_quote():
     parsed = ParsedPaper('', [SOURCE, SOURCE])
     key = next(k for k, s in source_spans(parsed).items() if s['page'] == 2)
-    report, evidence = attach_evidence(f'[[证据:{SOURCE}]]\n[[证据ID:{key}]]', parsed,
+    report, evidence = attach_citations(f'[[证据:{SOURCE}]]\n[[证据ID:{key}]]', parsed,
                                        pdf_available=True, full_report=True)
     assert evidence['rejected_citations'] == 1
     assert evidence['cited_pages'] == [2]
@@ -77,7 +78,7 @@ def test_unknown_stale_and_unavailable_ids_never_get_links():
     key = next(iter(source_spans(parsed)))
     for selected, available, full in [(parsed, False, True), (parsed, True, False),
                                       (ParsedPaper('', [SOURCE + ' changed']), True, True)]:
-        report, evidence = attach_evidence(f'[[证据ID:{key}]] [[证据ID:invented]]', selected,
+        report, evidence = attach_citations(f'[[证据ID:{key}]] [[证据ID:invented]]', selected,
                                            pdf_available=available, full_report=full)
         assert not evidence['citations'] and evidence['rejected_citations'] == 2
         assert 'paper.pdf#page=' not in report
@@ -86,7 +87,7 @@ def test_unknown_stale_and_unavailable_ids_never_get_links():
 def test_numbered_subheading_is_not_a_result_but_unsupported_calculation_is():
     parsed = ParsedPaper('', [SOURCE])
     key = next(iter(source_spans(parsed)))
-    _, evidence = attach_evidence(f'## 关键结果\n\n### 2. 结果\nMSE 8526 [[证据ID:{key}]]\n\n比例 13.9% [[证据ID:{key}]]',
+    _, evidence = attach_citations(f'## 关键结果\n\n### 2. 结果\nMSE 8526 [[证据ID:{key}]]\n\n比例 13.9% [[证据ID:{key}]]',
                                   parsed, pdf_available=True, full_report=True)
     assert 'numeric_audit' not in evidence and 'publication_gate' not in evidence
 
@@ -150,7 +151,7 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
             '## 关键结果\nGPT-4o mini MSE 8526 ' + marker.format(key=key) + '\n\n## 局限性\n局限。'
         )
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
-    final, evidence = attach_evidence(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
+    final, evidence = attach_citations(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
     assert len(calls) == 2
     assert 'Marek Kadlčík' in final and 'K駆lcík' not in final
     assert '机构（论文摘录，未核实） | Masaryk University' in final
@@ -208,7 +209,7 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
     import fitz
     from paperloom.config import AppConfig, PDFConfig
     from paperloom.sources.pdf_pipeline import PDFParser
-    from paperloom.discovery.pipeline import DailyPipeline
+    from paperloom.reports.report_builder import PaperReportBuilder
     from paperloom.utils import read_json
     from paperloom.reports.comparison import ComparisonService
     source = tmp_path / 'source.pdf'
@@ -235,7 +236,7 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
     papers = [paper(), paper()]
     papers[1].arxiv_id = '2502.19453'
     for p in papers:
-        result = DailyPipeline(config, tmp_path, clients=clients)._process_paper(p, tmp_path / 'run/2026-09-25', False, local_pdf=source)
+        result = PaperReportBuilder(config, tmp_path, clients=clients).process_paper(p, tmp_path / 'run/2026-09-25', False, local_pdf=source)
         evidence = read_json(result.report_path.with_name('evidence.json'))
         assert evidence['citations'][0]['source_id'].startswith('Q1-')
         assert evidence['source_spans']['cited'] == 1

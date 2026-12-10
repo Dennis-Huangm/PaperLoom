@@ -1,7 +1,8 @@
 from pathlib import Path
 
 from paperloom.papers.models import FigureCandidate
-from paperloom.reports.report import CORE_METHOD_GUIDANCE, ReportGenerator, finalize_report_structure
+from paperloom.reports.report import CORE_METHOD_GUIDANCE, ReportGenerator
+from paperloom.reports.report_publication import finalize_report_structure, normalize_report_title
 
 
 def test_experiment_figures_stay_with_discussion_and_survive_repeated_finalization() -> None:
@@ -77,8 +78,9 @@ def test_figure_groups_publish_only_placements_and_the_shared_finding() -> None:
     assert "处理延迟为 30 毫秒。" in result and ":::" not in result
 
 
-def test_publication_layout_fallback_keeps_the_figure_and_its_reading() -> None:
-    from paperloom.reports.report_publication import prepare_publication
+def test_publication_layout_fallback_keeps_the_figure_and_its_reading(monkeypatch) -> None:
+    from paperloom.papers.models import Paper, VerifiedMetadata
+    from paperloom.reports.report_publication import ReportPublisher
 
     def fail_layout(*args):
         raise ValueError("layout failed")
@@ -86,7 +88,9 @@ def test_publication_layout_fallback_keeps_the_figure_and_its_reading() -> None:
     figure = FigureCandidate(Path("experiment-figure-01.png"), 3, "Figure 1: Results.",
                              role="experiment", explanation="实线表示训练集。")
     draft = "## 关键结果\n\n[[实验图:figure-1]]"
-    report = prepare_publication(draft, None, None, [figure], None, fail_layout)
+    monkeypatch.setattr("paperloom.reports.report_publication.finalize_report_structure", fail_layout)
+    paper = Paper.from_dict({"arxiv_id": "2501.00001", "title": "Test"})
+    report = ReportPublisher(paper, VerifiedMetadata(), [figure], None).prepare(draft)
     assert report.count(figure.explanation) == report.count(figure.path.name) == 1
     assert "[[实验图:" not in report
 
@@ -124,7 +128,7 @@ def test_generation_keeps_text_evidence_when_both_figure_interpretations_fail() 
 def test_normalize_title_replaces_literal_prompt_placeholder() -> None:
     report = "# 原始英文标题\n\n## 一句话总结\n内容"
 
-    normalized = ReportGenerator._normalize_title(report, "Verified Paper Title")
+    normalized = normalize_report_title(report, "Verified Paper Title")
 
     assert normalized.startswith("# Verified Paper Title\n")
     assert "# 原始英文标题" not in normalized
@@ -133,7 +137,7 @@ def test_normalize_title_replaces_literal_prompt_placeholder() -> None:
 def test_normalize_title_preserves_model_supplied_title() -> None:
     report = "# Existing Paper Title\n\n## 一句话总结\n内容"
 
-    assert ReportGenerator._normalize_title(report, "Verified Paper Title") == report
+    assert normalize_report_title(report, "Verified Paper Title") == report
 
 
 def test_finalize_report_moves_figure_into_core_method_and_removes_unwanted_sections() -> None:

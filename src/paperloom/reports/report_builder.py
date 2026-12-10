@@ -11,7 +11,6 @@ from contextvars import copy_context
 from datetime import datetime
 from pathlib import Path
 import shutil
-from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -29,8 +28,6 @@ from ..runtime.jobs.task_runtime import (
 from ..runtime.model_access.llm import ReportOutputError
 from ..runtime.research_clients import ResearchClients
 from ..utils import atomic_write_text, slugify, write_json
-from .evidence import attach_evidence
-from .report import finalize_report_structure
 from .report_figures import merge_report_figures
 from .report_checkpoint import (
     CheckpointWriteError,
@@ -38,7 +35,7 @@ from .report_checkpoint import (
     bind_report_checkpoint,
     current_report_checkpoint,
 )
-from .report_publication import assemble_report, figure_record, save_report_files
+from .report_publication import GeneratedReport, ReportPublisher, figure_record, save_report_files
 from .reviewed_material import apply_figure_review, apply_publication_review, reviewed_material
 
 
@@ -87,7 +84,6 @@ class PaperReportBuilder:
         local_pdf: Path | None = None,
         resume: dict | None = None,
         auto_sync_obsidian: bool | None = None,
-        process_paper=None,
     ) -> Path:
         task_progress(f"正在获取 arXiv:{arxiv_id} 的论文信息…", 5)
         now = datetime.now(ZoneInfo(self.config.timezone))
@@ -110,19 +106,13 @@ class PaperReportBuilder:
             else None
         )
         with bind_report_checkpoint(checkpoint):
-            if process_paper is not None:
-                kwargs: dict[str, Any] = {"local_pdf": local_pdf}
-                if auto_sync_obsidian is not None:
-                    kwargs["auto_sync_obsidian"] = auto_sync_obsidian
-                artifact = process_paper(paper, run_dir, False, **kwargs)
-            else:
-                artifact = self.process_paper(
-                    paper,
-                    run_dir,
-                    demo=False,
-                    local_pdf=local_pdf,
-                    auto_sync_obsidian=auto_sync_obsidian,
-                )
+            artifact = self.process_paper(
+                paper,
+                run_dir,
+                demo=False,
+                local_pdf=local_pdf,
+                auto_sync_obsidian=auto_sync_obsidian,
+            )
         return artifact.report_path
 
     def process_paper(
@@ -255,7 +245,7 @@ class PaperReportBuilder:
         try:
             reporter = self.clients.reporter
             compose = getattr(reporter, "compose", None) or reporter.generate
-            report = compose(paper, metadata, parsed, report_figures)
+            generated = compose(paper, metadata, parsed, report_figures)
         except CheckpointWriteError:
             raise
         except Exception as exc:
@@ -269,28 +259,19 @@ class PaperReportBuilder:
                 if isinstance(exc, ReportOutputError)
                 else f"模型调用失败，已生成摘要级回退报告。请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
             )
-            report = self.clients.reporter._extractive_report(paper, metadata, report_figures)
-        table_catalogue = getattr(report, "tables", None)
-        if table_catalogue is not None:
-            write_json(paper_dir / "tables.json", table_catalogue.to_dict())
-            atomic_write_text(paper_dir / "report-draft.md", report.draft)
-        fact_draft = getattr(report, "fact_draft", "")
-        if fact_draft:
-            atomic_write_text(paper_dir / "report-fact-draft.md", fact_draft)
+            generated = self.clients.reporter._extractive_report(paper, metadata, report_figures)
+        if isinstance(generated, str):
+            generated = GeneratedReport(generated)
+        if generated.tables is not None:
+            write_json(paper_dir / "tables.json", generated.tables.to_dict())
+            atomic_write_text(paper_dir / "report-draft.md", generated.draft)
+        if generated.fact_draft:
+            atomic_write_text(paper_dir / "report-fact-draft.md", generated.fact_draft)
+        report = generated.text
         if errors:
             report += "\n\n## 运行警告\n\n" + "\n".join(f"- {error}" for error in errors)
-        report, evidence = assemble_report(
-            report,
-            paper,
-            metadata,
-            report_figures,
-            table_catalogue,
-            parsed,
-            paper_dir,
-            report_quality,
-            finalize_report_structure=finalize_report_structure,
-            attach_evidence=attach_evidence,
-        )
+        publisher = ReportPublisher(paper, metadata, report_figures, generated.tables)
+        report, evidence = publisher.assemble(report, parsed, paper_dir, report_quality)
         write_json(paper_dir / "evidence.json", evidence)
         task_progress("报告内容已生成，正在保存和渲染…", 88)
         report_path = paper_dir / "report.md"

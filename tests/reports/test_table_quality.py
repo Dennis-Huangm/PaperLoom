@@ -1,7 +1,6 @@
 from decimal import Decimal
 
-from paperloom.reports.evidence import TOKEN
-from paperloom.reports.tables.table_quality import (
+from paperloom.reports.tables.table_markdown import (
     cells,
     label,
     normalize_table_separators,
@@ -23,7 +22,7 @@ def test_tables_skips_fenced_blocks_and_pads_short_rows():
         "| **Category** |\n"
         "| Alpha | 91.2 | 88.0 |\n"
     )
-    rows = list(tables(doc, TOKEN))
+    rows = list(tables(doc))
     assert len(rows) == 2
     assert [c[0] for c in rows[0]["cells"]] == ["**Category**", "", ""]
     assert [c[0] for c in rows[1]["cells"]] == ["Alpha", "91.2", "88.0"]
@@ -31,7 +30,7 @@ def test_tables_skips_fenced_blocks_and_pads_short_rows():
 
 def test_normalize_table_separators_pads_short_separator_without_touching_data():
     doc = "| Model | A | B |\n|---|---|\n| Alpha | 1 | 2 |\n"
-    fixed = normalize_table_separators(doc, TOKEN)
+    fixed = normalize_table_separators(doc)
     assert "| --- | --- | --- |" in fixed
     assert "| Alpha | 1 | 2 |" in fixed
 

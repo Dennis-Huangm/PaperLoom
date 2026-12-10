@@ -1,6 +1,5 @@
 import json
-from paperloom.reports.tables.table_organization import organize_tables
-from paperloom.reports.tables.report_tables import ReportTables
+from paperloom.reports.tables import ReportTables, organize_tables
 
 
 def test_model_merges_semantic_duplicates_without_retyping_cells():
@@ -156,7 +155,7 @@ def test_failed_organization_preserves_sibling_matrix_footnotes_and_conditions()
 ])
 def test_headerless_fragment_requires_a_unique_source_and_an_already_present_matrix(edit, heading, headers):
     from paperloom.papers.models import ParsedPaper
-    from paperloom.reports.evidence import source_table_inventory
+    from paperloom.sources.source_spans import source_table_inventory
 
     overall = '### Table 2: Overall\n\n| Model | Accuracy |\n|---|---|\n| Alpha | 71.9 |'
     full = ('### Table 3: By dimension\n\n| Model | MAE | Spatial |\n|---|---|---|\n'

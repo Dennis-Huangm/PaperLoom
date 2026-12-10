@@ -90,7 +90,7 @@ def test_truncated_report_chunk_never_becomes_a_completed_note(offline_llm, tmp_
 
 @pytest.mark.parametrize("reason,content", [("length", '{"tables":[{"number":2'), ("stop", '{"tables":'), ("stop", '{}')])
 def test_incomplete_table_plan_uses_report_limit_and_is_not_cached(offline_llm, tmp_path, reason, content):
-    from paperloom.reports.tables.table_organization import organize_tables
+    from paperloom.reports.tables import organize_tables
 
     data = completion().json()
     data["choices"][0].update(finish_reason=reason, message={"role": "assistant", "content": content})

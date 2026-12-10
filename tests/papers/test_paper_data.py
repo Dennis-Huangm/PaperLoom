@@ -13,7 +13,7 @@ from paperloom.papers.models import Author, Paper
 from paperloom.papers.paper_data import PaperResolver, local_paper_item
 from paperloom.utils import write_json
 from paperloom.config import AppConfig
-from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.runtime.research_clients import ResearchClients
 from paperloom.papers.models import VerifiedMetadata
 
@@ -119,9 +119,9 @@ def test_report_pipeline_uses_same_revision_for_metadata_pdf_and_figures(tmp_pat
     clients = ResearchClients(config, arxiv=arxiv, alphaxiv=SimpleNamespace(enabled=False),
                               arxiv_html=figures, parser=parser, reporter=reporter,
                               verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata())))
-    with DailyPipeline(config, tmp_path, clients=clients) as pipeline:
-        first = pipeline.report_arxiv_id("2609.00001", snapshot=paper(2))
-        second = pipeline.report_arxiv_id("2609.00001", snapshot=paper(4))
+    with PaperReportBuilder(config, tmp_path, clients=clients) as pipeline:
+        first = pipeline.build_arxiv_id("2609.00001", snapshot=paper(2))
+        second = pipeline.build_arxiv_id("2609.00001", snapshot=paper(4))
     assert first != second and first.exists() and second.exists()
     assert [call.args[0].pdf_url for call in arxiv.download_pdf.call_args_list] == [
         "https://arxiv.org/pdf/2609.00001v2", "https://arxiv.org/pdf/2609.00001v4"]

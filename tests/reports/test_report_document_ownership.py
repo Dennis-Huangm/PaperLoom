@@ -1,16 +1,19 @@
-from paperloom.reports.evidence import attach_evidence, source_table_inventory
+import pytest
+
+from paperloom.reports.report_citations import attach_citations
+from paperloom.sources.source_spans import source_table_inventory
 from paperloom.papers.models import Paper, VerifiedMetadata, ParsedPaper
 from paperloom.reports.report_metadata import protect_metadata
-from paperloom.reports.tables.report_tables import ReportTables
+from paperloom.reports.tables import ReportTables
 
 
 def test_reference_column_typography_cannot_block_publication():
     note = '### Table 5: Scores\n| Method | Score | 原文依据 (证据 ID) |\n|---|---|---|\n| A | 91.2 | （片段引用不可用，缺少可定位原文依据） |'
     tables = ReportTables.from_notes([note], [{'number': 5}])
     raw = tables.render('## 关键结果\n\n[[表格:table-5]]')
-    final, _ = attach_evidence(raw, ParsedPaper('Sparse source', ['Sparse source']), pdf_available=True, full_report=True)
-    assert tables.review(final)['status'] == 'passed'
-    assert tables.review(final.replace('91.2', '9.12'))['status'] == 'failed'
+    final, _ = attach_citations(raw, ParsedPaper('Sparse source', ['Sparse source']), pdf_available=True, full_report=True)
+    assert tables.data_intact(final)
+    assert not tables.data_intact(final.replace('91.2', '9.12'))
 
 
 def test_metadata_accepts_bullets_but_emits_one_complete_table():
@@ -50,7 +53,7 @@ def test_visual_tables_are_a_distinct_coverage_kind():
 def test_column_roles_are_explicit_and_old_catalogues_remain_readable():
     import hashlib
     import json
-    from paperloom.reports.tables.table_schema import column_role
+    from paperloom.reports.tables.table_markdown import column_role
     for header in ['原文依据 (证据 ID)', '**原文依据（证据ID）**', '支持依据（摘录）', '依据']:
         assert column_role(header) == 'reference'
     for header in ['Evidence Score', '依据准确率', '原文依据(Score)', 'CLIP ↑']:
@@ -58,13 +61,20 @@ def test_column_roles_are_explicit_and_old_catalogues_remain_readable():
     tables = ReportTables.from_notes(['### Table 1: Scores\n| Model | Score | 原文依据 (证据 ID) |\n|---|---|---|\n| A | 91.2 | none |'], [{'number':1}])
     stored = tables.to_dict()
     assert stored['tables'][0]['variants'][0]['column_roles'] == ('data', 'data', 'reference')
-    legacy = {k:v for k,v in stored.items() if k != 'sha256'}
-    legacy['version'] = 1
-    for table in legacy['tables']:
-        for variant in table['variants']:
+    for version in (1, 2, 3, 4):
+        variant = dict(stored['tables'][0]['variants'][0])
+        if version == 1:
             del variant['column_roles']
-    legacy['sha256'] = hashlib.sha256(json.dumps(legacy, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    assert ReportTables.from_dict(legacy) == tables
+        legacy = {'version': version, 'tables': [{**stored['tables'][0], 'variants': [variant]}]}
+        if version >= 3:
+            legacy['annotations'] = [{'id': 'table-1', 'groups': [['title']]}]
+        legacy['sha256'] = hashlib.sha256(json.dumps(legacy, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        restored = ReportTables.from_dict(legacy)
+        assert restored.tables == tables.tables
+        assert restored.render('## Results') == tables.render('## Results')
+        legacy['extra'] = 'changed after hashing'
+        with pytest.raises(ValueError, match='changed'):
+            ReportTables.from_dict(legacy)
 
 
 def test_source_page_display_preserves_visuals_once_per_page(tmp_path, monkeypatch):
@@ -109,6 +119,6 @@ def test_evidence_only_rewrites_reference_fields_not_data_text():
     placeholder = '（片段引用不可用，缺少可定位原文依据）'
     note = f'### Table 1: Results\n| Method | Explanation | Score | 原文依据 (证据 ID) |\n|---|---|---|---|\n| A | {placeholder} | 91.2 [[证据ID:unknown]] | {placeholder} |'
     catalogue = ReportTables.from_notes([note], [{'number':1}])
-    final,_ = attach_evidence(catalogue.render('## 关键结果\n\n[[表格:table-1]]'),ParsedPaper('source',['source']),pdf_available=True,full_report=True)
-    assert catalogue.review(final)['status'] == 'passed'
+    final,_ = attach_citations(catalogue.render('## 关键结果\n\n[[表格:table-1]]'),ParsedPaper('source',['source']),pdf_available=True,full_report=True)
+    assert catalogue.data_intact(final)
     assert placeholder in final and '91.2' in final

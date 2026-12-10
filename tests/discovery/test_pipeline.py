@@ -10,6 +10,7 @@ import pytest
 from paperloom.config import AppConfig
 from paperloom.papers.models import Author, FigureCandidate, Paper, ReportArtifact, VerifiedMetadata
 from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.utils import read_json, write_json
 
 
@@ -36,7 +37,7 @@ def test_report_artifact_keeps_all_experiment_images_beyond_eight(tmp_path: Path
     config.pdf.use_docling_if_available = False
     config.llm.api_key_env = "PAPERLOOM_TEST_NO_KEY"
     config.llm.base_url_env = "PAPERLOOM_TEST_NO_URL"
-    pipeline = DailyPipeline(config, tmp_path)
+    pipeline = PaperReportBuilder(config, tmp_path)
     pipeline.clients.verifier = SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title))
     def html_fetch(_arxiv_id, output_dir):
         path = output_dir / "html-figure-02.png"
@@ -46,7 +47,7 @@ def test_report_artifact_keeps_all_experiment_images_beyond_eight(tmp_path: Path
                                 kind="html_figure", role="method", section="Related work")]
 
     pipeline.clients.arxiv_html = SimpleNamespace(fetch=html_fetch)
-    result = pipeline.report_arxiv_id("2501.00001v1", snapshot=paper, local_pdf=pdf)
+    result = pipeline.build_arxiv_id("2501.00001v1", snapshot=paper, local_pdf=pdf)
     report = result.read_text(encoding="utf-8")
     assert report.count("![论文实验图") == 10
     assert report.count("![论文方法图") == 1
@@ -80,13 +81,13 @@ def test_report_generation_does_not_overwrite_daily_digest(tmp_path: Path) -> No
     report_path = run_dir / "reports" / "test" / "report.md"
     artifact = ReportArtifact(paper, report_path, None, VerifiedMetadata(), "report")
 
-    pipeline = DailyPipeline(AppConfig(output_dir=str(tmp_path)), tmp_path)
+    pipeline = PaperReportBuilder(AppConfig(output_dir=str(tmp_path)), tmp_path)
     pipeline.config = SimpleNamespace(timezone="Asia/Shanghai")
     pipeline.output_root = tmp_path
     pipeline.clients.arxiv = SimpleNamespace(get=lambda _arxiv_id: paper)
-    pipeline._process_paper = lambda *_args, **_kwargs: artifact
+    pipeline.process_paper = lambda *_args, **_kwargs: artifact
 
-    assert pipeline.report_arxiv_id(paper.arxiv_id) == report_path
+    assert pipeline.build_arxiv_id(paper.arxiv_id) == report_path
     assert digest.read_text(encoding="utf-8") == "daily recommendations"
 
 
@@ -110,7 +111,7 @@ def test_report_generation_uses_local_snapshot_when_arxiv_api_fails(tmp_path: Pa
         [{"profile_id": "test", "paper": paper.to_dict(), "verified": {}}],
     )
     artifact = ReportArtifact(paper, output / "reports" / "snapshot" / "report.md", None, VerifiedMetadata(), "report")
-    pipeline = DailyPipeline(AppConfig(output_dir=str(tmp_path)), tmp_path)
+    pipeline = PaperReportBuilder(AppConfig(output_dir=str(tmp_path)), tmp_path)
     pipeline.config = SimpleNamespace(timezone="Asia/Shanghai", profile_id="test")
     pipeline.output_root = tmp_path / "run"
     pipeline.clients.arxiv = SimpleNamespace(
@@ -118,9 +119,9 @@ def test_report_generation_uses_local_snapshot_when_arxiv_api_fails(tmp_path: Pa
             AssertionError("local snapshot should avoid the arXiv API")
         )
     )
-    pipeline._process_paper = lambda received, *_args, **_kwargs: (assert_same(received, paper), artifact)[1]
+    pipeline.process_paper = lambda received, *_args, **_kwargs: (assert_same(received, paper), artifact)[1]
 
-    assert pipeline.report_arxiv_id(paper.arxiv_id) == artifact.report_path
+    assert pipeline.build_arxiv_id(paper.arxiv_id) == artifact.report_path
 
 
 def assert_same(left: Paper, right: Paper) -> None:
@@ -218,7 +219,7 @@ def test_report_generation_uses_alphaxiv_for_unknown_local_id(tmp_path: Path) ->
         pdf_url="https://arxiv.org/pdf/2609.00008",
     )
     artifact = ReportArtifact(paper, tmp_path / "report.md", None, VerifiedMetadata(), "report")
-    pipeline = DailyPipeline(AppConfig(output_dir=str(tmp_path)), tmp_path)
+    pipeline = PaperReportBuilder(AppConfig(output_dir=str(tmp_path)), tmp_path)
     pipeline.config = SimpleNamespace(
         timezone="Asia/Shanghai",
         profile_id="test",
@@ -229,9 +230,9 @@ def test_report_generation_uses_alphaxiv_for_unknown_local_id(tmp_path: Path) ->
         get=lambda _arxiv_id: (_ for _ in ()).throw(RuntimeError("429"))
     )
     pipeline.clients.alphaxiv = SimpleNamespace(enabled=True, lookup=lambda _arxiv_id: paper)
-    pipeline._process_paper = lambda *_args, **_kwargs: artifact
+    pipeline.process_paper = lambda *_args, **_kwargs: artifact
 
-    assert pipeline.report_arxiv_id(paper.arxiv_id) == artifact.report_path
+    assert pipeline.build_arxiv_id(paper.arxiv_id) == artifact.report_path
 
 
 def test_daily_pipeline_publishes_only_after_localization(

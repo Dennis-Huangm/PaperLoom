@@ -116,9 +116,9 @@ def request_runner(request, output_root, checkpoint=None):
                 return service.generate(params["profile"])
         if kind == "report":
             from ...papers.models import Paper
-            from ...discovery.pipeline import DailyPipeline
+            from ...reports.report_builder import PaperReportBuilder
             snapshot = checkpoint.get("paper") or params.get("snapshot")
-            with bind_report_connection(request.get("report_connection")), DailyPipeline(config, root) as service:
+            with bind_report_connection(request.get("report_connection")), PaperReportBuilder(config, root) as service:
                 if params.get("stage", "full") != "full":
                     from ...reports.report_revision import revise_report
                     return revise_report(output_root, config, service.clients, params["arxiv_id"],
@@ -127,7 +127,7 @@ def request_runner(request, output_root, checkpoint=None):
                 options = {"snapshot": Paper.from_dict(snapshot) if snapshot else None}
                 if checkpoint.get("report_work"):
                     options["resume"] = checkpoint["report_work"]
-                return service.report_arxiv_id(params["arxiv_id"], **options)
+                return service.build_arxiv_id(params["arxiv_id"], **options)
         if kind == "digest":
             from ...discovery.pipeline import DailyPipeline
             with DailyPipeline(config, root) as service:

@@ -12,8 +12,9 @@ import nh3
 from bs4 import BeautifulSoup
 
 from ..papers.models import Paper, ReportArtifact, VerifiedMetadata
+from .tables import MANAGED_TABLE_BLOCK
 from .report_presentation import compact_report
-from .markdown_rendering import render_markdown
+from .markdown_rendering import ReportRenderError, render_markdown
 from ..utils import atomic_write_text
 from .summary_cleaning import clean_summary_text
 
@@ -111,7 +112,6 @@ def markdown_with_math(markdown_text: str, *, allow_html: bool = True, prepare_i
 
 def summary_html(text: str) -> str:
     """Render public paper summaries with the shared dialect and no active media."""
-    from .markdown_rendering import ReportRenderError
     text = clean_summary_text(text)
     try:
         body, _ = markdown_with_math(text or "")
@@ -128,13 +128,10 @@ def _check_managed_table_html(source, tree):
     Markdown-level preservation alone misses an enclosing code/HTML container.
     This check runs before atomic publication and on live HTML regeneration.
     """
-    from .tables.report_tables import _MANAGED
-    from .markdown_rendering import ReportRenderError
-    import re
     def cells(matrix):
         return [[cell.get_text(' ', strip=True) for cell in row.find_all(['th', 'td'], recursive=False)]
                 for row in matrix.find_all('tr')]
-    for match in _MANAGED.finditer(source):
+    for match in MANAGED_TABLE_BLOCK.finditer(source):
         anchors = tree.find_all(id='paper-' + match[1])
         expected = BeautifulSoup(markdown_with_math(match[0])[0], 'html.parser').find_all('table')
         actual = []

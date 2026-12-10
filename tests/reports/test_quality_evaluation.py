@@ -10,10 +10,10 @@ import pytest
 
 from paperloom.reports.comparison import ComparisonService
 from paperloom.config import AppConfig, PDFConfig
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.sources.pdf_pipeline import PDFParser
-from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.quality import numbers, unsupported_numbers
 from paperloom.reports.report import ReportGenerator
 from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
@@ -75,7 +75,7 @@ def test_long_document_table_and_physical_pages_remain_auditable(tmp_path):
     parsed = parser.parse(pdf, tmp_path / "parsed")
     report = "# Long paper\n\n## 核心方法\n" + "方法说明。" * 9000
     report += f"\n\n## 关键结果\n| 指标 | 值 |\n|---|---|\n| accuracy | 99.9% [[证据:{quote}]] |"
-    result, evidence = attach_evidence(report, parsed, pdf_available=True, full_report=True)
+    result, evidence = attach_citations(report, parsed, pdf_available=True, full_report=True)
     assert evidence["cited_pages"] == [12]
     assert 'numeric_audit' not in evidence
     assert '待核对' not in result
@@ -90,7 +90,7 @@ def test_scan_or_truncated_pdf_never_confirms_unseen_numbers(tmp_path):
         document.save(pdf)
     parsed = PDFParser(PDFConfig(use_docling_if_available=False, max_pages=1)).parse(pdf, tmp_path / "parsed")
     report = "## 关键结果\n准确率为 91.2%。[[证据:The reported accuracy on the held-out test set is 91.2%.]]"
-    _, evidence = attach_evidence(report, parsed, pdf_available=True, full_report=True)
+    _, evidence = attach_citations(report, parsed, pdf_available=True, full_report=True)
     assert evidence["status"] == "unavailable"
     assert evidence["total_pages"] == 2 and evidence["validated_citations"] == 0
     assert 'numeric_audit' not in evidence
@@ -178,7 +178,7 @@ def test_report_warning_persistence_and_comparison_uses_fixed_revision(tmp_path)
     paper = Paper.from_dict({"arxiv_id":"2407.05600", "version":2, "metadata_status":"complete", "title":"Fixture"})
     warnings = []
     with bind_task_hooks(TaskHooks(lambda *a: None, lambda *a: warnings.append(a), lambda: False)):
-        artifact = DailyPipeline(cfg, tmp_path, clients=clients)._process_paper(paper, Path(cfg.output_dir) / "2026-09-25", False, local_pdf=pdf)
+        artifact = PaperReportBuilder(cfg, tmp_path, clients=clients).process_paper(paper, Path(cfg.output_dir) / "2026-09-25", False, local_pdf=pdf)
     metadata = read_json(artifact.report_path.with_name("metadata.json"))
     assert metadata["report_quality"] == "full"  # Execution mode, not a truthfulness grade.
     assert 'numeric_audit' not in metadata['evidence']

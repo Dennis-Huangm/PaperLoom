@@ -14,6 +14,7 @@ from paperloom.config import AppConfig
 from paperloom.papers.library import PaperLibraryStore
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.profiles.profiles import ProfileManager
 from paperloom.reports.render import markdown_with_math
 from paperloom.reports.report import ReportGenerator
@@ -164,7 +165,7 @@ def test_report_artifact_has_csp_and_regeneration_keeps_selected_version(web_con
     def run(self, aid, snapshot=None):
         captured.append(snapshot.version)
         return folder / 'report.html'
-    monkeypatch.setattr(DailyPipeline, 'report_arxiv_id', run)
+    monkeypatch.setattr(PaperReportBuilder, 'build_arxiv_id', run)
     response = client.post('/api/jobs/report', data={'arxiv_id': '2407.05600v1', 'profile_id': 'alpha',
         'origin': 'report', 'report_id': report_id})
     assert response.status_code == 202
@@ -198,12 +199,12 @@ def test_failed_regeneration_retains_previous_full_artifact_and_evidence(tmp_pat
         arxiv=SimpleNamespace(download_pdf=lambda value, path: path.write_bytes(b'fixture PDF')),
         parser=SimpleNamespace(parse=lambda *a: ParsedPaper('Original paper text', ['Original paper text'])),
         arxiv_html=SimpleNamespace(fetch=lambda *a: []))
-    pipeline = DailyPipeline(cfg, tmp_path, clients=clients)
+    pipeline = PaperReportBuilder(cfg, tmp_path, clients=clients)
     directory = tmp_path / 'run/2026-09-24'
-    first = pipeline._process_paper(paper(), directory, demo=False)
+    first = pipeline.process_paper(paper(), directory, demo=False)
     old_bytes = first.report_path.read_bytes()
     llm.chat.side_effect = TimeoutError('temporary model failure')
-    second = pipeline._process_paper(paper(), directory, demo=False)
+    second = pipeline.process_paper(paper(), directory, demo=False)
     assert first.report_path != second.report_path
     assert first.report_path.read_bytes() == old_bytes
     assert read_json(second.report_path.with_name('metadata.json'))['report_quality'] == 'abstract'

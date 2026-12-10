@@ -10,14 +10,14 @@ from paperloom.reports.render import markdown_with_math, render_report
 @pytest.mark.parametrize('delimiters', [('$$', '$$'), ('$', '$'), (r'\[', r'\]')])
 @pytest.mark.parametrize('wrapped', [True, False])
 def test_resolved_evidence_inside_formula_becomes_link_outside_math(delimiters, wrapped):
-    from paperloom.reports.evidence import attach_evidence
+    from paperloom.reports.report_citations import attach_citations
     from paperloom.papers.models import ParsedPaper
     quote = 'The reward is the weighted sum of the six criterion scores.'
     marker = '[[证据:' + quote + ']]'
     suffix = r'\quad \text{' + marker + '}' if wrapped else ' ' + marker
     source = '## 核心方法\n\n' + delimiters[0] + r'R=\sum_k w_k s_k' + suffix + delimiters[1]
     parsed = ParsedPaper(text=quote, page_texts=[quote], total_pages=1, figures=[], parser='fixture')
-    report, evidence = attach_evidence(source, parsed, pdf_available=True, full_report=True)
+    report, evidence = attach_citations(source, parsed, pdf_available=True, full_report=True)
     tree = BeautifulSoup(markdown_with_math(report)[0], 'html.parser')
     formula = tree.select_one('.math-block,.math-inline')
     assert formula.get_text().strip() == r'R=\sum_k w_k s_k'
@@ -180,7 +180,7 @@ def test_pipeline_automatically_renders_model_lists_and_stops_on_structure_loss(
     from paperloom.config import AppConfig, PDFConfig
     from paperloom.papers.models import Paper, VerifiedMetadata
     from paperloom.sources.pdf_pipeline import PDFParser
-    from paperloom.discovery.pipeline import DailyPipeline
+    from paperloom.reports.report_builder import PaperReportBuilder
     from paperloom.reports.report import ReportGenerator
     from paperloom.reports import markdown_rendering as engine
 
@@ -202,15 +202,15 @@ def test_pipeline_automatically_renders_model_lists_and_stops_on_structure_loss(
         verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title)),
         arxiv_html=SimpleNamespace(fetch=lambda *a: []))
     paper = Paper('2407.05600', 'Test', [], 'Abstract', [], '', None, None, '', '', version=2)
-    pipeline = DailyPipeline(config, tmp_path, clients=clients)
-    artifact = pipeline._process_paper(paper, tmp_path / 'run/valid', False, local_pdf=source)
+    pipeline = PaperReportBuilder(config, tmp_path, clients=clients)
+    artifact = pipeline.process_paper(paper, tmp_path / 'run/valid', False, local_pdf=source)
     tree = BeautifulSoup(artifact.report_path.with_suffix('.html').read_text(encoding='utf-8'), 'html.parser')
     assert any('符号定义' in li.get_text() for li in tree.select('li'))
     assert len(tree.select('.math-block')) == 1
     normal = engine._parser
     monkeypatch.setattr(engine, '_parser', lambda: normal().disable('list'))
     failed = tmp_path / 'run/invalid'
-    pipeline._process_paper(paper, failed, False, local_pdf=source)
+    pipeline.process_paper(paper, failed, False, local_pdf=source)
     assert list(failed.rglob('report.md'))  # Reusable generated content is kept.
     assert list(failed.rglob('report.html'))
     assert list(failed.rglob('metadata.json'))  # Readable fallback is a completed report.

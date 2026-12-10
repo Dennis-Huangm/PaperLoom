@@ -1,7 +1,7 @@
 import pytest
 
-from paperloom.reports.tables.report_tables import ReportTables
-from paperloom.reports.tables.table_extraction import section_headings as _headings
+from paperloom.reports.tables import ReportTables
+from paperloom.reports.tables.table_markdown import section_headings as _headings
 
 
 @pytest.mark.parametrize('citation', ['[[证据ID:S1-example-28-766-1266]]',

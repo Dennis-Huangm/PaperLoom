@@ -1171,9 +1171,9 @@ def test_all_queued_jobs_keep_submission_profile_and_distinct_identity(tmp_path,
             received.append(self.config.profile_id)
             return tmp_path / "run" / "result.html"
 
-        report_arxiv_id = run = generate = check = sync_all = finish
+        build_arxiv_id = run = generate = check = sync_all = finish
 
-    for module, name in (("discovery.pipeline", "DailyPipeline"), ("reports.weekly", "WeeklySynthesizer"),
+    for module, name in (("discovery.pipeline", "DailyPipeline"), ("reports.report_builder", "PaperReportBuilder"), ("reports.weekly", "WeeklySynthesizer"),
                          ("web.routes.versions", "VersionTracker"), ("web.routes.related_work", "CitationExplorer"), ("web.routes.jobs", "ObsidianExporter")):
         monkeypatch.setattr(f"paperloom.{module}.{name}", Runner)
 
@@ -1222,12 +1222,12 @@ def test_history_report_captures_selected_day_before_queue_execution(tmp_path, m
             return self
         def __exit__(self, *args):
             pass
-        def report_arxiv_id(self, aid, *, snapshot):
+        def build_arxiv_id(self, aid, *, snapshot):
             received.append((aid, snapshot.version if snapshot else None))
             completed.set()
             return tmp_path / "run" / "report.md"
 
-    monkeypatch.setattr("paperloom.discovery.pipeline.DailyPipeline", Pipeline)
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder", Pipeline)
     raw = {"arxiv_id": "2609.00001", "title": "Historical paper", "metadata_status": "complete", "version": 2,
            "authors": [{"name": "A"}], "abstract": "Full abstract", "abstract_zh": "摘要", "recommendation_detail": "推荐",
            "primary_category": "cs.AI", "categories": ["cs.AI"], "final_score": 5,

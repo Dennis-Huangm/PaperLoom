@@ -1,7 +1,6 @@
-from paperloom.reports.evidence import source_table_inventory
 from paperloom.papers.models import ParsedPaper
-from paperloom.sources.source_spans import cited_span_material
-from paperloom.reports.tables.report_tables import ReportTables
+from paperloom.sources.source_spans import cited_span_material, source_table_inventory
+from paperloom.reports.tables import ReportTables
 
 
 def test_period_caption_inventory_ignores_inline_references():
@@ -23,7 +22,7 @@ def test_malformed_reference_with_nested_brackets_and_pipes_cannot_erase_table()
 
 
 def test_unclosed_reference_cannot_swallow_prose_before_the_next_reference():
-    from paperloom.reports.evidence import TOKEN
+    from paperloom.reports.report_citations import TOKEN
     text = 'Score 91.2 [[证据ID:broken]；temperature=0.8 and gain=42 [[证据ID:unknown]]'
     cleaned, _ = cited_span_material([text], {})
     assert 'temperature=0.8 and gain=42' in cleaned[0]
@@ -56,8 +55,7 @@ def test_model_scheme_header_alias_does_not_duplicate_identical_detection_result
 
 def test_layout_reconciliation_keeps_group_references_and_distinct_categories():
     from dataclasses import replace
-    from paperloom.reports.tables.report_tables import TableVariant, TableRow
-    from paperloom.reports.tables.table_layouts import reconcile_layouts
+    from paperloom.reports.tables.report_tables import TableVariant, TableRow, _reconcile_layouts
     wide = TableVariant('w', '', ('training data', 'Train A', 'Train A'), (
         TableRow('test', ('test data', 'Val', 'Val'), ''),
         TableRow('metric', ('mAP', '@.5', '@.75'), ''),
@@ -66,11 +64,21 @@ def test_layout_reconciliation_keeps_group_references_and_distinct_categories():
         TableRow('group', ('Train A', 'Val', '', '', '[[证据ID:group-source]]'), ''),
         TableRow('x', ('Model X', 'Val', '41.5', '21.2', '[[证据ID:model-source]]'), ''),), ('long note',))
     for variants in ((wide, long), (long, wide)):
-        result = reconcile_layouts(variants)
+        result = _reconcile_layouts(variants)
         assert len(result) == 1
         assert 'group-source' in str(result[0].rows)
         assert 'model-source' in str(result[0].rows)
         assert set(result[0].context) == {'wide note', 'long note'}
     categorized = replace(long, rows=(long.rows[0], replace(long.rows[1], category='independent-condition')))
-    assert len(reconcile_layouts((wide, categorized))) == 2
-    assert len(reconcile_layouts((wide, replace(long, condition='seed=42')))) == 2
+    assert len(_reconcile_layouts((wide, categorized))) == 2
+    assert len(_reconcile_layouts((wide, replace(long, condition='seed=42')))) == 2
+
+
+def test_merged_model_group_and_recovered_note_render_in_a_mixed_discussion_heading():
+    note = ('### Table 1: Results\n| | Model | Score |\n|---|---|---|\n'
+            '| Open | A | 1 |\n| | B | 2 |')
+    catalogue = ReportTables.from_notes([note], [])
+    report = catalogue.render('## Results\n\n### Discussion of Table 1\n\n'
+                              '*(注：由于分片取回，主表中作缺失说明。)*\n\n[[表格:table-1]]')
+    assert '| Open | A | 1 |' in report and '| Open | B | 2 |' in report
+    assert 'Discussion of Table 1' in report and '由于分片取回' not in report

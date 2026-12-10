@@ -72,9 +72,8 @@ def test_single_bad_reference_does_not_lose_good_references(monkeypatch):
 @pytest.mark.parametrize('failure', ['none', 'source_bank', 'table_import', 'table_render'])
 def test_generation_survives_optional_table_organization_failure(monkeypatch, failure):
     import paperloom.reports.report as module
-    from paperloom.reports.tables.report_tables import ReportTables
-    retired = Mock(side_effect=AssertionError('No annotation review or retries'))
-    monkeypatch.setattr(ReportTables, 'localize_annotations', retired)
+    from paperloom.reports.tables import ReportTables
+    assert not hasattr(ReportTables, 'localize_annotations')
     if failure == 'source_bank':
         monkeypatch.setattr(module, 'source_spans', Mock(side_effect=ValueError('broken bank')))
     if failure == 'table_import':
@@ -110,7 +109,6 @@ def test_generation_survives_optional_table_organization_failure(monkeypatch, fa
                                 VerifiedMetadata(), ParsedPaper(note, [note]), [])
     assert '分析结论 91.2' in result and '| A | 91.2 |' in result
     assert llm.chat.call_count == 3
-    retired.assert_not_called()
 
 
 def test_source_pages_do_not_add_model_calls_to_the_analysis_plan():
@@ -166,7 +164,7 @@ def test_bare_id_normalization_is_idempotent_and_preserves_markdown_links():
 
 
 @pytest.mark.parametrize('available', [True, False])
-def test_bare_span_ids_in_table_annotations_bind_or_disappear(available):
+def test_bare_span_ids_in_table_notes_bind_or_disappear(available):
     parsed = ParsedPaper('', ['A sufficiently long source excerpt for a usable citation.'])
     key = next(iter(source_spans(parsed)))
     raw = f'**说明：** 实验条件。证据：[[{key}]] [[S1-unknown]]。'

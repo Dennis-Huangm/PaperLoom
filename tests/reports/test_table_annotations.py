@@ -11,7 +11,7 @@ def test_annotation_selection_cannot_discard_plain_model_names(model):
     catalogue = ReportTables.from_notes([
         f'### Table 1: Results\n\n{model} uses the baseline configuration.\n\n'
         f'| Model | Score |\n|---|---|\n| {model} | 1 |'], [])
-    from paperloom.reports.tables.table_annotations import annotation_units
+    from paperloom.reports.tables.legacy_tables import annotation_units
     units = annotation_units(catalogue.tables[0])
     groups = [[u['id'] for u in units]]
     stored = replace(catalogue, annotations=({'id': 'table-1', 'groups': groups},)).to_dict()
@@ -27,8 +27,7 @@ def test_reference_cell_cleanup_does_not_count_as_deleted_scientific_note():
         '| Model | Score | 原文依据 |\n|---|---|---|\n| A | 1 | ' + note + ' |'], [])
     report = catalogue.render('## 关键结果')
     cleaned = report.replace('| 1 | ' + note + ' |', '| 1 | — |')
-    assert catalogue.review(cleaned)['status'] == 'passed'
-    assert catalogue.review(cleaned.replace(note + '。', ''))['status'] == 'failed'
+    assert note + '。' in cleaned and catalogue.data_intact(cleaned)
 
 
 def test_ambiguous_fragment_diagnostic_is_not_a_scientific_annotation():
@@ -40,17 +39,16 @@ def test_ambiguous_fragment_diagnostic_is_not_a_scientific_annotation():
     assert '分片摘录' not in output and '缺少可定位' not in output
 
 
-def test_annotation_review_preserves_absolute_value_notes_outside_matrices():
+def test_render_preserves_absolute_value_notes_outside_matrices():
     catalogue = ReportTables.from_notes([
         '### Table 1: Results\n\n| x | = 5。\n\n'
         '| Model | Score |\n|---|---|\n| A | 1 |'], [])
     output = catalogue.render('## 关键结果')
-    assert catalogue.review(output)['status'] == 'passed'
-    assert catalogue.review(output.replace('| x | = 5。', ''))['status'] == 'failed'
+    assert '| x | = 5。' in output
 
 
 def test_parenthesized_caption_and_quoted_notes_are_atomic_clauses():
-    from paperloom.reports.tables.table_annotations import annotation_units
+    from paperloom.reports.tables.legacy_tables import annotation_units
     catalogue = ReportTables.from_notes([
         '### Table 6: CIFAR results\n\n'
         '中文说明：CIFAR-10 测试集错误率（%，越低越好）。展示为“最优，均值；方差”。\n\n'
@@ -80,7 +78,7 @@ def ruler_table():
 
 def test_ruler_caption_and_paraphrased_notes_have_one_display_without_rewriting_cells():
     catalogue = ruler_table()
-    from paperloom.reports.tables.table_annotations import annotation_units
+    from paperloom.reports.tables.legacy_tables import annotation_units
     units = annotation_units(catalogue.tables[0])
     by_text = {u['text']: u['id'] for u in units}
     # A semantic selector chooses existing text, never generates replacement facts.
@@ -108,12 +106,9 @@ def test_ruler_caption_and_paraphrased_notes_have_one_display_without_rewriting_
     assert output.count('Avg. Rubric Tokens') == 1
     assert '片段引用不可用' not in output
     assert '$2,013.12' in output
-    assert result.review(output)['status'] == 'passed'
+    assert result.data_intact(output)
     assert ReportTables.from_dict(result.to_dict()).render('## 实验设置\n\n[[表格:table-10]]') == output
     assert result.render(output) == output
-    assert result.review(output.replace('| Statistic', 'Table 10: repeated caption\n\n| Statistic'))['status'] == 'failed'
-    assert result.review(output.replace('| Statistic',
-        '统计使用 Claude-Opus-4.6 预先生成理想 SVG 和标准时的 token 消耗与美元成本。\n\n| Statistic'))['status'] == 'failed'
 
 
 def test_invalid_annotation_partition_preserves_every_scientific_note():
@@ -128,7 +123,7 @@ def test_invalid_annotation_partition_preserves_every_scientific_note():
 
 
 def test_unique_conditions_are_not_lost_by_numeric_deduplication():
-    from paperloom.reports.tables.table_annotations import annotation_units
+    from paperloom.reports.tables.legacy_tables import annotation_units
     catalogue = ReportTables.from_notes([
         '### Table 2: Results\n\n说明：Five runs.\n\n'
         '*注：temperature=0.2; MSE ↓; Tokens in k.*\n\n'
@@ -145,7 +140,7 @@ def test_unique_conditions_are_not_lost_by_numeric_deduplication():
 
 def test_formulas_lists_and_named_model_conditions_are_preserved():
     from dataclasses import replace
-    from paperloom.reports.tables.table_annotations import annotation_units, validate_groups
+    from paperloom.reports.tables.legacy_tables import annotation_units, validate_groups
     base = ruler_table().tables[0]
     notes = ('$$\nx = 5; y = 7\n$$', '- only subset A\n- excludes invalid samples',
              'GPT-5.5 uses temperature=0.2。', 'GPT-5.5 uses temperature=0.8。')
@@ -163,24 +158,8 @@ def test_formulas_lists_and_named_model_conditions_are_preserved():
 
 def test_selected_annotation_does_not_end_in_a_dangling_comma():
     from dataclasses import replace
-    from paperloom.reports.tables.table_annotations import display_annotations
+    from paperloom.reports.tables.legacy_tables import display_annotations
     table = ruler_table().tables[0]
     table = replace(table, variants=(replace(table.variants[0], context=('模型固定，',)),))
     _, notes = display_annotations(table)
     assert notes[0].endswith('模型固定。')
-
-
-def test_review_rejects_removed_or_changed_table_note_even_without_selection():
-    from dataclasses import replace
-    from paperloom.reports.tables.table_annotations import annotation_units
-    import re
-    table = ruler_table().tables[0]
-    table = replace(table, variants=(replace(table.variants[0], context=('All scores exclude ties and use held-out samples.',)),))
-    for selected in (False, True):
-        groups = [[u['id']] for u in annotation_units(table)]
-        catalogue = ReportTables((table,), ({'id':table.id,'groups':groups},) if selected else ())
-        report = catalogue.render('## 结果')
-        assert catalogue.review(report)['status']=='passed'
-        removed = re.sub(r'\*\*说明：\*\*[^\n]+','',report)
-        assert catalogue.review(removed)['status']=='failed'
-        assert catalogue.review(report.replace('exclude ties','include ties'))['status']=='failed'

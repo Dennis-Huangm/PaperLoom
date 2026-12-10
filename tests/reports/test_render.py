@@ -7,7 +7,7 @@ from paperloom.reports.render import markdown_with_math, render_report
 
 @pytest.mark.parametrize('container', ['<pre>', '<script>', '```markdown'])
 def test_managed_table_cannot_disappear_inside_a_text_container(tmp_path, container):
-    from paperloom.reports.tables.report_tables import ReportTables
+    from paperloom.reports.tables import ReportTables
     from paperloom.reports.markdown_rendering import ReportRenderError
     catalogue = ReportTables.from_notes(['### Table 1: Scores\n| Model | Score |\n|---|---|\n| A | 91.2 |'], [{'number':1}])
     # The isolated block is valid, but its surrounding prose is not.

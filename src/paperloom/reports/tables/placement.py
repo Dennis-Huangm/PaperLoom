@@ -1,7 +1,7 @@
 """Place report tables and source pages beside the owning discussion."""
 import re
 
-from .table_extraction import section_headings as _headings
+from .table_markdown import section_headings as _headings
 
 
 def find_discussion(report, title):

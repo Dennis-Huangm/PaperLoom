@@ -13,6 +13,7 @@ from .config import load_config
 from .integrations.emailer import send_test_email
 from .discovery.pipeline import DailyPipeline
 from .profiles.profiles import ProfileManager
+from .reports.report_builder import PaperReportBuilder
 from .reports.weekly import WeeklySynthesizer
 from .reports.comparison import ComparisonService
 from .versions.version_tracker import VersionTracker
@@ -278,13 +279,16 @@ def main(argv: list[str] | None = None) -> None:
             path = exporter.sync_all()
         print(path.resolve())
         return
+    if args.command == "report":
+        with PaperReportBuilder(config, config_path.parent) as builder:
+            path = builder.build_arxiv_id(args.arxiv_id)
+        print(path.resolve())
+        return
     with DailyPipeline(config, config_path.parent) as pipeline:
         if args.command == "demo":
             path = pipeline.run(force=True, demo=True)
         elif args.command == "run":
             path = pipeline.run(force=args.force, demo=False, deliver=not args.no_email)
-        elif args.command == "report":
-            path = pipeline.report_arxiv_id(args.arxiv_id)
         else:
             raise SystemExit(f"未知命令：{args.command}")
     print(path.resolve())

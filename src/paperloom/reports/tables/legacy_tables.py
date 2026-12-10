@@ -1,16 +1,11 @@
-"""Select equivalent caption/note clauses without generating scientific text.
-
-Raw annotations stay in the table catalogue. A presentation is a partition of
-their clause IDs: every clause must either be displayed or covered by an
-equivalent, more complete clause. Selection is semantic; cell preservation is
-independent and deterministic. Invalid selections fall back to all clauses.
-"""
+"""Read historical caption selections and render the default source annotations."""
 from __future__ import annotations
 
 from collections import Counter
 import re
 
-from ..evidence import TOKEN
+from ..report_citations import TOKEN
+from .table_markdown import column_key as _column, text_key as _value
 
 
 _NUMBERED = re.compile(r'^(?:Table\s+(\d+)|表\s*(\d+))\s*[：:.]?\s*', re.I)
@@ -55,7 +50,6 @@ def _clauses(text):
 
 def annotation_units(table):
     """Stable units scoped to one source table and its individual variants."""
-    from .table_extraction import column_key as _column, text_key as _value
     model_names = {name for variant in table.variants
                    for index, header in enumerate(variant.headers)
                    if _column(header) in {'model', 'method', 'rubricgenerator'}
@@ -160,3 +154,134 @@ def display_annotations(table, groups=None):
     # Selection can move a clause which originally introduced the next one.
     # A standalone note must not end in its original connective punctuation.
     return caption, tuple(re.sub(r'[，,；;]\s*$', '。', ' '.join(note)) for note in notes)
+
+
+def editorial_units(table):
+    result = []
+    transcription_notes = [p.strip('* ') for v in table.variants for p in v.context
+                           if re.fullmatch(r'\*?注[：:]\s*Table\s*\d+\s*模型行中的命名与\s*Table\s*\d+\s*保持一致[，,]\s*仅[^\n。]*连字符。?\*?', p)]
+    for unit in annotation_units(table):
+        text = TOKEN.sub('', unit['text']).strip(' 、,，。；;')
+        # Only standalone processing remarks may be omitted. Scientific notes
+        # (including missing values, source discrepancies and conditions) remain.
+        provenance = any(text and text in p for p in transcription_notes) or bool(re.fullmatch(
+            r'(?:注[：:]\s*)?(?:Table\s*\d+\s*模型行中的命名与\s*Table\s*\d+\s*保持一致.*连字符[。]?|'
+            r'原文?表格?第一列展示.*在此以文字标记说明[。；;]?|'
+            r'原表\s*SVG Input\s*单元格展示.*无文字文本[。；;]?|'
+            r'在此以文字标记说明)', text))
+        result.append({**unit, 'text': text, 'protected': sorted(_terms(text)),
+                       'omittable': not text or provenance})
+    return result
+
+
+def _terms(text):
+    text = TOKEN.sub('', text)
+    # Code literals keep their exact spelling, including hyphens and case.
+    literals = set(re.findall(r'`([^`]+)`', text))
+    text = re.sub(r'`[^`]+`', '', text)
+    # Grammatical plurals and Roman task numbers are not distinct identifiers.
+    text = re.sub(r'\b([A-Z]{2,})s\b', r'\1', text)
+    text = re.sub(r'\bPart\s+II\b', 'Part 2', text)
+    text = re.sub(r'\bPart\s+I\b', 'Part 1', text)
+    text = re.sub(r'\bTurn[- ](\d+)\b', r'轮次 \1', text, flags=re.I)
+    text = re.sub(r'\bDINO-v(\d+)\b', r'DINOv\1', text, flags=re.I)
+    text = re.sub(r'\b(DINOv\d+|L\d+)-based\b', r'\1', text, flags=re.I)
+    # This is a provenance prefix, not a scientific PDF input/output format.
+    text = re.sub(r'\bPDF\s*(?=原表)', '', text)
+    return protected_terms(text) | literals
+
+
+def validate_editorial(table, editorial):
+    return not editorial_errors(table, editorial)
+
+
+def editorial_errors(table, editorial):
+    """Actionable, source-scoped diagnostics for repair and persisted fallback."""
+    if not isinstance(editorial, dict):
+        return ['输出必须是 JSON 对象。']
+    entries = editorial.get('entries')
+    omitted = editorial.get('omitted', [])
+    if not isinstance(entries, list) or not entries or not isinstance(omitted, list):
+        return ['entries 必须是非空列表，omitted 必须是列表。']
+    units = {u['id']: u for u in editorial_units(table)}
+    used = []
+    errors = []
+    for index, entry in enumerate(entries):
+        where = f'entries[{index}]'
+        if not isinstance(entry, dict):
+            return [f'{where} 必须是对象。']
+        text, sources, scope = entry.get('text'), entry.get('sources'), entry.get('scope')
+        if (not isinstance(text, str) or not text.strip() or '\n' in text
+                or not re.search(r'[\u4e00-\u9fff]', text)
+                or re.search(r'<|>|\[\[|\]\(|^#|\|', text)
+                or not isinstance(sources, list) or not sources
+                or any(not isinstance(s, str) or s not in units for s in sources)):
+            return [f'{where} 必须包含单行中文 text 和有效的来源 ID 列表 sources，不能含 HTML、链接或表格。']
+        if any(units[s]['omittable'] for s in sources):
+            errors.append(f'{where} 的可省略来源应放入 omitted：' + ', '.join(s for s in sources if units[s]['omittable']))
+        if not isinstance(scope, str) or scope not in {'title', *(f'v{i}' for i in range(len(table.variants)))}:
+            return [f'{where} 的 scope 无效。']
+        scopes = {units[s]['scope'] for s in sources} - {'table'}
+        if len(scopes) > 1 or (scopes and scope != 'title' and scope not in scopes):
+            errors.append(f'{where} 跨越实验变体或 scope 与来源不符。')
+        # Model names, numbers and metric abbreviations cannot vanish. Direction
+        # arrows may be expressed naturally in Chinese without changing meaning.
+        original = ' '.join(units[s]['text'] for s in sources)
+        needed = _terms(original) - {'↑', '↓'}
+        model_names = [row.cells[i] for v in table.variants for i, h in enumerate(v.headers)
+                       if _column(h) in {'model', 'method', 'rubricgenerator'}
+                       for row in v.rows if i < len(row.cells)]
+        if any(name in original and name not in text for name in model_names if len(name) > 1):
+            errors.append(f'{where} 遗漏或改写了来源中的完整模型名称。')
+        if not needed <= _terms(text):
+            errors.append(f'{where}（来源 {", ".join(sources)}）遗漏受保护术语/数字：' + ', '.join(sorted(needed - _terms(text))))
+        if ('↑' in original and not re.search(r'↑|越高越好|越大越好', text)
+                or '↓' in original and not re.search(r'↓|越低越好|越小越好', text)):
+            errors.append(f'{where} 遗漏指标方向，需保留箭头或越高/越低越好。')
+        # Reject newly invented numeric facts or identifiers. Column names can
+        # legitimately be used to explain the source's metric definitions.
+        allowed = original + ' ' + ' '.join(h for v in table.variants for h in v.headers)
+        if not _terms(text) <= _terms(allowed):
+            errors.append(f'{where} 引入来源未支持的术语/数字：' + ', '.join(sorted(_terms(text) - _terms(allowed))))
+        used.extend(sources)
+    if sum(e.get('scope') == 'title' for e in entries) != 1:
+        errors.append('必须且只能有一个 scope=title 的表题。')
+    if any(not isinstance(s, str) or s not in units or not units[s]['omittable'] for s in omitted):
+        return errors + ['omitted 只能包含标为 omittable=true 的来源 ID。']
+    if Counter(used + omitted) != Counter(units.keys()):
+        counts = Counter(used + omitted)
+        errors.append('每个来源 ID 必须恰好分配一次；遗漏：' + ', '.join(sorted(set(units) - set(counts)))
+                      + '；重复：' + ', '.join(sorted(s for s, n in counts.items() if n > 1)))
+    return errors
+
+
+def display_editorial(table, editorial):
+    title = next(e['text'] for e in editorial['entries'] if e['scope'] == 'title')
+    notes = []
+    units = {u['id']: u for u in annotation_units(table)}
+    for i in range(len(table.variants)):
+        parts = []
+        for entry in editorial['entries']:
+            if entry['scope'] != f'v{i}':
+                continue
+            refs = list(dict.fromkeys(m[0] for s in entry['sources'] for m in TOKEN.finditer(units[s]['text'])))
+            parts.append(entry['text'] + (' ' + ' '.join(refs) if refs else ''))
+        notes.append(' '.join(parts))
+    return f'Table {table.number}: {title}', tuple(notes)
+
+
+def read_display_choices(tables, data):
+    annotations = data.get('annotations', [])
+    known = {t.id: t for t in tables}
+    if not isinstance(annotations, list) or any(
+            not isinstance(a, dict) or a.get('id') not in known or
+            not validate_groups(annotation_units(known[a['id']]), a.get('groups')) for a in annotations):
+        raise ValueError('Invalid table annotation selection')
+    if len({a['id'] for a in annotations}) != len(annotations):
+        raise ValueError('Duplicate table annotation selections')
+    editorials = data.get('editorials', [])
+    if (not isinstance(editorials, list) or any(not isinstance(e, dict) or e.get('id') not in known
+            or not validate_editorial(known[e['id']], e) for e in editorials)
+            or len({e['id'] for e in editorials}) != len(editorials)):
+        raise ValueError('Invalid localized table annotations')
+    return tuple(annotations), tuple(editorials)

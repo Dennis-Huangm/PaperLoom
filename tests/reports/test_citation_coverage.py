@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper
 from paperloom.sources.source_spans import source_spans
 
@@ -22,7 +22,7 @@ def row_report(page=PAGE, values=('0.313', '31.4k', '0.309', '31.4k'), start=Non
     ref = token(page, start, len(page))
     report = '## 关键结果\n\n| Method | A CLIP | A Tokens | B CLIP | B Tokens | 原文依据 |\n|---|---|---|---|---|---|\n'
     report += '| Alpha | ' + ' | '.join(values) + f' | {ref} |'
-    return attach_evidence(report, ParsedPaper(page, [page]), pdf_available=True, full_report=True)
+    return attach_citations(report, ParsedPaper(page, [page]), pdf_available=True, full_report=True)
 
 
 def test_partial_quote_is_not_expanded_to_make_values_match():

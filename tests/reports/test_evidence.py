@@ -4,10 +4,10 @@ from unittest.mock import Mock
 import fitz
 
 from paperloom.config import PDFConfig, AppConfig
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper, Paper, VerifiedMetadata
 from paperloom.sources.pdf_pipeline import PDFParser
-from paperloom.discovery.pipeline import DailyPipeline
+from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.render import markdown_with_math
 from paperloom.utils import read_json
@@ -18,7 +18,7 @@ QUOTE = "Our method improves accuracy by ten percent on the test benchmark."
 
 def test_valid_quote_uses_real_page_and_reports_partial_coverage():
     parsed = ParsedPaper("", ["Introduction", QUOTE], total_pages=4)
-    result, evidence = attach_evidence(f"# Test\n\n## 关键结果\n提高效果。[[证据:{QUOTE}]]", parsed,
+    result, evidence = attach_citations(f"# Test\n\n## 关键结果\n提高效果。[[证据:{QUOTE}]]", parsed,
                                        pdf_available=True, full_report=True)
     assert "paper.pdf#page=2" in result
     assert evidence["cited_pages"] == [2]
@@ -31,17 +31,17 @@ def test_valid_quote_uses_real_page_and_reports_partial_coverage():
 
 def test_fake_ambiguous_short_or_unavailable_quotes_never_get_links():
     for pages, quote in [([QUOTE], "An invented result with no source evidence."), ([QUOTE, QUOTE], QUOTE), ([QUOTE], "method")]:
-        report, data = attach_evidence(f"[[证据:{quote}]]", ParsedPaper("", pages), pdf_available=True, full_report=True)
+        report, data = attach_citations(f"[[证据:{quote}]]", ParsedPaper("", pages), pdf_available=True, full_report=True)
         assert "paper.pdf#page=" not in report and data["rejected_citations"] == 1
     for available, full in [(False, True), (True, False)]:
-        report, data = attach_evidence(f"[[证据:{QUOTE}]]", ParsedPaper("", [QUOTE]), pdf_available=available, full_report=full)
+        report, data = attach_citations(f"[[证据:{QUOTE}]]", ParsedPaper("", [QUOTE]), pdf_available=available, full_report=full)
         assert not data["citations"] and data["status"] == "unavailable"
         assert "paper.pdf#page=" not in report
 
 
 def test_repeated_quotes_are_deduplicated_and_raw_model_page_links_unverified():
     report = f"## 核心方法\n[[证据:{QUOTE}]]\n## 关键结果\n[[证据:{QUOTE}]]\n[原文](paper.pdf#page=99)"
-    result, data = attach_evidence(report, ParsedPaper("", [QUOTE]), pdf_available=True, full_report=True)
+    result, data = attach_citations(report, ParsedPaper("", [QUOTE]), pdf_available=True, full_report=True)
     assert len(data["citations"]) == 1
     assert set(data["citations"][0]["sections"]) == {"核心方法", "关键结果"}
     assert "page=99" not in result
@@ -49,13 +49,13 @@ def test_repeated_quotes_are_deduplicated_and_raw_model_page_links_unverified():
 
 def test_raw_and_extensionless_model_page_links_are_not_trusted():
     report = '[source](https://arxiv.org/pdf/2407.05600v1#page=9)\n<a href="paper.pdf#page=8">page 8</a>'
-    result, data = attach_evidence(report, ParsedPaper("", [QUOTE]), pdf_available=True, full_report=True)
+    result, data = attach_citations(report, ParsedPaper("", [QUOTE]), pdf_available=True, full_report=True)
     assert "#page=" not in result and not data["citations"]
 
 
 def test_quotes_are_retained_in_data_without_repeating_source_in_report():
     quote = 'An example with <img src=x onerror=alert(1)> embedded in the source text.'
-    report, data = attach_evidence(f"[[证据:{quote}]]", ParsedPaper("", [quote]), pdf_available=True, full_report=True)
+    report, data = attach_citations(f"[[证据:{quote}]]", ParsedPaper("", [quote]), pdf_available=True, full_report=True)
     body = markdown_with_math(report)[0]
     assert "<img" not in body and "&lt;img" not in body
     assert data["citations"][0]["quote"] == quote
@@ -64,7 +64,7 @@ def test_quotes_are_retained_in_data_without_repeating_source_in_report():
 
 def test_numeric_warning_does_not_copy_formatted_claim_into_appendix():
     claim = "### 1. 质量排名\n\n**评测分析**：结果为 13.9%。"
-    report, data = attach_evidence("# Paper\n\n## 关键结果\n\n" + claim,
+    report, data = attach_citations("# Paper\n\n## 关键结果\n\n" + claim,
                                   ParsedPaper("", [QUOTE]), pdf_available=True, full_report=True)
     assert "13.9%" in report and "**[待核对]**" not in report
     assert "### 1. 质量排名" in report
@@ -82,13 +82,13 @@ def test_numeric_table_rows_need_their_own_single_page_exact_evidence():
               f"| GPT-4o mini | 8526 | [[证据:{model}]] |\n"
               f"| wrong | 8527 | [[证据:{model}]] |\n"
               "| missing | 10488 | |\n")
-    _, evidence = attach_evidence(report, parsed, pdf_available=True, full_report=True)
+    _, evidence = attach_citations(report, parsed, pdf_available=True, full_report=True)
     assert evidence["validated_citations"] == 2
     assert 'numeric_audit' not in evidence
 
     # A real but cross-page quote cannot yield a fabricated page link.
     split = ParsedPaper("", [header + " " + baseline, model])
-    _, evidence = attach_evidence(f"[[证据:{baseline} {model}]]", split,
+    _, evidence = attach_citations(f"[[证据:{baseline} {model}]]", split,
                                   pdf_available=True, full_report=True)
     assert evidence["rejected_citations"] == 1 and not evidence["citations"]
 
@@ -101,7 +101,7 @@ def test_table_after_prose_or_nested_in_list_cannot_borrow_another_rows_quote():
                + indent + '| --- | --- | --- |\n'
                + indent + f'| A | 91.2% | [[证据:{quote}]] |\n'
                + indent + '| B | 91.2% | |\n')
-        _, evidence = attach_evidence(raw, parsed, pdf_available=True, full_report=True)
+        _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
         assert 'numeric_audit' not in evidence
 
 
@@ -109,7 +109,7 @@ def test_table_audit_preserves_multiline_quote_with_blank_lines_and_pipes():
     quote = 'Model A benchmark results:\n\n| test accuracy 91.2% |'
     raw = ('## 关键结果\n\n结果如下：\n| 模型 | 得分 | 依据 |\n| --- | --- | --- |\n'
            f'| A | 91.2% | [[证据:{quote}]] |\n| B | 91.2% | |')
-    _, evidence = attach_evidence(raw, ParsedPaper('', [quote]), pdf_available=True, full_report=True)
+    _, evidence = attach_citations(raw, ParsedPaper('', [quote]), pdf_available=True, full_report=True)
     assert evidence['validated_citations'] == 1
     assert 'numeric_audit' not in evidence
 
@@ -128,7 +128,7 @@ def test_real_pdf_parser_and_pipeline_store_validated_evidence(tmp_path):
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, config.llm), parser=parser,
         verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title)), arxiv_html=SimpleNamespace(fetch=lambda *a: []))
     paper = Paper("2407.05600", "Test", [], "Abstract", [], "", None, None, "", "", version=2)
-    artifact = DailyPipeline(config, tmp_path, clients=clients)._process_paper(paper, tmp_path / "run/2026-09-24", False, local_pdf=source)
+    artifact = PaperReportBuilder(config, tmp_path, clients=clients).process_paper(paper, tmp_path / "run/2026-09-24", False, local_pdf=source)
     evidence = read_json(artifact.report_path.with_name("evidence.json"))
     metadata = read_json(artifact.report_path.with_name("metadata.json"))
     assert evidence["total_pages"] == 2 and evidence["cited_pages"] == [2]

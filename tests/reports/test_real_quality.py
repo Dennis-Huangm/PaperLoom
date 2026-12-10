@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from paperloom.reports.comparison import ComparisonService, select_citations
 from paperloom.config import LLMConfig
-from paperloom.reports.evidence import attach_evidence
+from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator, source_supplement
 
@@ -57,7 +57,7 @@ def test_real_table_precision_error_is_flagged_but_correct_literal_is_supported(
     quote = "Original\n0.061\n0.897\n26.882\nGround Truth\n0\n1\n27.492"
     parsed = ParsedPaper(quote, [quote], total_pages=1)
     for value, expected in [("0.8971", True), ("0.897", False)]:
-        _, evidence = attach_evidence(f"# Paper\n\n## 关键结果\nOriginal DINO {value}。[[证据:{quote}]]",
+        _, evidence = attach_citations(f"# Paper\n\n## 关键结果\nOriginal DINO {value}。[[证据:{quote}]]",
                                       parsed, pdf_available=True, full_report=True)
         assert 'numeric_audit' not in evidence
 
@@ -66,7 +66,7 @@ def test_metric_scope_error_remains_explicit_manual_limit():
     # Real VectorEdits table: no-edit wins CLIP/DINO, GPT-4o mini wins MSE.
     # Literal containment cannot prove that the broad claim is entailed.
     quote = "Baseline no edit CLIP 0.9634 DINO 0.9011 MSE 10488. GPT-4o mini MSE 8526."
-    _, evidence = attach_evidence("# Paper\n\n## 关键结果\n所有指标均不如基线。[[证据:" + quote + "]]",
+    _, evidence = attach_citations("# Paper\n\n## 关键结果\n所有指标均不如基线。[[证据:" + quote + "]]",
                                   ParsedPaper(quote, [quote]), pdf_available=True, full_report=True)
     assert evidence["validated_citations"] == 1
     assert 'numeric_audit' not in evidence

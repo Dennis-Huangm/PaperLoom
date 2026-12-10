@@ -7,7 +7,7 @@ from urllib.parse import quote, urlsplit
 
 from ..papers.activity import literal
 from ..papers.models import Paper, VerifiedMetadata
-from .tables.table_quality import cells
+from .tables.table_markdown import cells
 
 
 _FIELDS = {'中文标题', '标题', '作者', '作者及机构', '作者来源', 'arXiv ID', 'arXiv 修订版',

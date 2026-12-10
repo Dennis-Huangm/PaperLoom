@@ -1,12 +1,130 @@
-"""Legacy Markdown input adapter for table structure, independent of report placement."""
+"""Markdown pipe-table primitives shared across table extraction and rendering."""
 from __future__ import annotations
 
 import re
+import unicodedata
 
-from ..evidence import TOKEN
-from .table_quality import cells, label, mask_quotes, normalize_table_separators, tables
+from ..markdown_rendering import _CODE_SPAN, _TABLE_MATH
+from ..quality import numbers
+from ..report_citations import TOKEN
 
 
+def column_role(header: str) -> str:
+    value = unicodedata.normalize('NFKC', header).strip(' *`').casefold()
+    value = re.sub(r'\s+', '', value)
+    return 'reference' if re.fullmatch(
+        r'(?:依据|原文依据|支持依据)(?:\((?:摘录|证据id|来源|引用)\))?', value
+    ) else 'data'
+
+
+def reference_label(header: str) -> str:
+    """Canonical label for legacy adapters; typed catalogues keep raw headers."""
+    return '原文依据' if column_role(header) == 'reference' else header
+
+
+def mask_quotes(text):
+    # Keep character offsets, but hide source newlines, pipes and headings.
+    return TOKEN.sub(lambda m: "X" * len(m[0]), text)
+
+
+def cells(line):
+    """Return cell text and offsets without splitting escaped/code/math pipes."""
+    line = line.rstrip("\r\n")
+    protected = _CODE_SPAN.sub(lambda m: m[0].replace("|", "X"), line)
+    protected = _TABLE_MATH.sub(lambda m: m[0].replace("|", "X"), protected)
+    cuts = []
+    for match in re.finditer(r"\|", protected):
+        before = protected[:match.start()]
+        if (len(before) - len(before.rstrip("\\"))) % 2 == 0:
+            cuts.append(match.start())
+    if not cuts:
+        return []
+    bounds = [-1, *cuts, len(line)]
+    result = [(line[a + 1:b].strip(), a + 1, b) for a, b in zip(bounds, bounds[1:])]
+    if not result[0][0]:
+        result.pop(0)
+    if result and not result[-1][0]:
+        result.pop()
+    return result
+
+
+def markdown_lines(masked):
+    """Yield source offset, masked line and fence membership, including delimiters."""
+    offset = 0
+    fence = None
+    for line in masked.splitlines(keepends=True):
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
+        protected = fence is not None or marker is not None
+        if marker:
+            if fence is None:
+                fence = marker[1]
+            elif marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
+                fence = None
+        yield offset, line, protected
+        offset += len(line)
+
+
+def tables(text):
+    masked = mask_quotes(text)
+    lines = list(markdown_lines(masked))
+    i = 0
+    while i + 1 < len(lines):
+        header_start, line, fenced = lines[i]
+        header = cells(line) if not fenced else []
+        separator = cells(lines[i + 1][1])
+        if not header or len(separator) != len(header) or not all(re.fullmatch(r":?-+:?", c[0]) for c in separator):
+            i += 1
+            continue
+        headers = [c[0] for c in header]
+        i += 2
+        while i < len(lines) and not lines[i][2] and (row := cells(lines[i][1])) and len(row) <= len(headers):
+            start, line, _ = lines[i]
+            # Markdown pads short rows with empty trailing cells. Keep reading
+            # subsequent rows after a short category/group heading as a table.
+            end = len(line.rstrip("\r\n"))
+            row += [("", end, end)] * (len(headers) - len(row))
+            yield {"headers": headers, "cells": row, "start": start,
+                   "header_start": header_start,
+                   "end": start + len(line.rstrip("\r\n")),
+                   "raw": text[start:start + len(line.rstrip("\r\n"))]}
+            i += 1
+
+
+def normalize_table_separators(text):
+    """Pad missing separator cells, preserving headers and every data cell."""
+    scanned = list(markdown_lines(mask_quotes(text)))
+    lines = [text[offset:offset + len(line)] for offset, line, _ in scanned]
+    for index, (_, line, fenced) in enumerate(scanned[:-1]):
+        if fenced or not line.lstrip().startswith('|'):
+            continue
+        headers = cells(line)
+        separator = cells(scanned[index + 1][1])
+        if (separator and len(separator) < len(headers)
+                and all(re.fullmatch(r':?-{3,}:?', c[0]) for c in separator)):
+            newline = '\n' if lines[index + 1].endswith('\n') else ''
+            indent = re.match(r'\s*', lines[index + 1])[0]
+            values = [c[0] for c in separator] + ['---'] * (len(headers) - len(separator))
+            lines[index + 1] = indent + '| ' + ' | '.join(values) + ' |' + newline
+    return ''.join(lines)
+
+
+def label(text):
+    value = unicodedata.normalize("NFKC", text).strip().casefold()
+    value = re.sub(r"\[\d+(?:,\s*\d+)*\][†‡⋆★☆*]*\s*$", "", value)
+    value = re.sub(r"\s+", " ", value.strip(" *`†‡⋆★☆"))
+    # A known extraction suffix does not turn an evidence column into a metric.
+    return reference_label(value)
+
+
+def scalar(text):
+    value = text.strip(" *`")
+    found = numbers(value)
+    return next(iter(found)) if len(found) == 1 and re.fullmatch(
+        r"[+−-]?(?:\d[\d,]*(?:\.\d+)?)(?:[eE][+-]?\d+)?\s*(?:%|ms|s|GB|MB|GiB|MiB|k)?", value) else None
+
+
+TABLE_NUMBER = re.compile(r'(?:\bTable\s+(\d+)\b|表\s*(\d+)(?!\d))', re.I)
+NUMBERED_HEADING = re.compile(TABLE_NUMBER.pattern + r"\b", re.I)
 SOURCE_LINK = re.compile(r'\[\d+\]\(paper\.pdf#page=\d+(?: "[^"]*")?\)')
 SOURCE_HEADERS = {'依据', '原文依据', '支持依据'}
 CATEGORY_HEADERS = {'模型分类', 'model category', 'level', 'difficulty', '难度'}
@@ -72,16 +190,25 @@ def text_key(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def table_blocks(text):
-    headings = section_headings(text)
+def matrix_groups(text):
     groups = {}
-    for row in tables(text, TOKEN):
+    for row in tables(text):
         groups.setdefault(row['header_start'], []).append(row)
+    return groups
+
+
+def numbered_matrices(groups, headings):
     for start, rows in groups.items():
         heading = next((h for h in reversed(headings) if h[0] < start), None)
-        number = re.search(r'\bTable\s+(\d+)\b|表\s*(\d+)\b', heading[3], re.I) if heading else None
-        if not number:
-            continue
+        match = NUMBERED_HEADING.search(heading[3]) if heading else None
+        if match:
+            yield start, rows, heading, int(match[1] or match[2])
+
+
+def table_blocks(text):
+    headings = section_headings(text)
+    groups = matrix_groups(text)
+    for start, rows, heading, number in numbered_matrices(groups, headings):
         context = text[heading[1]:start]
         title = re.sub(r'[（(](?:部分摘录|部分数据重现|具备文本引用之部分)[）)]', '', heading[3]).strip()
         title = re.sub(r'(?<=\d)\s+部分数据重现', '', title)
@@ -93,8 +220,8 @@ def table_blocks(text):
         qualifiers = [value.strip() for value in re.findall(r'[（(]([^）)]+)[）)]', title)
                       if setting.search(value)]
         if '=' in title and not qualifiers:
-            qualifiers.append(re.sub(r'\bTable\s+\d+\b|表\s*\d+', '',
-                                     TOKEN.sub('', title), flags=re.I).strip(' .:：。'))
+            qualifiers.append(TABLE_NUMBER.sub('',
+                                     TOKEN.sub('', title)).strip(' .:：。'))
         # Keep the introductory conditions; don't duplicate earlier sibling tables.
         earlier = [position for position in groups if heading[1] < position < start]
         if earlier:
@@ -117,7 +244,7 @@ def table_blocks(text):
                 qualifiers.append(value)
                 condition_context.append(paragraph.strip())
         qualifier = ' '.join(dict.fromkeys(qualifiers))
-        if re.sub(r'\bTable\s+\d+\b|表\s*\d+', '', title, flags=re.I).strip():
+        if TABLE_NUMBER.sub('', title).strip():
             context = title + '\n\n' + context
         # Task tables commonly use a merged first column. Make its meaning
         # explicit before deduplication; identical scores in different tasks
@@ -154,96 +281,21 @@ def table_blocks(text):
                     row['raw'] = row['raw'][:begin] + ' ' + task + ' ' + row['raw'][finish:]
                     # Expanding a merged task cell shifts every later column.
                     # Recompute local offsets before rendering or merging it.
-                    row['cells'] = [(row['raw'][a:b], a, b) for _, a, b in cells(mask_quotes(row['raw'], TOKEN))]
+                    row['cells'] = [(row['raw'][a:b], a, b) for _, a, b in cells(mask_quotes(row['raw']))]
                     row['cells'] += [('', len(row['raw']), len(row['raw']))] * (len(row['headers']) - len(row['cells']))
-        yield int(number[1] or number[2]), rows, text[start:rows[-1]['end']], context
+        yield number, rows, text[start:rows[-1]['end']], context
 
 
 def section_headings(text):
     """Ignore fenced examples and quoted evidence while finding real sections."""
-    fence = None
-    offset = 0
     result = []
-    for line in mask_quotes(text, TOKEN).splitlines(keepends=True):
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-        if marker:
-            if fence is None:
-                fence = marker[1]
-            elif marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
-                fence = None
-        elif not fence and (match := re.match(r'^(#{2,6})\s+([^\n]+)', line)):
+    for offset, line, fenced in markdown_lines(mask_quotes(text)):
+        if not fenced and (match := re.match(r'^(#{2,6})\s+([^\n]+)', line)):
             # Masking is only for structural discovery. Display text must come
             # from the original offsets, including any source reference.
             title = text[offset + match.start(2):offset + match.end(2)].strip()
             result.append((offset, offset + len(line), len(match[1]), title))
-        offset += len(line)
     return result
-
-
-def source_table_headers(pages):
-    result = {}
-    for page in pages:
-        captions = list(re.finditer(r'(?im)^\s*Table\s+(\d+)\s*[:.]', page))
-        for index, caption in enumerate(captions):
-            end = captions[index + 1].start() if index + 1 < len(captions) else len(page)
-            lines = page[caption.end():end].splitlines()[1:]
-            header_lines = []
-            for line in lines:
-                # Physical PDF extraction puts the header above the first scalar.
-                # Stop at data, so row labels/prose cannot complete a column name.
-                if re.fullmatch(r'[+−-]?\d[\d,.]*(?:\s*%)?', line.strip()):
-                    break
-                if line.strip():
-                    header_lines.append(line.strip())
-            result.setdefault(int(caption[1]), []).append(header_lines)
-    return result
-
-
-def restore_source_header_names(text, source_headers):
-    """Restore a shortened name only when this source table gives one completion.
-
-    Never equate model variants globally, or use their scores to infer identity.
-    """
-    for number, rows, _, _ in reversed(list(table_blocks(text))):
-        headers = rows[0]['headers'][:]
-        if [column_key(h) for h in headers[:2]] != ['task', 'generator']:
-            continue
-        owner = label(text_key(rows[0]['cells'][0][0]))
-        completions = set()
-        for lines in source_headers.get(number, []):
-            start = next((i for i, line in enumerate(lines) if column_key(line) == 'task'), None)
-            end = next((i for i, line in enumerate(lines) if start is not None and i > start and label(line) == owner), None)
-            if start is None or end is None:
-                continue
-            original = [line for line in lines[start:end]
-                        if label(line) not in {'models used as judges', 'vlm judges', 'judges'}]
-            indices = [i for i, h in enumerate(headers) if label(h) not in SOURCE_HEADERS | CATEGORY_HEADERS]
-            if len(original) != len(indices):
-                continue
-            restored = headers[:]
-            valid = True
-            for index, full in zip(indices, original):
-                header = headers[index]
-                if column_key(header) == column_key(full):
-                    continue
-                name = label(header)
-                suffix = label(full).removeprefix(name + ' ')
-                # A complete positional schema anchors a shortened model name.
-                # Numerical versions, units and directions are never completed.
-                if (not re.search(r'\d', name) or not label(full).startswith(name + ' ')
-                        or not re.fullmatch(r'[a-z][a-z .-]*', suffix)
-                        or sum(label(line).startswith(name + ' ') for line in original) != 1):
-                    valid = False
-                    break
-                restored[index] = full
-            if valid:
-                completions.add(tuple(restored))
-        if len(completions) == 1 and tuple(headers) not in completions:
-            headers = list(next(iter(completions)))
-            end = text.find('\n', rows[0]['header_start'])
-            end = len(text) if end < 0 else end
-            text = text[:rows[0]['header_start']] + '| ' + ' | '.join(headers) + ' |' + text[end:]
-    return text
 
 
 def normalize_model_groups(text):
@@ -274,12 +326,11 @@ def _before_next_condition(text):
     return text[:stop]
 
 
-def note_extractions(notes, *, source_pages=()):
+def note_extractions(notes):
     """Read each original matrix once, retaining its own conditions and footnotes."""
-    source_headers = source_table_headers(source_pages)
     for note in notes:
-        text = normalize_table_separators(note, TOKEN)
-        text = restore_source_header_names(normalize_model_groups(text), source_headers)
+        text = normalize_table_separators(note)
+        text = normalize_model_groups(text)
         blocks = list(table_blocks(text))
         sections = section_headings(text)
         for index, (number, rows, _, context) in enumerate(blocks):
@@ -314,7 +365,7 @@ _EXTRACTION_MISSING = {
 def normalize_table_titles(report: str) -> str:
     """Remove extraction-stage labels without claiming PDF completeness."""
     for start, end, _, title in reversed(section_headings(report)):
-        if not re.search(r'\bTable\s+\d+\b|表\s*\d+', title, re.I):
+        if not TABLE_NUMBER.search(title):
             continue
         heading = report[start:end]
         heading = re.sub(r'[（(](?:部分摘录|部分数据重现|具备文本引用之部分)[）)]', '', heading)
@@ -325,12 +376,12 @@ def normalize_table_titles(report: str) -> str:
 
 def clean_recovered_model_notes(report: str, numbers) -> str:
     for start, end, level, title in reversed(section_headings(report)):
-        match = re.search(r'\bTable\s+(\d+)\b', title, re.I)
+        match = next((m for m in TABLE_NUMBER.finditer(title) if m[1]), None)
         if not match or int(match[1]) not in numbers:
             continue
         stop = next((h[0] for h in section_headings(report) if h[0] > start and h[2] <= level), len(report))
         body = report[end:stop]
-        if any(text_key(c[0]) in _EXTRACTION_MISSING for row in tables(body, TOKEN)
+        if any(text_key(c[0]) in _EXTRACTION_MISSING for row in tables(body)
                for h, c in zip(row['headers'], row['cells']) if label(h) not in SOURCE_HEADERS):
             continue
         body = re.sub(r'(?m)^\*\(注[：:][^\n]*由于分片取回[^\n]*主表中作缺失说明[^\n]*$', '', body)

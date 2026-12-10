@@ -14,7 +14,8 @@ import pytest
 
 from paperloom.config import AppConfig, LLMConfig
 from paperloom.papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
-from paperloom.reports.report import ReportGenerator, finalize_report_structure
+from paperloom.reports.report import ReportGenerator
+from paperloom.reports.report_publication import finalize_report_structure
 from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.report_checkpoint import (
     CachedModelGateway,
@@ -399,8 +400,8 @@ def test_stage2_q6_propagates_errors_and_falls_back_only_on_invalid_complete_out
             paper, VerifiedMetadata(title="Fast Paper"), parsed, []
         )
     assert DOSSIER_MARKER in res.fact_draft
-    assert "## 核心方法" in str(res)
-    assert "已核验" not in str(res)
+    assert "## 核心方法" in res.text
+    assert "已核验" not in res.text
     assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
     # Fallback still preserves method figures during finalize_report_structure.
     method_img = tmp_path / "method-fallback.png"
@@ -412,7 +413,7 @@ def test_stage2_q6_propagates_errors_and_falls_back_only_on_invalid_complete_out
         role="method",
         explanation="- **一句话看懂**：兜底时保留方法图。",
     )
-    finalized = finalize_report_structure(str(res), [method_fig])
+    finalized = finalize_report_structure(res.text, [method_fig])
     assert "兜底时保留方法图" in finalized
 
 
@@ -675,8 +676,8 @@ def test_changing_figure_preset_invalidates_stale_text_fallback_cache(tmp_path: 
     assert "新视觉预设" in fig.explanation
 
 
-def test_dossier_h2_headings_prevent_table_extraction_from_swallowing_results_and_limitations() -> None:
-    from paperloom.reports.tables.report_tables import ReportTables
+def test_dossier_h2_headings_separate_tables_from_results_and_limitations() -> None:
+    from paperloom.reports.tables import ReportTables
 
     dossier_note = (
         "## 实验设置与原始表格\n\n"
