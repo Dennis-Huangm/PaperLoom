@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from ..config import AppConfig, DiscoveryConfig
 from ..discovery.active_search import ActiveSearch
+from ..discovery.arxiv_client import ArxivUnavailable
 from ..discovery.conference_scope import CONFERENCES
 from ..papers.paper_data import base_id, matches
 from .overview_followup import OverviewFollowup
@@ -21,7 +22,7 @@ from ..reports.render import render_report
 from ..utils import atomic_write_text, read_json, write_json
 from ..utils import extract_json_object
 from ..runtime.research_clients import ResearchClients
-from ..reports.report_store import matching_report
+from ..reports.report_store import ReportLookup, iter_report_records
 from ..runtime.jobs.task_runtime import (
     TaskCancelled,
     task_checkpoint,
@@ -197,8 +198,9 @@ class OverviewGenerator:
             for paper in papers:
                 search.accept(paper)
             destination = self.store.root / profile["id"] / run["id"]
+            reports = ReportLookup(iter_report_records(self.output_root), profile["id"])
             materials = OverviewMaterials(lambda source, *, original:
-                self._read_material(profile, source, destination, warnings, original=original))
+                self._read_material(reports, source, destination, warnings, original=original))
 
             def select(previous=None):
                 candidates = list(search.papers.values())
@@ -322,20 +324,45 @@ class OverviewGenerator:
             self.store.fail(run, str(exc))
             raise
 
-    def _collect(self, profile, warnings):
-        snapshot = overview_snapshot(profile)
-        papers, states = {}, {}
-        for aid in snapshot["reference_ids"][:12]:
+    def _reference_papers(self, ids, warnings):
+        # An unversioned ID requests the latest revision. A response to a pinned
+        # sibling in the same batch cannot establish which revision is latest.
+        pinned = {base_id(aid) for aid in ids if base_id(aid) != aid}
+        batch = [aid for aid in ids if aid not in pinned]
+        received = []
+        outage = None
+        if len(batch) > 1:
             task_checkpoint()
             try:
-                paper = self.clients.arxiv.get(aid)
+                received = self.clients.arxiv.get_many(batch)
+            except ArxivUnavailable as exc:
+                outage = exc
+            except Exception:
+                # An invalid entry or response can fail a batch containing other valid IDs.
+                pass
+        for aid in ids:
+            task_checkpoint()
+            try:
+                paper = next((p for p in received if matches(p, aid) and p.title and p.abstract), None) if aid in batch else None
+                if paper is None:
+                    if outage is not None:
+                        warnings.append(f"参考论文 {aid}：{_reference_error_reason(outage)}；未作为已读材料。")
+                        continue
+                    paper = self.clients.arxiv.get(aid)
                 if not matches(paper, aid):
                     raise ValueError("未取得所指定的参考论文版本")
                 if not paper.title or not paper.abstract:
                     raise ValueError("参考论文缺少题名或摘要")
-                papers[base_id(paper.arxiv_id)] = paper
+                yield paper
             except Exception as exc:
+                if isinstance(exc, ArxivUnavailable):
+                    outage = exc
                 warnings.append(f"参考论文 {aid}：{_reference_error_reason(exc)}；未作为已读材料。")
+
+    def _collect(self, profile, warnings):
+        snapshot = overview_snapshot(profile)
+        states = {}
+        papers = {paper.arxiv_id: paper for paper in self._reference_papers(snapshot["reference_ids"][:12], warnings)}
         discovery = profile.get("discovery") or {}
         groups = next((b["groups"] for b in (profile.get("plan") or {}).get("branches", [])
                        if b.get("id") == "core" and b.get("groups")), [])
@@ -472,9 +499,9 @@ class OverviewGenerator:
                 "url": f"https://arxiv.org/abs/{aid}{suffix}", "abstract": p.abstract[:2000],
                 "material": "abstract", "text": ""}
 
-    def _read_material(self, profile, source, destination, warnings, *, original=False) -> str:
+    def _read_material(self, reports, source, destination, warnings, *, original=False) -> str:
         try:
-            report = None if original else matching_report(self.output_root, profile["id"], source)
+            report = None if original else reports.markdown(source)
             if report:
                 text = report.read_text(encoding="utf-8")
                 if text.strip():

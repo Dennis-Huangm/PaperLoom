@@ -148,6 +148,13 @@ class ArxivClient:
                     ) from exc
                 delay = self.retry_base_delay * (2**attempt)
             else:
+                if response.is_server_error and response.status_code not in {500, 502, 503, 504}:
+                    # A provider failure applies to the whole batch. Preserve the
+                    # HTTP cause without retrying statuses outside the retry policy.
+                    try:
+                        response.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        raise ArxivUnavailable(f"arXiv API 暂时不可用（HTTP {response.status_code}）") from exc
                 if response.status_code not in {429, 500, 502, 503, 504}:
                     return response
                 if attempt == attempts - 1:

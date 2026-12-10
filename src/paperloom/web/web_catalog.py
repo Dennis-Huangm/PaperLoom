@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +13,15 @@ from ..utils import read_json
 from ..papers.library import PaperLibraryStore
 from ..papers.feedback import FeedbackStore
 from ..papers.paper_data import base_id
-from ..reports.report_store import deletion_token, preferred_report_index, profile_matches, quality_rank, html_reports
+from ..reports.report_store import (
+    catalog_order,
+    deletion_token,
+    html_reports,
+    iter_report_records,
+    preferred_html_reports,
+    preferred_report_index,
+    quality_rank,
+)
 from ..reports.report_visits import ReportVisitStore, report_visit_key
 from ..versions.version_sync import STEP_LABELS, STATUS_LABELS
 from ..versions.version_catalog import tracking_snapshot
@@ -145,41 +152,8 @@ def preferred_report_urls(
     """Resolve preferred HTML report URLs only for the requested (arxiv_id, version) keys."""
     if not paper_keys or not output_root.exists():
         return {}
-    candidates: list[dict[str, Any]] = []
-    source = html_reports(output_root) if records is None else records
-    for record in source:
-        payload = record.metadata
-        if not profile_matches(payload, profile_id):
-            continue
-        paper = record.paper
-        key = (str(paper.get("arxiv_id") or ""), paper.get("version"))
-        if key not in paper_keys:
-            continue
-        report_path = record.html_path
-        if records is not None and not report_path.exists():
-            continue
-        updated_at = datetime.fromtimestamp(
-            report_path.stat().st_mtime
-        ).isoformat(timespec="minutes")
-        candidates.append(
-            {
-                "date": record.date,
-                "arxiv_id": key[0],
-                "version": key[1],
-                "profile_id": payload.get("profile_id", ""),
-                "report_quality": payload.get("report_quality", "unknown"),
-                "generated_at": payload.get("generated_at", ""),
-                "updated_at": updated_at,
-                "report_path": report_path,
-            }
-        )
-    if not candidates:
-        return {}
-    candidates.sort(
-        key=lambda item: (item["date"], item["generated_at"] or item["updated_at"]),
-        reverse=True,
-    )
-    chosen = preferred_report_index(candidates, profile_id)
+    source = iter_report_records(output_root, catalog=True) if records is None else records
+    chosen = preferred_html_reports(source, profile_id, paper_keys)
     resolved_root = output_root.resolve()
     urls: dict[tuple[str, Any], str] = {}
     for key, report in chosen.items():
@@ -213,13 +187,6 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
             revision = f"v{paper['version']}" if paper.get("version") else arxiv_id[len(base_id(arxiv_id)):]
             public_pdf_url = f"https://arxiv.org/pdf/{base_id(arxiv_id)}{revision}"
         try:
-            with os.scandir(metadata_path.parent) as entries:
-                method_figure_count = sum(
-                    1 for entry in entries if entry.name.startswith("method-figure-")
-                )
-        except OSError:
-            method_figure_count = 0
-        try:
             report_stat = report_path.stat()
         except OSError:
             continue
@@ -250,7 +217,6 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 "pdf_url": pdf_url or public_pdf_url,
                 "public_pdf_url": public_pdf_url,
                 "report_id": record.report_id,
-                "method_figure_count": method_figure_count,
                 "report_mtime_ns": report_stat.st_mtime_ns,
                 "updated_at": datetime.fromtimestamp(
                     report_stat.st_mtime
@@ -260,7 +226,7 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 "pdf_path": record.pdf_path,
             }
         )
-    reports.sort(key=lambda item: (item["date"], item["generated_at"] or item["updated_at"]), reverse=True)
+    reports.sort(key=catalog_order, reverse=True)
     return reports
 
 
@@ -320,7 +286,7 @@ def grouped_report_library(reports: list[dict[str, Any]],
             chosen["published_at"] = next((attempt["published_at"] for attempt in attempts
                                            if attempt.get("published_at")), "")
         grouped.append(chosen)
-    grouped.sort(key=lambda item: (item["date"], item["generated_at"] or item["updated_at"]), reverse=True)
+    grouped.sort(key=catalog_order, reverse=True)
     return grouped
 
 

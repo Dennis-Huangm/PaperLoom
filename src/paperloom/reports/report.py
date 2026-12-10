@@ -44,7 +44,6 @@ from .synthesis import (
     EXTRACTION_SYSTEM,
     REPORT_SECTION_ORDER,
     ReportSynthesis,
-    metadata_text,
 )
 from .report_publication import GeneratedReport, ReportPublisher, normalize_report_title
 from .tables import ReportTables
@@ -317,9 +316,6 @@ class ReportGenerator:
         except Exception:
             return []
         return table_pages_for_text(chunk, inventory)
-
-    def _metadata_text(self, paper: Paper, metadata: VerifiedMetadata) -> str:
-        return metadata_text(paper, metadata)
 
     def _extractive_report(
         self,

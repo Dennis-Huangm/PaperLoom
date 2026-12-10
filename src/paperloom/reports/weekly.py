@@ -7,7 +7,8 @@ from zoneinfo import ZoneInfo
 import uuid
 
 from ..config import AppConfig
-from .report_store import matching_report
+from .report_store import ReportLookup, iter_report_records
+from .report_excerpts import weekly_excerpt
 from ..runtime.research_clients import ResearchClients
 from ..integrations.obsidian import ObsidianExporter
 from .render import render_report
@@ -39,19 +40,24 @@ class WeeklySynthesizer:
         now = now or datetime.now(ZoneInfo(self.config.timezone))
         zone = ZoneInfo(self.config.timezone)
         now = now.replace(tzinfo=zone) if now.tzinfo is None else now.astimezone(zone)
-        self._period_end = now
-        self._report_sources = []
+        sources: list[dict] = []
         iso_year, iso_week, _ = now.isocalendar()
         week_id = f"{iso_year}-W{iso_week:02d}"
         destination = self.output_root / "weekly" / f"{week_id}-{self.config.profile_id or 'default'}-{uuid.uuid4().hex[:12]}"
         destination.mkdir(parents=True, exist_ok=True)
         state = ReadingStateStore(self.output_root, self.config.profile_id).snapshot()
-        activity = collect_activity(self.output_root, self.config.profile_id, now, self.config.weekly.days, state)
+        # Activity streams its own scan when deep-report evidence is disabled.
+        records = (list(iter_report_records(self.output_root))
+                   if self.config.weekly.include_deep_reports else None)
+        activity = collect_activity(self.output_root, self.config.profile_id, now, self.config.weekly.days, state,
+                                    reports=records)
         papers = self._with_activity(self._collect(now), activity)
         task_progress(f"已汇总 {len(papers)} 篇论文，正在读取阅读偏好…", 24)
         feedback, library = state["feedback"], state["library"]
         task_progress("正在归纳主题、方法和开放问题…", 38)
-        markdown = self._generate_markdown(week_id, papers, feedback, library)
+        lookup = ReportLookup(records, self.config.profile_id) if records is not None else None
+        markdown = self._generate_markdown(week_id, papers, feedback, library, before=now,
+                                           sources=sources, lookup=lookup)
         markdown += "\n\n" + activity_markdown(activity, include_notes)
         task_progress("周报内容已生成，正在保存并渲染…", 78)
         report_path = destination / "report.md"
@@ -90,7 +96,7 @@ class WeeklySynthesizer:
             {k: v for k, v in e.items() if include_notes or k not in {"notes", "tags"}}
             for e in activity["events"]]}
         write_json(destination / "activity.json", public_activity)
-        write_json(destination / "sources.json", {"papers": papers, "report_excerpts": self._report_sources})
+        write_json(destination / "sources.json", {"papers": papers, "report_excerpts": sources})
         if (
             self.config.obsidian.enabled
             and self.config.obsidian.auto_sync
@@ -168,22 +174,16 @@ class WeeklySynthesizer:
         )
         return papers[: self.config.weekly.max_papers]
 
-    def _report_excerpt(self, paper: dict[str, Any]) -> str:
-        if not self.config.weekly.include_deep_reports:
-            return ""
-        path = matching_report(self.output_root, self.config.profile_id, paper, before=getattr(self, "_period_end", None))
-        excerpt = path.read_text(encoding="utf-8")[:3500] if path else ""
-        if path and hasattr(self, "_report_sources"):
-            self._report_sources.append({"arxiv_id": paper.get("arxiv_id"), "version": paper.get("version"),
-                "report_id": path.relative_to(self.output_root).as_posix(), "excerpt": excerpt})
-        return excerpt
-
     def _generate_markdown(
         self,
         week_id: str,
         papers: list[dict[str, Any]],
         feedback: dict[str, dict[str, Any]],
         library: dict[str, dict[str, Any]],
+        *,
+        before: datetime | None = None,
+        sources: list[dict] | None = None,
+        lookup: ReportLookup | None = None,
     ) -> str:
         if not papers:
             return (
@@ -192,11 +192,18 @@ class WeeklySynthesizer:
             )
         if not self.clients.llm.enabled:
             return self._fallback_markdown(week_id, papers, feedback, library)
-        raw_excerpts: dict[int, str] = {}
-        for index, item in enumerate(papers, start=1):
-            if index <= 8:
-                raw_excerpts[index] = self._report_excerpt(item.get("paper") or {})
-        report_count = sum(1 for value in raw_excerpts.values() if value)
+        reports: dict[int, tuple[Path, str]] = {}
+        if self.config.weekly.include_deep_reports:
+            if lookup is None:
+                lookup = ReportLookup(iter_report_records(self.output_root), self.config.profile_id)
+            for index, item in enumerate(papers[:8], start=1):
+                path = lookup.markdown(item.get("paper") or {}, before=before)
+                if path:
+                    try:
+                        reports[index] = path, path.read_text(encoding="utf-8")
+                    except FileNotFoundError:
+                        continue
+        report_count = sum(bool(text) for _, text in reports.values())
         excerpt_cap = max(800, min(1800, 9000 // max(1, report_count))) if report_count else 0
         blocks: list[str] = []
         evidence_chars = 0
@@ -212,7 +219,8 @@ class WeeklySynthesizer:
                 else feedback_item.get("label", "未标记")
             )
             detailed = index <= 8 and evidence_chars < 17000
-            report_excerpt = raw_excerpts.get(index, "")[:excerpt_cap] if detailed and excerpt_cap else ""
+            report = reports.get(index)
+            report_excerpt = weekly_excerpt(report[1], excerpt_cap) if report and detailed and excerpt_cap else ""
             abstract_text = str(paper.get("abstract") or "")[:800] if detailed else "见标题与推荐理由"
             block = (
                 f"""[{index}] arXiv:{arxiv_id}
@@ -229,11 +237,17 @@ class WeeklySynthesizer:
 深读报告摘录：{report_excerpt or '无'}"""
             )
             if evidence_chars + len(block) > 20000 and blocks:
+                report_excerpt = ""
                 block = (
                     f"[{index}] arXiv:{arxiv_id} | 修订版：{paper.get('version') or '未知'} | "
                     f"标题：{str(paper.get('title') or '')[:160]} | 偏好：{preference} | "
                     f"理由：{str(paper.get('recommendation_reason') or '')[:180]}"
                 )
+            if report and sources is not None:
+                path, text = report
+                sources.append({"arxiv_id": paper.get("arxiv_id"), "version": paper.get("version"),
+                                "report_id": path.relative_to(self.output_root).as_posix(),
+                                "excerpt": text[:3500], "prompt_excerpt": report_excerpt})
             blocks.append(block)
             evidence_chars += len(block) + 2
         evidence = "\n\n".join(blocks)

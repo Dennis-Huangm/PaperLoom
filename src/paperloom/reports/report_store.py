@@ -4,7 +4,7 @@ import hashlib
 import shutil
 import json
 from dataclasses import dataclass
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 from datetime import datetime
@@ -144,6 +144,37 @@ def preferred_report_index(reports: list[dict], profile_id: str) -> dict[tuple, 
     return selected
 
 
+def catalog_order(item: dict) -> tuple:
+    return item["date"], item["generated_at"] or item["updated_at"]
+
+
+def preferred_html_reports(records: Iterable[StoredReport], profile_id: str, paper_keys: set[tuple]) -> dict:
+    """Project only the fields needed to choose a revision's preferred HTML report."""
+    candidates = []
+    for record in records:
+        payload = record.metadata
+        if not profile_matches(payload, profile_id) or not isinstance(record.paper, dict):
+            continue
+        aid = str(record.paper.get("arxiv_id") or "")
+        version = record.paper.get("version")
+        if isinstance(version, (dict, list)):
+            continue
+        if (aid, version) not in paper_keys:
+            continue
+        path = record.html_path
+        try:
+            modified = datetime.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            continue
+        candidates.append({"arxiv_id": aid, "version": version, "report_path": path,
+                           "profile_id": payload.get("profile_id", ""),
+                           "report_quality": payload.get("report_quality", "unknown"),
+                           "date": record.date,
+                           "generated_at": payload.get("generated_at"), "updated_at": modified.isoformat(timespec="minutes")})
+    candidates.sort(key=catalog_order, reverse=True)
+    return preferred_report_index(candidates, profile_id)
+
+
 def matching_record(records, profile_id: str, paper: dict[str, Any], *,
                     before: datetime | None = None) -> StoredReport | None:
     candidates = []
@@ -177,6 +208,35 @@ def matching_report(output_root: Path, profile_id: str,
                     paper: dict[str, Any], *, before: datetime | None = None) -> Path | None:
     match = matching_record(iter_report_records(output_root), profile_id, paper, before=before)
     return match.markdown_path if match else None
+
+
+class ReportLookup:
+    """Index one operation's records lazily; verify the Markdown file on each match."""
+
+    def __init__(self, records: Iterable[StoredReport], profile_id: str):
+        self._records = records
+        self._profile_id = profile_id
+        self._by_paper: dict[tuple, list[StoredReport]] | None = None
+
+    def markdown(self, paper: dict, *, before: datetime | None = None) -> Path | None:
+        if self._by_paper is None:
+            index: dict[tuple, list[StoredReport]] = {}
+            for record in self._records:
+                stored = record.paper
+                if not isinstance(stored, dict) or not profile_matches(record.metadata, self._profile_id):
+                    continue
+                key = (stored.get("arxiv_id"), stored.get("version"))
+                try:
+                    index.setdefault(key, []).append(record)
+                except TypeError:
+                    continue  # A list or object cannot identify a paper revision.
+            self._by_paper = index
+        try:
+            records = self._by_paper.get((paper.get("arxiv_id"), paper.get("version")), [])
+        except TypeError:
+            return None
+        match = matching_record(records, self._profile_id, paper, before=before)
+        return match.markdown_path if match else None
 
 
 def catalog_lock(root: Path):

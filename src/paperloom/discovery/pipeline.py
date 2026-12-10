@@ -284,12 +284,12 @@ class DailyPipeline:
         state_path = self._state_path()
         state = read_json(state_path, {"processed": []}) or {"processed": []}
         processed = set(state.get("processed", []))
-        excluded = self._processed_ids()
+        excluded = set() if force else self._processed_ids()
         selected = [
             paper
             for paper in candidates
             if selectable(paper, self.config)
-            and (force or paper.arxiv_id not in excluded)
+            and paper.arxiv_id not in excluded
         ][: self.config.discovery.recommendation_count]
         processed.update(paper.arxiv_id for paper in selected)
         return selected, processed, state_path

@@ -132,7 +132,7 @@ def test_version_tracker_diff_bounds_two_version_prompt(tmp_path: Path, monkeypa
     assert len(captured[0]) <= 22_000
 
 
-def test_weekly_digest_bounds_evidence_prompt_with_many_reports(tmp_path: Path, monkeypatch) -> None:
+def test_weekly_digest_bounds_evidence_prompt_with_many_reports(tmp_path: Path) -> None:
     captured: list[str] = []
 
     def chat(_system: str, prompt: str) -> str:
@@ -141,7 +141,6 @@ def test_weekly_digest_bounds_evidence_prompt_with_many_reports(tmp_path: Path, 
 
     clients = SimpleNamespace(llm=SimpleNamespace(enabled=True, chat=chat), close=lambda: None)
     service = WeeklySynthesizer(AppConfig(profile_id="p1", profile_name="Test"), tmp_path, clients=clients)
-    monkeypatch.setattr(service, "_report_excerpt", lambda _paper: "EXCERPT " + ("r" * 3500))
     papers = [
         {
             "paper": _paper(i, abstract_len=1500).to_dict() | {"recommendation_reason": "相关理由" * 40},
@@ -150,10 +149,17 @@ def test_weekly_digest_bounds_evidence_prompt_with_many_reports(tmp_path: Path, 
         }
         for i in range(20)
     ]
+    service.config.weekly.include_deep_reports = True
+    for i, item in enumerate(papers[:8]):
+        folder = service.output_root / "2026-12-08" / "reports" / str(i)
+        folder.mkdir(parents=True)
+        (folder / "metadata.json").write_text(json.dumps({"profile_id": "p1", "paper": item["paper"]}), encoding="utf-8")
+        (folder / "report.md").write_text("EXCERPT " + "r" * 3500, encoding="utf-8")
     service._generate_markdown("2026-W50", papers, {}, {})
 
     assert len(captured) == 1
     assert len(captured[0]) <= 24_000
+    assert "EXCERPT " in captured[0]
 
 
 def test_comparison_service_bounds_five_paper_prompt_without_breaking_snapshot_verification(

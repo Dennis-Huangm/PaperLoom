@@ -11,7 +11,7 @@ from paperloom.profiles.direction_overview import OverviewStore, OverviewGenerat
 from paperloom.config import AppConfig
 from paperloom.papers.models import Paper
 from paperloom.runtime.research_clients import ResearchClients
-from paperloom.discovery.arxiv_client import ArxivClient
+from paperloom.discovery.arxiv_client import ArxivClient, ArxivUnavailable
 from paperloom.runtime.jobs.task_runtime import bind_task_hooks, TaskHooks, TaskCancelled
 
 
@@ -72,6 +72,78 @@ class OverviewModel:
             return json.dumps({"selected": ["2401.00001", "2001.00001", "2501.00001"],
                                "excluded_references": [], "gaps": []})
         return "## 研究对象与问题边界\n\nSVG 编辑涉及控制点优化 [1]。\n\n## 主要技术路线\n\n方法对比 [2]。"
+
+
+def test_twelve_overview_references_use_one_arxiv_request(tmp_path, monkeypatch):
+    ids = [f"2601.{i:05d}v{1 + i % 2}" for i in range(12)]
+    requests = []
+    arxiv = ArxivClient(min_interval=0)
+    def feed(url):
+        request = httpx.Request("GET", url)
+        requested = request.url.params["id_list"].split(",")
+        requests.append(requested)
+        entries = "".join(f"<entry><id>https://arxiv.org/abs/{aid}</id><title>{aid}</title>"
+                          "<summary>Abstract</summary><published>2026-01-01</published>"
+                          "<updated>2026-01-02</updated></entry>" for aid in reversed(requested))
+        return httpx.Response(200, request=request, text=f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>')
+    monkeypatch.setattr(arxiv.client, "get", feed)
+    profile = {"references": [{"arxiv_id": aid} for aid in ids]}
+    try:
+        service = OverviewGenerator(AppConfig(), tmp_path, clients=SimpleNamespace(arxiv=arxiv))
+        papers, _ = service._collect(profile, [])
+    finally:
+        arxiv.client.close()
+    assert requests == [ids]
+    assert [f"{p.arxiv_id}v{p.version}" for p in papers] == ids
+
+
+def test_partial_reference_batch_verifies_latest_and_isolates_missing_versions(tmp_path):
+    latest, pinned, missing = "2401.00001", "2401.00001v2", "2401.00002v1"
+    calls = []
+    def batch(ids):
+        calls.append(ids)
+        return [literature(latest, 2024), literature("2401.00002", 2024)]
+    def single(aid):
+        calls.append(aid)
+        paper = literature(aid.split("v")[0], 2024)
+        paper.version = 3
+        return paper
+    service = OverviewGenerator(AppConfig(), tmp_path, clients=SimpleNamespace(arxiv=SimpleNamespace(get_many=batch, get=single)))
+    warnings = []
+    papers = list(service._reference_papers([latest, pinned, missing], warnings))
+    assert calls == [[pinned, missing], latest, missing]
+    assert [p.version for p in papers] == [3, 2]
+    assert len(warnings) == 1 and missing in warnings[0]
+
+
+def test_reference_batch_outage_does_not_fan_out_into_retries(tmp_path):
+    ids = ["2401.00001v2", "2401.00002v2"]
+    def unavailable(requested):
+        assert requested == ids
+        raise ArxivUnavailable("rate limited")
+    arxiv = SimpleNamespace(get_many=unavailable, get=lambda _: pytest.fail("unexpected retry"))
+    service = OverviewGenerator(AppConfig(), tmp_path, clients=SimpleNamespace(arxiv=arxiv))
+    warnings = []
+    assert list(service._reference_papers(ids, warnings)) == []
+    assert all(aid in warning for aid, warning in zip(ids, warnings, strict=True))
+
+
+def test_reference_batch_http_522_stops_after_one_request(tmp_path, monkeypatch):
+    ids = ["2401.00001v2", "2401.00002v2"]
+    calls = []
+    arxiv = ArxivClient(min_interval=0)
+    def unavailable(url):
+        calls.append(url)
+        return httpx.Response(522, request=httpx.Request("GET", url))
+    monkeypatch.setattr(arxiv.client, "get", unavailable)
+    service = OverviewGenerator(AppConfig(), tmp_path, clients=SimpleNamespace(arxiv=arxiv))
+    warnings = []
+    try:
+        assert list(service._reference_papers(ids, warnings)) == []
+    finally:
+        arxiv.client.close()
+    assert len(calls) == 1
+    assert len(warnings) == 2 and all("522" in warning for warning in warnings)
 
 
 def test_writer_can_retrieve_and_cite_a_missing_foundational_paper(tmp_path):

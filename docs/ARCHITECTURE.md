@@ -147,7 +147,11 @@ known revision never falls back to unknown or different revisions. Scoped
 reports take precedence over legacy reports of the same revision.
 
 Report discovery reads metadata into operation-local `StoredReport` records with
-the sibling HTML, Markdown and PDF paths. The web catalog and evidence lookup use
+the sibling HTML, Markdown and PDF paths. Weekly activity and evidence share one
+directory scan. Weekly synthesis, direction overviews and abstract localization
+use a revision index scoped to each operation and check Markdown availability at
+selection time. The comparison picker reads the catalog once for both local
+paper choices and their HTML report quality. The web catalog and evidence lookup use
 these shared facts but retain separate selection policies: direction-local HTML
 selection keeps catalog date/generated-time order for equal scope and quality;
 Markdown evidence uses its file modification time; the cross-direction overview
@@ -364,7 +368,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 - Weekly attempts use `weekly/<week>-<profile>-<uuid>/` and preserve prior output.
   Alongside Markdown/HTML and metadata, `activity.json` stores the event snapshot
   (without private notes/tags by default), and `sources.json` stores the selected
-  corpus and report excerpts. Catalogs and bulk Obsidian export order attempts by
+  corpus and report excerpts. Each deep-report source retains the legacy
+  `excerpt` and records the exact `prompt_excerpt` sent for that paper (empty
+  when the prompt omitted it). The evidence budget gives extra space to results,
+  experimental conditions and limitations. Catalogs and bulk Obsidian export order attempts by
   generation time, so the newest weekly attempt becomes the current managed note.
 - `reports/comparison.py` validates 2–5 distinct papers with known revisions from local
   recommendations, saved papers or scoped reports. Preparation freezes public
@@ -505,6 +512,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   execution guarantee is made.
 - Job records expose only saved-step counts/flags, not cached evidence. Abstract
   fallbacks after failure retain their result link and permit explicit retry.
+  In particular a truncated or interrupted final writing call stops full-report
+  synthesis. The builder may publish a separately labelled abstract report and
+  keeps the completed analysis checkpoints for “继续全文分析”. A normal writing
+  response that fails structural validation can instead publish the fact dossier.
   Retry linkage, profile guards and no automatic replay remain unchanged. The
   first history page retains these unresolved fallback tasks. Metadata and HTML
   figure discovery still run; configured Obsidian export can run again.

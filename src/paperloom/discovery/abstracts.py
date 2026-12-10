@@ -14,11 +14,9 @@ from ..runtime.model_access.llm import LLMClient
 from ..utils import extract_json_object, normalize_space, read_json, write_json
 from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
 from ..reports.report_store import (
+    ReportLookup,
     StoredReport,
     iter_report_records,
-    matching_record,
-    matching_report,
-    profile_matches,
 )
 from ..reports.summary_cleaning import clean_summary_text
 
@@ -89,13 +87,6 @@ def _extract_section(markdown: str, heading: str) -> str:
     return ""
 
 
-def _report_section(output_root: Path, profile_id: str, paper: dict, heading: str) -> str:
-    report = matching_report(output_root, profile_id, paper)
-    if not report:
-        return ""
-    return _extract_section(report.read_text(encoding="utf-8"), heading)
-
-
 class _ReportSectionLookup:
     """Lazy single-scan index for fallback report excerpts within one localization pass."""
 
@@ -105,49 +96,18 @@ class _ReportSectionLookup:
         profile_id: str,
         records: Iterable[StoredReport] | None = None,
     ) -> None:
-        self._output_root = output_root
-        self._profile_id = profile_id
-        self._source_records = records
-        self._by_paper: dict[tuple[Any, Any], list[StoredReport]] | None = None
-        self._matched_paths: dict[tuple[Any, Any], Path | None] = {}
-        self._markdown_cache: dict[Path, str] = {}
-
-    def _ensure_index(self) -> dict[tuple[Any, Any], list[StoredReport]]:
-        if self._by_paper is None:
-            indexed: dict[tuple[Any, Any], list[StoredReport]] = {}
-            records = (
-                self._source_records
-                if self._source_records is not None
-                else iter_report_records(self._output_root)
-            )
-            for record in records:
-                try:
-                    if not profile_matches(record.metadata, self._profile_id):
-                        continue
-                    stored = record.paper
-                    key = (stored.get("arxiv_id"), stored.get("version"))
-                except (AttributeError, TypeError):
-                    continue
-                indexed.setdefault(key, []).append(record)
-            self._by_paper = indexed
-        return self._by_paper
+        self._reports = ReportLookup(records if records is not None else iter_report_records(output_root), profile_id)
+        self._markdown_cache: dict[tuple, str] = {}
 
     def section(self, paper: dict[str, Any], heading: str) -> str:
         key = (paper.get("arxiv_id"), paper.get("version"))
-        if key not in self._matched_paths:
-            bucket = self._ensure_index().get(key)
-            if bucket:
-                match = matching_record(bucket, self._profile_id, paper)
-                self._matched_paths[key] = match.markdown_path if match else None
-            else:
-                self._matched_paths[key] = None
-        report_path = self._matched_paths[key]
-        if report_path is None:
-            return ""
-        markdown = self._markdown_cache.get(report_path)
-        if markdown is None:
-            markdown = report_path.read_text(encoding="utf-8")
-            self._markdown_cache[report_path] = markdown
+        if key not in self._markdown_cache:
+            path = self._reports.markdown(paper)
+            try:
+                self._markdown_cache[key] = path.read_text(encoding="utf-8") if path else ""
+            except FileNotFoundError:
+                self._markdown_cache[key] = ""
+        markdown = self._markdown_cache[key]
         return _extract_section(markdown, heading)
 
 

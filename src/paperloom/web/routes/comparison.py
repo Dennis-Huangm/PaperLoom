@@ -10,8 +10,7 @@ from typing import Any, Callable
 from dataclasses import asdict
 from fastapi import Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
-from ...reports.comparison import ComparisonService, available_papers, comparison_library
-from ..web_catalog import report_library, preferred_report_index
+from ...reports.comparison import ComparisonService, comparison_choices, comparison_library
 from ...runtime.jobs.manager import JobContext
 from ...runtime.jobs.job_requests import capture_request
 
@@ -28,12 +27,7 @@ def register_routes(
     @app.get("/compare", response_class=HTMLResponse)
     def comparison_page(request: Request):
         current = current_config()
-        choices = available_papers(output_root, current.profile_id)
-        reports = preferred_report_index(report_library(output_root), current.profile_id)
-        for choice in choices:
-            paper = choice["paper"]
-            report = reports.get((paper["arxiv_id"], paper["version"]))
-            choice["quality"] = report.get("report_quality", "unknown") if report and report.get("profile_id") == (current.profile_id or "default") else "metadata"
+        choices = comparison_choices(output_root, current.profile_id)
         return templates.TemplateResponse(request, "compare.html", context(request, "reports", choices=choices,
             comparisons=comparison_library(output_root, current.profile_id)))
 

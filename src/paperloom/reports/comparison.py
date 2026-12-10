@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 from ..papers.activity import literal, safe_json
 from ..config import AppConfig
 from ..papers.reading_state import ReadingStateStore
-from .report_store import matching_record, report_records
+from .report_store import iter_report_records, matching_record, preferred_html_reports, report_records
+from .report_excerpts import report_excerpt
 from ..runtime.research_clients import ResearchClients
 from .render import render_report
 from ..papers.storage import read_recommendations
@@ -50,17 +51,18 @@ def available_papers(output: Path, profile_id: str, *, records=None) -> list[dic
     return [{"key": key, "paper": paper} for key, paper in sorted(by_key.items(), key=lambda kv: str(kv[1].get("title") or "").casefold())]
 
 
-def report_excerpt(text: str) -> str:
-    """Bound each section so a long method section cannot hide all experiments."""
-    matches = list(re.finditer(r"(?m)^##\s+([^\n]+)", text))
-    sections = []
-    wanted = {"研究问题与背景", "核心方法", "主要贡献", "实验设置", "关键结果", "局限性", "可复现性"}
-    for i, match in enumerate(matches):
-        if match.group(1).strip() in wanted:
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            block = text[match.start():end].strip()
-            sections.append(block[:1300] + ("\n[本节摘录已截断]" if len(block) > 1300 else ""))
-    return "\n\n".join(sections) if sections else text[:9000]
+def comparison_choices(output: Path, profile_id: str) -> list[dict]:
+    records = list(iter_report_records(output, catalog=True))
+    # Source precedence uses stable path order. HTML quality ties use catalog order.
+    choices = available_papers(output, profile_id, records=sorted(records, key=lambda r: r.metadata_path))
+    keys = {(item["paper"]["arxiv_id"], item["paper"]["version"]) for item in choices}
+    preferred = preferred_html_reports(records, profile_id, keys)
+    for item in choices:
+        paper = item["paper"]
+        report = preferred.get((paper["arxiv_id"], paper["version"]))
+        item["quality"] = (report["report_quality"] if report and report["profile_id"] == (profile_id or "default")
+                           else "metadata")
+    return choices
 
 
 def select_citations(citations: list) -> list[dict]:

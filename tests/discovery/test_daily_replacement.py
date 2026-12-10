@@ -67,6 +67,19 @@ def test_today_exemption_is_profile_scoped_and_preserves_older_history(tmp_path)
     assert pipeline._processed_ids() == {'old', 'today', 'other'}
 
 
+def test_force_selection_skips_history_scan_and_keeps_processed_state(tmp_path, monkeypatch):
+    config = AppConfig(output_dir=str(tmp_path), profile_id='test')
+    config.discovery.min_score = -100
+    pipeline = DailyPipeline(config, tmp_path, clients=SimpleNamespace())
+    now = datetime.now(ZoneInfo(config.timezone))
+    paper = Paper('2610.00001', 'SVG', [], 'SVG', ['cs.AI'], 'cs.AI', now, now, '', '')
+    write_json(tmp_path / 'state-test.json', {'processed': [paper.arxiv_id, 'older']})
+    monkeypatch.setattr(pipeline, '_processed_ids', lambda: pytest.fail('unexpected history scan'))
+    selected, processed, _ = pipeline._select_candidates([paper], force=True)
+    assert selected == [paper]
+    assert processed == {paper.arxiv_id, 'older'}
+
+
 def test_force_rerun_preserves_history_from_superseded_older_batches(tmp_path):
     config = AppConfig(output_dir=str(tmp_path), profile_id='test')
     pipeline = DailyPipeline(config, tmp_path, clients=SimpleNamespace())

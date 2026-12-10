@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 import html
 from pathlib import Path
@@ -9,7 +10,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from .reading_state import READING_STATUSES, ReadingStateStore
-from ..reports.report_store import profile_matches
+from ..reports.report_store import StoredReport, iter_report_records, profile_matches
 from ..utils import read_json
 
 
@@ -43,7 +44,7 @@ def safe_json(path: Path, default=None):
 
 
 def collect_activity(output: Path, profile_id: str, now: datetime, days: int,
-                     state: dict | None = None) -> dict:
+                     state: dict | None = None, *, reports: Iterable[StoredReport] | None = None) -> dict:
     zone = now.tzinfo or ZoneInfo("UTC")
     now = now.replace(tzinfo=zone) if now.tzinfo is None else now
     start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=max(1, days) - 1)
@@ -78,15 +79,15 @@ def collect_activity(output: Path, profile_id: str, now: datetime, days: int,
             legacy({"kind": "notes", "at": record.get("updated_at"), "paper": paper,
                     "notes": record.get("notes", ""), "tags": record.get("tags", []),
                     "read_version": record.get("read_version")})
-    for path in output.glob("????-??-??/reports/*/metadata.json"):
-        payload = safe_json(path, {}) or {}
-        if not isinstance(payload, dict) or not profile_matches(payload, profile_id):
+    for record in iter_report_records(output) if reports is None else reports:
+        payload = record.metadata
+        if not profile_matches(payload, profile_id):
             continue
-        if not path.with_name("report.md").is_file():
+        if not record.markdown_path.is_file():
             continue
         add({"kind": "report", "at": payload.get("generated_at"), "paper": payload.get("paper") or {},
              "quality": payload.get("report_quality", "unknown"),
-             "report_id": path.with_name("report.html").relative_to(output).as_posix()})
+             "report_id": record.report_id})
     tracking = safe_json(output / f"version-state-{profile_id or 'default'}.json", {}) or {}
     for aid, item in (tracking.get("items") or {}).items():
         for event in item.get("events") or []:

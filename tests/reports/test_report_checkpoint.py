@@ -103,19 +103,21 @@ def test_pdf_failure_is_failed_even_when_abstract_report_is_saved(tmp_path, monk
         stop(manager)
 
 
-def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_report(tmp_path, monkeypatch):
+@pytest.mark.parametrize("completed_chunks", [1, 3])
+def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_report(tmp_path, monkeypatch, completed_chunks):
     config, clients = setup(tmp_path)
     monkeypatch.setattr("paperloom.reports.report_builder.PaperResolver.resolve", lambda *a, **k: deepcopy(paper()))
     monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder", lambda cfg, root: PaperReportBuilder(cfg, root, clients=clients))
-    clients.llm.chat.side_effect = ["first chunk evidence", TimeoutError("offline fixture")]
+    clients.llm.chat.side_effect = [f"chunk {i} evidence" for i in range(completed_chunks)] + [TimeoutError("offline fixture")]
     root = Path(config.output_dir)
     manager = JobManager(root)
     request = capture_request("report", config, tmp_path, arxiv_id=paper().arxiv_id, snapshot=paper().to_dict())
     first = manager.submit_request("fixture", request, identity="checkpoint-report")
     first = wait_job(manager, first.id)
     assert first.status == "succeeded_with_warnings"
-    assert first.report_progress["chunks_done"] == 1 and first.report_progress["resumable"]
+    assert first.report_progress["chunks_done"] == completed_chunks and first.report_progress["resumable"]
     old_report = next(root.glob("*/reports/*/report.md"))
+    assert read_json(old_report.with_name("metadata.json"))["report_quality"] == "abstract"
     old_content = old_report.read_bytes()
     identifier = first.id
     stop(manager)
@@ -126,7 +128,7 @@ def test_fallback_after_restart_resumes_remaining_chunks_and_preserves_old_repor
         child = manager.retry(identifier, "alpha")
         recovered = wait_job(manager, child.id)
         assert recovered.status == "succeeded"
-        assert clients.llm.chat.call_count == 3  # two remaining chunks plus sole Stage 2 rewrite
+        assert clients.llm.chat.call_count == (3 - completed_chunks) + 1
         assert clients.arxiv.download_pdf.call_count == clients.parser.parse.call_count == 1
         assert recovered.report_progress == {"parsed": True, "chunks_done": 3, "chunks_total": 3,
                                              "report_ready": True, "resumable": False}

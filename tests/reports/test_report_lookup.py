@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import pytest
 
 from paperloom.reports.report_store import matching_report
+from paperloom.reports import report_store
+from paperloom.reports.comparison import comparison_choices
 from paperloom.utils import write_json
 from paperloom.web.web_catalog import report_library, preferred_report_index, grouped_report_library
 
@@ -34,6 +36,44 @@ def test_web_evidence_and_overview_keep_their_own_tie_breakers(tmp_path):
     assert preferred_report_index(reports, "alpha")[("2609.00001", 2)]["report_path"] == generated_later / "report.html"
     assert matching_report(tmp_path, "alpha", paper) == edited_later / "report.md"
     assert grouped_report_library(reports)[0]["report_path"] == edited_later / "report.html"
+
+
+def test_material_lookup_reads_metadata_once_and_rechecks_markdown(tmp_path, monkeypatch):
+    first = add_report(tmp_path, "first", mtime=1000)
+    later = add_report(tmp_path, "later", mtime=2000)
+    paper = {"arxiv_id": "2609.00001", "version": 2}
+    reads = []
+    original = report_store.read_json
+    def counted(path, default):
+        reads.append(path)
+        return original(path, default)
+    monkeypatch.setattr(report_store, "read_json", counted)
+    lookup = report_store.ReportLookup(report_store.iter_report_records(tmp_path), "alpha")
+    assert not reads
+    assert lookup.markdown(paper) == later / "report.md"
+    (later / "report.md").unlink()
+    assert lookup.markdown(paper) == first / "report.md"
+    assert lookup.markdown(paper | {"version": 1}) is None
+    assert len(reads) == 2
+
+
+def test_comparison_choices_read_metadata_once_and_keep_catalog_quality(tmp_path, monkeypatch):
+    add_report(tmp_path, "local", quality="abstract")
+    add_report(tmp_path, "best", quality="full")
+    add_report(tmp_path, "other-direction", profile="beta", version=3)
+    add_report(tmp_path, "markdown-only", version=4, html=False)
+    add_report(tmp_path, "legacy", profile=None, version=4)
+    add_report(tmp_path, "broken-revision", version=[], html=False)
+    reads = []
+    original = report_store.read_json
+    def counted(path, default):
+        reads.append(path)
+        return original(path, default)
+    monkeypatch.setattr(report_store, "read_json", counted)
+    choices = comparison_choices(tmp_path, "alpha")
+    assert [(c["key"], c["quality"]) for c in choices] == [
+        ("2609.00001v2", "full"), ("2609.00001v4", "metadata")]
+    assert len(set(reads)) == len(reads) == 6
 
 
 @pytest.mark.parametrize("profile", [None, "", "alpha"])
