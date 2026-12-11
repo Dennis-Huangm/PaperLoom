@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from ..config import AppConfig
-from ..papers.paper_data import base_id
 from ..runtime.model_access.llm import LLMClient
+from ..runtime.model_access.paper_batches import BatchPaperIds, paper_prompt_batches
 from ..utils import extract_json_object, normalize_space, read_json, write_json
 from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
 from ..reports.report_store import (
@@ -146,51 +146,6 @@ def _paper_localization_block(paper: dict[str, Any]) -> str:
     )
 
 
-def _localization_batches(
-    papers: list[dict[str, Any]],
-    *,
-    overhead_chars: int,
-    max_papers: int,
-    max_chars: int,
-) -> list[list[tuple[dict[str, Any], str]]]:
-    budget = max(4000, max_chars - overhead_chars)
-    batches: list[list[tuple[dict[str, Any], str]]] = []
-    current: list[tuple[dict[str, Any], str]] = []
-    size = 0
-    for paper in papers:
-        block = _paper_localization_block(paper)
-        block_len = len(block) + (2 if current else 0)
-        if current and (len(current) >= max_papers or size + block_len > budget):
-            batches.append(current)
-            current = []
-            size = 0
-            block_len = len(block)
-        current.append((paper, block))
-        size += block_len
-    if current:
-        batches.append(current)
-    return batches
-
-
-def _resolve_batch_paper_id(
-    raw_id: Any,
-    expected_ids: set[str],
-    unique_base_ids: dict[str, str],
-) -> str:
-    candidate = str(raw_id or "").strip()
-    if not candidate:
-        return ""
-    if candidate in expected_ids:
-        return candidate
-    stripped = re.sub(r"(?i)^arxiv:\s*", "", candidate).strip()
-    if stripped in expected_ids:
-        return stripped
-    canonical = base_id(stripped)
-    if canonical in expected_ids:
-        return canonical
-    return unique_base_ids.get(canonical, "")
-
-
 def _request_localization_batch(
     llm: LLMClient,
     header: str,
@@ -207,22 +162,16 @@ def _request_localization_batch(
     rows = payload.get("papers") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ValueError("模型未返回有效摘要列表")
-    expected_ids = {
+    batch_ids = BatchPaperIds(
         str(paper.get("arxiv_id") or "")
         for paper, _ in batch
         if paper.get("arxiv_id")
-    }
-    base_counts: dict[str, list[str]] = {}
-    for aid in expected_ids:
-        base_counts.setdefault(base_id(aid), []).append(aid)
-    unique_base_ids = {
-        key: values[0] for key, values in base_counts.items() if len(values) == 1
-    }
+    )
     parsed: dict[str, dict[str, str]] = {}
     for item in rows:
         if not isinstance(item, dict):
             continue
-        matched_id = _resolve_batch_paper_id(item.get("id"), expected_ids, unique_base_ids)
+        matched_id = batch_ids.match(str(item.get("id") or ""))
         if not matched_id:
             continue
         abstract_zh = _clip(
@@ -306,8 +255,8 @@ def localize_abstracts(
             batch_errors: list[Exception] = []
             errored_ids: set[str] = set()
             try:
-                batches = _localization_batches(
-                    llm_missing,
+                batches = paper_prompt_batches(
+                    llm_missing, _paper_localization_block,
                     overhead_chars=overhead,
                     max_papers=_LOCALIZE_BATCH_MAX_PAPERS,
                     max_chars=_LOCALIZE_BATCH_MAX_CHARS,
@@ -336,8 +285,8 @@ def localize_abstracts(
                 ]
                 if omitted:
                     task_subprogress(f"正在补齐遗漏的 {len(omitted)} 篇中文摘要…", 92)
-                    for retry_batch in _localization_batches(
-                        omitted,
+                    for retry_batch in paper_prompt_batches(
+                        omitted, _paper_localization_block,
                         overhead_chars=overhead,
                         max_papers=_LOCALIZE_RETRY_MAX_PAPERS,
                         max_chars=_LOCALIZE_RETRY_MAX_CHARS,

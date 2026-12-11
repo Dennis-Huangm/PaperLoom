@@ -22,6 +22,18 @@ def _map_reports(session, transform):
     return mapped
 
 
+def read_session_history(path: Path):
+    """Read visible history fields without expanding snapshots in past messages."""
+    session = read_json(path, {})
+    session.pop('report_texts', None)
+    # Top-level fields are returned in the history list. Messages are searched
+    # for visible conversation text and then discarded by the caller.
+    session.pop('report', None)
+    for ref in session.get('references', []):
+        ref.pop('report', None)
+    return session
+
+
 def read_session(path: Path, default=None):
     session = read_json(path, default)
     if session is None or 'report_texts' not in session:

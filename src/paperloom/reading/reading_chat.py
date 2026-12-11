@@ -16,7 +16,7 @@ from ..reports.report_store import explicit_report
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
 from ..utils import read_json
-from .session_storage import read_session, write_session
+from .session_storage import read_session, read_session_history, write_session
 from .reading_sources import ReferencedSources
 from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
@@ -220,9 +220,9 @@ class ReadingService:
 
     def list(self, aid='', q='', *, include_empty=True, mode=''):
         with self.lock:
-            values = [read_session(path, {}) for path in self.folder.glob('*.json')]
             results = []
-            for row in values:
+            for path in self.folder.glob('*.json'):
+                row = read_session_history(path)
                 if not include_empty and not row.get('messages'):
                     continue
                 if mode and row.get('mode', 'report') != mode:

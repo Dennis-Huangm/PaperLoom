@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from typing import Any
 
-from ..papers.paper_data import base_id
+from ..runtime.model_access.paper_batches import BatchPaperIds
 from ..profiles.profile_plan import HARD_KINDS
 from .arxiv_categories import ARXIV_CATEGORIES
 from .ranker import finish_explanation
@@ -33,30 +32,10 @@ def _evaluation_batches(papers, character_budget, max_papers=_EVALUATION_BATCH_M
         yield batch
 
 
-def _resolve_judgment_id(raw_id: Any, ids: set[str], unique_base_ids: dict[str, str]) -> str:
-    if not isinstance(raw_id, str):
-        return ""
-    candidate = raw_id.strip()
-    if not candidate:
-        return ""
-    if candidate in ids:
-        return candidate
-    stripped = re.sub(r"(?i)^arxiv:\s*", "", candidate).strip()
-    if stripped in ids:
-        return stripped
-    canonical = base_id(stripped)
-    if canonical in ids:
-        return canonical
-    return unique_base_ids.get(canonical, "")
-
-
 def _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
     task_checkpoint()
     ids = {p["id"] for p in batch}
-    base_counts: dict[str, list[str]] = {}
-    for aid in ids:
-        base_counts.setdefault(base_id(aid), []).append(aid)
-    unique_base_ids = {key: values[0] for key, values in base_counts.items() if len(values) == 1}
+    batch_ids = BatchPaperIds(ids)
     prompt = instructions + json.dumps({**request, "papers": batch}, ensure_ascii=False)
     try:
         payload = extract_json_object(llm.chat("你是严谨的研究方向筛选助手。", prompt, json_mode=True))
@@ -64,9 +43,9 @@ def _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
         if not isinstance(rows, list):
             raise ValueError("模型未返回有效论文判断")
         for item in rows:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
                 continue
-            matched_id = _resolve_judgment_id(item.get("id"), ids, unique_base_ids)
+            matched_id = batch_ids.match(item["id"])
             if matched_id:
                 if matched_id in by_id:
                     by_id[matched_id] = {}  # Contradictory duplicates must not pass constraints.

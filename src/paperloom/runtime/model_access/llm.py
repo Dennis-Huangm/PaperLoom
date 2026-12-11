@@ -25,11 +25,11 @@ from pydantic import ValidationError
 
 from ...config import LLMConfig
 from ...papers.models import Paper
-from ...papers.paper_data import base_id
 from ...utils import env, extract_json_object, normalize_space
 from ..jobs.task_runtime import task_checkpoint, task_subprogress
 from .model_budget import current_model_budget
 from .model_connection import connection_address, verify_report_connection
+from .paper_batches import BatchPaperIds, paper_prompt_batches
 
 
 logger = logging.getLogger(__name__)
@@ -338,51 +338,6 @@ def _rerank_paper_block(paper: Paper) -> str:
     )
 
 
-def _rerank_batches(
-    papers: list[Paper],
-    *,
-    overhead_chars: int,
-    max_papers: int,
-    max_chars: int,
-) -> list[list[tuple[Paper, str]]]:
-    budget = max(4000, max_chars - overhead_chars)
-    batches: list[list[tuple[Paper, str]]] = []
-    current: list[tuple[Paper, str]] = []
-    size = 0
-    for paper in papers:
-        block = _rerank_paper_block(paper)
-        block_len = len(block) + (2 if current else 0)
-        if current and (len(current) >= max_papers or size + block_len > budget):
-            batches.append(current)
-            current = []
-            size = 0
-            block_len = len(block)
-        current.append((paper, block))
-        size += block_len
-    if current:
-        batches.append(current)
-    return batches
-
-
-def _resolve_rerank_paper_id(
-    raw_id: Any,
-    expected_ids: set[str],
-    unique_base_ids: dict[str, str],
-) -> str:
-    candidate = str(raw_id or "").strip()
-    if not candidate:
-        return ""
-    if candidate in expected_ids:
-        return candidate
-    stripped = re.sub(r"(?i)^arxiv:\s*", "", candidate).strip()
-    if stripped in expected_ids:
-        return stripped
-    canonical = base_id(stripped)
-    if canonical in expected_ids:
-        return canonical
-    return unique_base_ids.get(canonical, "")
-
-
 def _apply_rerank_batch(
     llm: Any,
     header: str,
@@ -397,18 +352,12 @@ def _apply_rerank_batch(
     if not isinstance(rows, list):
         raise ValueError("模型未返回有效评分列表")
     by_id = {paper.arxiv_id: paper for paper, _ in batch}
-    expected_ids = set(by_id)
-    base_counts: dict[str, list[str]] = {}
-    for aid in expected_ids:
-        base_counts.setdefault(base_id(aid), []).append(aid)
-    unique_base_ids = {
-        key: values[0] for key, values in base_counts.items() if len(values) == 1
-    }
+    batch_ids = BatchPaperIds(by_id)
     scored: set[str] = set()
     for item in rows:
         if not isinstance(item, dict):
             continue
-        matched_id = _resolve_rerank_paper_id(item.get("id"), expected_ids, unique_base_ids)
+        matched_id = batch_ids.match(str(item.get("id") or ""))
         paper = by_id.get(matched_id)
         if not paper:
             continue
@@ -786,8 +735,8 @@ class LLMClient:
         scored_ids: set[str] = set()
         omitted_candidates: list[Paper] = []
         errors: list[Exception] = []
-        batches = _rerank_batches(
-            papers,
+        batches = paper_prompt_batches(
+            papers, _rerank_paper_block,
             overhead_chars=overhead,
             max_papers=_RERANK_BATCH_MAX_PAPERS,
             max_chars=_RERANK_BATCH_MAX_CHARS,
@@ -809,8 +758,8 @@ class LLMClient:
                 errors.append(exc)
         if omitted_candidates:
             task_subprogress(f"正在补齐模型漏评的 {len(omitted_candidates)} 篇候选…", 90)
-            for retry_batch in _rerank_batches(
-                omitted_candidates,
+            for retry_batch in paper_prompt_batches(
+                omitted_candidates, _rerank_paper_block,
                 overhead_chars=overhead,
                 max_papers=_RERANK_RETRY_MAX_PAPERS,
                 max_chars=_RERANK_RETRY_MAX_CHARS,
