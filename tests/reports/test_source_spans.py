@@ -1,5 +1,4 @@
 """Source IDs survive lossy model notes without weakening legacy quote checks."""
-import json
 import re
 from types import SimpleNamespace
 
@@ -11,7 +10,7 @@ from paperloom.papers.models import Author, Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_publication import finalize_report_structure
 from paperloom.reports.report_metadata import protect_metadata
-from paperloom.sources.source_spans import source_spans, span_batches, cited_span_material
+from paperloom.sources.source_spans import source_spans, span_batches
 
 
 def test_grouped_ids_expand_but_unknown_ids_never_become_valid_sources():
@@ -90,48 +89,6 @@ def test_numbered_subheading_is_not_a_result_but_unsupported_calculation_is():
     _, evidence = attach_citations(f'## 关键结果\n\n### 2. 结果\nMSE 8526 [[证据ID:{key}]]\n\n比例 13.9% [[证据ID:{key}]]',
                                   parsed, pdf_available=True, full_report=True)
     assert 'numeric_audit' not in evidence and 'publication_gate' not in evidence
-
-
-def test_synthesis_restores_literal_text_and_bounds_selected_bank():
-    parsed = ParsedPaper('', [('Page ' + str(i) + ' hyphen-\nated text ' * 80) for i in range(100)])
-    spans = source_spans(parsed)
-    notes = [' '.join(f'[[证据ID:{key}]]' for key in spans) + ' [[证据ID:invented]]']
-    cleaned, material = cited_span_material(notes, spans)
-    selected = json.loads(material)
-    assert sum(len(s['text']) for s in selected) <= 32000
-    assert '[[证据ID:invented]]' not in cleaned[0]
-    assert 'hyphen-\nated' in selected[0]['text']
-    assert all(s['text'] == spans[s['id']]['quote'] for s in selected)
-
-
-def test_synthesis_budget_keeps_late_notes_and_their_formula_sources():
-    pages = [('Page ' + str(i) + ' original evidence ' * 100) for i in range(40)]
-    spans = source_spans(ParsedPaper('', pages))
-    keys = list(spans)
-    early = ' '.join(f'[[证据ID:{k}]]' for k in keys[:100])
-    late = ' '.join(f'[[证据ID:{k}]]' for k in keys[100:])
-    formula_key = keys[-1]
-    late += '\n\n' + r'\[rMSE = \sqrt{1-x}\]' + f'\n[[证据ID:{formula_key}]]'
-    cleaned, material = cited_span_material([early, late], spans)
-    selected = {s['id']: s['text'] for s in json.loads(material)}
-    assert formula_key in selected
-    assert any(k in selected for k in keys[:100])
-    assert any(k in selected for k in keys[100:-1])
-    assert sum(map(len, selected.values())) <= 32000
-    assert {m[1] for note in cleaned for m in re.finditer(r'\[\[证据ID:([^]]+)\]\]', note)} == set(selected)
-
-
-def test_formula_priority_does_not_promote_unknown_ids_or_execute_source_text():
-    spans = source_spans(ParsedPaper('', ['Literal source ' * 40]))
-    cleaned, material = cited_span_material([r'\[x=1\] [[证据ID:invented]]'], spans)
-    assert json.loads(material) == [] and '[[证据ID:' not in cleaned[0]
-
-
-def test_long_first_page_cannot_crowd_out_table_on_next_page_of_same_note():
-    spans = source_spans(ParsedPaper('', ['Early prose ' * 8000, 'Table results ' * 40]))
-    notes = [' '.join(f'[[证据ID:{k}]]' for k in spans)]
-    _, material = cited_span_material(notes, spans)
-    assert {spans[s['id']]['page'] for s in json.loads(material)} == {1, 2}
 
 
 @pytest.mark.parametrize('marker', ['[[证据ID:{key}]]', '[{key}]'])

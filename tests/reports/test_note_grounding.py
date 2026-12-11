@@ -1,5 +1,4 @@
 """Ground legacy chunk quotations before the final model rewrites a report."""
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +7,7 @@ from paperloom.config import LLMConfig
 from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper, Paper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
-from paperloom.sources.source_spans import ID_TOKEN, source_spans, ground_note_quotes, exact_span, cited_span_material
+from paperloom.sources.source_spans import ID_TOKEN, SourceMaterial, source_spans, ground_note_quotes, exact_span
 
 
 QUOTE = 'Model A test accuracy is 91.2% on the held-out benchmark.'
@@ -69,18 +68,16 @@ def test_precise_ids_invalidated_by_source_changes_bounds_and_availability():
         assert evidence['rejected_citations'] == 1 and not evidence['citations']
 
 
-def test_grounded_quotes_share_existing_budget_and_do_not_lose_late_formula():
+def test_early_and_late_quotes_bind_to_their_pages_and_preserve_formula():
     pages = [f'Page {i}: ' + ('Source words ' * 35) for i in range(100)]
-    parsed = ParsedPaper('', pages)
-    notes = [f'[[证据:{p}]]' for p in pages]
-    notes[-1] = r'\[x=\sqrt{1-y}\]' + '\n' + notes[-1]
-    grounded, bank, stats = ground_note_quotes(notes, parsed, source_spans(parsed))
-    cleaned, material = cited_span_material(grounded, bank)
-    selected = json.loads(material)
-    assert stats['quotes_grounded'] == 100
-    assert sum(len(s['text']) for s in selected) <= 32000
-    assert any(bank[s['id']]['page'] == 100 for s in selected)
-    assert {m[1] for n in cleaned for m in ID_TOKEN.finditer(n)} == {s['id'] for s in selected}
+    parsed = ParsedPaper('\n'.join(pages), pages)
+    formula = r'\[x=\sqrt{1-y}\]'
+    note = f'[[证据:{pages[0]}]]\n\n{formula} [[证据:{pages[-1]}]] [[证据ID:invented]]'
+    grounded = SourceMaterial.build(parsed).resolve_citations(note)
+    report, evidence = attach_citations(grounded, parsed, pdf_available=True, full_report=True)
+    assert evidence['cited_pages'] == [1, 100]
+    assert evidence['rejected_citations'] == 1
+    assert report.strip() == f'[1](paper.pdf#page=1)\n\n{formula} [2](paper.pdf#page=100)'
 
 
 def test_auto_generation_promotes_chunk_quotes_without_an_extra_model_call():

@@ -1,5 +1,6 @@
 from paperloom.papers.models import ParsedPaper
-from paperloom.sources.source_spans import cited_span_material, source_table_inventory
+from paperloom.reports.report_citations import attach_citations
+from paperloom.sources.source_spans import source_table_inventory
 from paperloom.reports.tables import ReportTables
 
 
@@ -13,20 +14,19 @@ def test_malformed_reference_with_nested_brackets_and_pipes_cannot_erase_table()
     note = ('### Table 5: Error rates\n\n| method | error | 原文依据 |\n|---|---|---|\n'
             '| VGG [41] | 7.32 | [[证据ID:逐字复制:VGG [41] | 7.32]] |\n'
             '| ResNet | 3.57 | [[证据ID:unknown]] |')
-    cleaned, _ = cited_span_material([note], {})
-    catalogue = ReportTables.from_notes(cleaned, [])
+    catalogue = ReportTables.from_notes([note], [])
     assert len(catalogue.tables) == 1
     rows = catalogue.tables[0].variants[0].rows
     assert [r.cells[:2] for r in rows] == [('VGG [41]', '7.32'), ('ResNet', '3.57')]
-    assert '[[证据ID:' not in cleaned[0]
+    rendered, _ = attach_citations(catalogue.render('## Results'), None, pdf_available=False, full_report=True)
+    assert '| VGG [41] | 7.32 |' in rendered and '| ResNet | 3.57 |' in rendered
+    assert '[[证据ID:' not in rendered
 
 
 def test_unclosed_reference_cannot_swallow_prose_before_the_next_reference():
-    from paperloom.reports.report_citations import TOKEN
     text = 'Score 91.2 [[证据ID:broken]；temperature=0.8 and gain=42 [[证据ID:unknown]]'
-    cleaned, _ = cited_span_material([text], {})
-    assert 'temperature=0.8 and gain=42' in cleaned[0]
-    assert 'temperature=0.8 and gain=42' in TOKEN.sub('', text)
+    cleaned, _ = attach_citations(text, None, pdf_available=False, full_report=True)
+    assert cleaned == text.removesuffix('[[证据ID:unknown]]')
 
 
 def test_explicit_wide_and_long_dataset_axes_have_one_lossless_matrix():

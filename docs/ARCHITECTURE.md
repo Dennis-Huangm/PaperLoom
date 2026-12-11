@@ -325,13 +325,11 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   Legacy free-text quotes still require a unique page. Accepted ID citations
   store offsets and the full text digest; new comparison snapshots carry these
   fields forward. Neither mechanism validates semantic entailment.
-- Analysis retains parser text and distributes a separate page-text span bank
-  across bounded calls. Notes may promote only IDs supplied to that call.
-  Synthesis restores cited source text with a 32k raw-character budget; unknown
-  or over-budget IDs become explicit unavailable-evidence notes. This adds
-  input material and can add chunk calls. `ReportGenerator.analysis_inputs()`
-  is the shared call plan used by generation and real-evaluation request bounds.
-  Prompts and therefore checkpoint signatures include the source-ID material.
+- `SourceMaterial.build` prepares the extraction shards and their inline page
+  anchors. Report synthesis expands the returned anchors before assembling the
+  fact dossier. The writing stage receives the dossier and frozen table
+  information. The local quality evaluator uses `ReportGenerator.analysis_inputs()`
+  to estimate its request count from the number of shards.
 - `reports/report_metadata.py` replaces model front-matter tables with structured title,
   author, revision, category and publication fields. Paper-snapshot author names
   take precedence over metadata-provider spelling. Separate model institution
@@ -656,10 +654,9 @@ against the current physical page snapshot before final synthesis. Exact unique
 locations become Q1 range IDs with the existing whole-page-text digest, page,
 and character offsets. Fixed S1 windows are unchanged. NFKC/whitespace changes
 are allowed; fuzzy matching, punctuation repair and cross-page joining are not.
-Ambiguous or unmatched notes keep an explicit unavailable-evidence marker.
-Precise ranges and fixed windows share the same 32k synthesis budget and formula/
-page allocation. The final prompt requests IDs instead of requiring retyped
-quotations. Chunk prompts and cached raw responses are unchanged.
+When an excerpt is ambiguous or missing, grounding drops its marker and keeps
+the surrounding prose. The writing prompt asks the model to retain the IDs
+from the fact dossier. Publication resolves them against the original pages.
 
 `reports/report_citations.py` binds a Q1 range to its PDF page after
 `sources/source_spans.py` verifies the digest, offsets and length. Accepted
