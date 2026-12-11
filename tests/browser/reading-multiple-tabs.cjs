@@ -45,6 +45,26 @@ const assert = require('node:assert/strict');
       await next.waitForFunction(()=>!document.querySelector('#report-reading [type=submit]').disabled);
     }));
     assert.equal((await home.reload({timeout:8000})).status(),200);
+    // Drive the shipped short-polling path through a live revision and its compact response.
+    const streamPage=await context.newPage();
+    await streamPage.route(/\/api\/reading\/sessions\/[a-f0-9]{32}(\?.*)?$/, async route=>{
+      const request=route.request();
+      if(request.method()!=='GET')return route.continue();
+      const url=new URL(request.url());
+      const answer={id:'answer',role:'assistant',status:'running',text:'first',html:'<p>first</p>'};
+      if(url.searchParams.get('view_revision')==='browser-fixture'){
+        return route.fulfill({json:{view_revision:'browser-fixture',updated_at:'2099-01-01T00:00:01Z',
+          answer_update:{...answer,text:'second delta',html:'<p>second delta</p>'}}});
+      }
+      const original=await route.fetch();
+      const session=await original.json();
+      return route.fulfill({json:{...session,view_revision:'browser-fixture',updated_at:'2099-01-01T00:00:00Z',
+        messages:[{id:'question',role:'user',status:'completed',text:'preserved question'},answer]}});
+    });
+    await streamPage.goto(base+'/artifacts/2026-10-03/reports/paper-0/report.html');
+    await streamPage.locator('.reading-open').click();
+    await streamPage.getByText('second delta',{exact:true}).waitFor();
+    assert.equal(await streamPage.getByText('preserved question',{exact:true}).count(),1);
     assert.deepEqual(errors,[]);
     console.log('PASS twenty tabs including ten simultaneous navigations, open docks, homepage, pause/resume and cross-tab deletion');
   } finally {await browser.close();}

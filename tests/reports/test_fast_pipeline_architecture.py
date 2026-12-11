@@ -188,6 +188,7 @@ def test_model_gateway_streams_applies_role_policies_and_memoizes_unsupported_pa
 def test_vision_role_routes_to_figure_model_preset_and_caps_max_tokens(monkeypatch, tmp_path: Path) -> None:
     calls: list[tuple[str, dict]] = []
     clients: list[OpenAI] = []
+    finish = "stop"
 
     def make_client(**kwargs):
         base = str(kwargs.get("base_url", ""))
@@ -195,7 +196,7 @@ def test_vision_role_routes_to_figure_model_preset_and_caps_max_tokens(monkeypat
         def transport(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             calls.append((base, body))
-            return _sse_reply("- **一句话看懂**：结构图。", completion_tokens=88)
+            return _sse_reply("- **一句话看懂**：结构图。", finish=finish, completion_tokens=88)
 
         c = OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
         clients.append(c)
@@ -225,6 +226,9 @@ def test_vision_role_routes_to_figure_model_preset_and_caps_max_tokens(monkeypat
         assert calls[0][1]["stream"] is True
         finished = [e for e in events if e["event"] == "finished"][-1]
         assert finished["completion_tokens"] == 88 and finished["role"] == "vision"
+        finish = "length"
+        with pytest.raises(ReportOutputError, match="达到输出上限"):
+            llm.complete(ModelRequest(role="vision", system="sys", user="describe", image_path=img))
     finally:
         for c in clients:
             c.close()
@@ -459,6 +463,36 @@ def test_changing_figure_model_preset_invalidates_only_vision_checkpoints(tmp_pa
     assert r_ext.from_cache is True
     assert calls == [("vision", "vis-b")]
     assert "vis-b" in fig.explanation
+
+
+@pytest.mark.parametrize("text_finish", ["stop", "length"])
+def test_truncated_figure_reading_is_rejected_live_and_on_resume(tmp_path: Path, text_finish: str) -> None:
+    paper = Paper.from_dict({"arxiv_id": "2610.39352", "title": "Fast Paper"})
+    image = tmp_path / "figure.png"
+    image.write_bytes(b"image")
+    figure = FigureCandidate(path=image, page=1, caption="Figure 1: Results", role="experiment")
+    config = AppConfig(output_dir=str(tmp_path / "run"))
+    checkpoint = ReportCheckpoint(config.output_dir, config, paper)
+    inner = Mock()
+    inner.endpoint_identity.return_value = "same-endpoint"
+    gateway = CachedModelGateway(inner, checkpoint)
+    inner.complete.return_value = ModelResponse("视觉解读", "stop")
+    read_figure(0, paper, figure, None, gateway)
+
+    # Simulate a checkpoint produced by the older visual acceptance rule.
+    cached = checkpoint.root / "figure-0.json"
+    record = json.loads(cached.read_text(encoding="utf-8"))
+    record["finish_reason"] = "length"
+    cached.write_text(json.dumps(record), encoding="utf-8")
+    inner.complete.reset_mock()
+    inner.complete.side_effect = [ModelResponse("截断的解读", "length"), ModelResponse("文字解读", text_finish)]
+    figure.explanation = ""
+    read_figure(0, paper, figure, None, gateway)
+    assert [call.args[0].role for call in inner.complete.call_args_list] == ["vision", "extraction"]
+    assert figure.explanation == ("文字解读" if text_finish == "stop" else "")
+    assert figure.caption == "Figure 1: Results"
+    assert json.loads(cached.read_text(encoding="utf-8")) == record
+    assert (checkpoint.root / "figure-0-text.json").exists() == (text_finish == "stop")
 
 
 def test_parallel_prefetch_overlaps_verifier_pdf_and_html(tmp_path: Path) -> None:

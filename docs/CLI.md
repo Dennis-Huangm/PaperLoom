@@ -119,10 +119,13 @@ paperloom sync 2407.05600 --target-version 3 --retry
 
 ```bash
 paperloom backup create --reports --pdfs
+paperloom backup create --reading-sessions --pdfs
 paperloom backup preview "backups/your-backup.zip" --name research-copy --mode keep
 paperloom backup restore "backups/your-backup.zip" --name research-copy --mode keep --token "预览返回的token"
 paperloom backup reconcile
 ```
+
+`--reading-sessions` 包含阅读问答、每轮引用和报告正文快照。配合 `--pdfs` 可带上阅读原文缓存，配合 `--reports` 可在恢复后继续围绕原报告提问。
 
 备份默认不含 `.env`，仅在明确需要时使用 `--secrets`，此时归档包含明文凭据。恢复写入 `restored/<name>/`，不覆盖当前应用目录；目标或归档变化后，原预览 token 失效，需要重新预览。恢复副本的自动调度始终暂停。
 

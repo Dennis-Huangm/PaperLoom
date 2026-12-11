@@ -1,6 +1,7 @@
 """Version-bound reading conversations, independent of report lifecycle."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ from ..reports.report_store import explicit_report
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
 from ..utils import read_json
-from .session_storage import read_session, read_session_history, write_session
+from .session_storage import discard_progress, display_history, read_session, read_session_history, write_answer_progress, write_session
 from .reading_sources import ReferencedSources
 from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
@@ -37,8 +38,45 @@ class _RenderedAnswer(NamedTuple):
     citations: list[dict]
 
 
+class _ActiveTurn(NamedTuple):
+    revision: str
+    answer: dict
+    history: dict
+    report_ids: tuple[str, ...]
+    pdf_names: tuple[str, ...]
+
+    @classmethod
+    def from_session(cls, revision, session):
+        history = deepcopy(display_history(session))
+        report_ids = set()
+        pdf_names = set()
+        for entry in [history, *history['messages']]:
+            report_ids.update(ref['report_id'] for ref in entry.get('references', []))
+            if entry.get('report'):
+                report_ids.add(entry['report']['id'])
+            if entry.get('role') != 'assistant':
+                continue
+            for evidence in registered_evidence(entry).values():
+                if evidence.get('kind') != 'external':
+                    pdf_names.add(f"{evidence['source_id']}.pdf")
+        return cls(revision, deepcopy(session['messages'][-1]), history,
+                   tuple(sorted(report_ids)), tuple(sorted(pdf_names)))
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _record_answer_time(message, now):
+    if message.get('status') == 'running':
+        message.setdefault('started_at', now)
+        message['progress_at'] = now
+    if message.get('started_at'):
+        if message.get('status') not in {'queued', 'running'}:
+            message.setdefault('finished_at', now)
+        end = message.get('finished_at') or now
+        message['elapsed_seconds'] = max(0, (datetime.fromisoformat(end) -
+            datetime.fromisoformat(message['started_at'])).total_seconds())
 
 
 def history_search(row, query):
@@ -86,6 +124,7 @@ class ReadingService:
         self.folder = root / '.reading'
         self.folder.mkdir(exist_ok=True)
         self.lock = threading.RLock()
+        self._active: dict[str, _ActiveTurn] = {}
         self.listeners: dict[str, set[Callable[[], None]]] = {}
         for path in self.folder.glob('*.json'):
             value = read_session(path, {})
@@ -132,29 +171,32 @@ class ReadingService:
         with self.lock:
             now = timestamp()
             for message in value.get('messages', []):
-                if message.get('role') != 'assistant':
-                    continue
-                if message.get('status') == 'running':
-                    message.setdefault('started_at', now)
-                    message['progress_at'] = now
-                if message.get('started_at'):
-                    if message.get('status') not in {'queued', 'running'}:
-                        message.setdefault('finished_at', now)
-                    end = message.get('finished_at') or now
-                    message['elapsed_seconds'] = max(0, (datetime.fromisoformat(end) -
-                        datetime.fromisoformat(message['started_at'])).total_seconds())
+                if message.get('role') == 'assistant':
+                    _record_answer_time(message, now)
             value['updated_at'] = now
-            write_session(self.path(value['id']), value)
-            for notify in tuple(self.listeners.get(value['id'], ())):
-                try:
-                    notify()
-                except RuntimeError:
-                    pass
+            sid = value['id']
+            revision = write_session(self.path(sid), value)
+            if revision:
+                self._active[sid] = _ActiveTurn.from_session(revision, value)
+            else:
+                self._active.pop(sid, None)
+            self._notify(sid)
+
+    def _notify(self, sid):
+        for notify in tuple(self.listeners.get(sid, ())):
+            try:
+                notify()
+            except RuntimeError:
+                pass
 
     def subscribe(self, sid, notify):
         with self.lock:
-            self.get(sid)
+            self.require_session(sid)
             self.listeners.setdefault(sid, set()).add(notify)
+
+    def require_session(self, sid):
+        if not self.path(sid).is_file():
+            raise LookupError('阅读会话不存在')
 
     def unsubscribe(self, sid, notify):
         with self.lock:
@@ -164,12 +206,46 @@ class ReadingService:
                 self.listeners.pop(sid, None)
 
     def present(self, sid, *, render_cache=None):
+        return self.poll(sid, render_cache=render_cache)
+
+    def poll(self, sid, revision=None, *, render_cache=None):
+        """Return an answer delta only when the caller still holds the same visible history."""
+        with self.lock:
+            active = self._active.get(sid)
+            if active is None:
+                value = self.get(sid)
+        if active is None:
+            return self._render_view(value, render_cache, {}, {})
+        report_cache = {}
+        sources = {name: (self.folder / 'sources' / name).exists() for name in active.pdf_names}
+        states = []
+        for rid in active.report_ids:
+            record = self.materials.lookup(rid, report_cache)
+            paper = record.paper if record and isinstance(record.paper, dict) else {}
+            states.append((record is not None, paper.get('arxiv_id'), paper.get('version'),
+                           bool(record and record.markdown_path.is_file())))
+        updated_at = active.answer.get('progress_at', active.history['updated_at'])
+        # Legacy sessions without explicit references discover their paper via the catalog.
+        token = None
+        if 'references' in active.history:
+            token = hashlib.sha256(json.dumps([active.revision, states, sources]).encode()).hexdigest()
+        if token and token == revision:
+            delta = {'references': [], 'messages': [deepcopy(active.answer)]}
+            answer, = self._render_view(delta, render_cache, report_cache, sources, partial=True)['messages']
+            return {'view_revision': token, 'answer_update': answer, 'updated_at': updated_at}
+        value = deepcopy(active.history)
+        value['messages'].append(deepcopy(active.answer))
+        value['updated_at'] = updated_at
+        if token:
+            value['view_revision'] = token
+        return self._render_view(value, render_cache, report_cache, sources)
+
+    def _render_view(self, value, render_cache, report_cache, source_available, *, partial=False):
         from ..reports.markdown_rendering import ReportRenderError
         from ..reports.render import markdown_with_math
-        value = self.get(sid)
-        report_cache = {}
-        source_available = {}
-        if render_cache is not None:
+        if value.get('report'):
+            value['report'].pop('text', None)
+        if render_cache is not None and not partial:
             for removed in render_cache.keys() - {m.get('id') for m in value['messages']}:
                 del render_cache[removed]
         references = self.materials.references(value, report_cache=report_cache)
@@ -241,6 +317,31 @@ class ReadingService:
                 render_cache[mid] = _RenderedAnswer(render_inputs, message['html'], message['citations'])
         return value
 
+    def events(self, sid):
+        """Project one initial snapshot, then only the affected messages for this subscriber."""
+        previous = None
+        revision = None
+        fields = {}
+        render_cache = {}
+        while True:
+            value = self.poll(sid, revision, render_cache=render_cache)
+            if 'answer_update' in value:
+                answer = value['answer_update']
+                changed = [] if previous[answer['id']] == answer else [answer]
+                previous[answer['id']] = answer
+                yield 'update', {**fields, 'updated_at': value['updated_at'], 'messages': changed}
+                continue
+            revision = value.get('view_revision')
+            current = {m['id']: m for m in value['messages']}
+            fields = {k: v for k, v in value.items() if k != 'messages'}
+            if previous is None or list(current) != list(previous):
+                event, payload = 'snapshot', value
+            else:
+                event = 'update'
+                payload = {**fields, 'messages': [m for mid, m in current.items() if previous.get(mid) != m]}
+            previous = current
+            yield event, payload
+
     def list(self, aid='', q='', *, include_empty=True, mode=''):
         with self.lock:
             results = []
@@ -289,7 +390,7 @@ class ReadingService:
                     value = self.get(existing['id'])
                     value['references'] = references
                     self.save(value)
-                    return value
+                    return self.present(existing['id'])
             value = {'format': 2, 'id': uuid.uuid4().hex, 'paper': paper, 'mode': mode,
                      'references': references, 'title': paper.get('title') or '新阅读对话',
                      'created_at': timestamp(), 'messages': []}
@@ -327,12 +428,11 @@ class ReadingService:
             return value
 
     def delete(self, sid):
-        self.stop(sid)
         with self.lock:
-            self.get(sid)
+            self.stop(sid)
             self.path(sid).unlink()
-            for notify in tuple(self.listeners.get(sid, ())):
-                notify()
+            discard_progress(self.path(sid))
+            self._notify(sid)
 
     def rollback(self, sid, mid):
         with self.lock:
@@ -348,7 +448,10 @@ class ReadingService:
                 index -= 1
             if index < 0 or value['messages'][index]['role'] != 'user':
                 raise ValueError('找不到原问题')
-            draft = deepcopy(value['messages'][index])
+            original = value['messages'][index]
+            draft = {key: original[key] for key in ('text', 'selection', 'images', 'web_enabled') if key in original}
+            if original.get('report'):
+                draft['report'] = {'id': original['report']['id']}
             archive = deepcopy(value)
             archive.update(id=uuid.uuid4().hex, archived=True, title=value['title'] + ' · 回退前归档',
                            archive_of=sid, created_at=timestamp())
@@ -421,11 +524,7 @@ class ReadingService:
                 if saved_materials is not None:
                     references = saved_materials
             materials = ([] if not references and value.get('mode') == 'workspace'
-                         else self.materials.snapshot(references))
-            # A retry retains its exact earlier materials, but only after today's
-            # report availability and version check has succeeded.
-            if saved_materials:
-                materials = deepcopy(saved_materials)
+                         else self.materials.snapshot(references, reuse_saved=saved_materials is not None))
             report = None
             if report_id:
                 report = next((r['report'] for r in materials if r['report_id'] == report_id), None)
@@ -461,13 +560,10 @@ class ReadingService:
 
     def update_answer(self, sid, mid, **fields):
         with self.lock:
-            try:
-                value = self.get(sid)
-            except LookupError:
+            active = self._active.get(sid)
+            if not active or active.answer['id'] != mid:
                 raise TaskCancelled()
-            message = next(m for m in value['messages'] if m['id'] == mid)
-            if message['status'] not in {'queued', 'running'}:
-                raise TaskCancelled()
+            message = active.answer.copy()
             if 'citations' in fields or 'evidence' in fields:
                 evidence = registered_evidence(message)
                 for item in [*fields.get('evidence', []), *fields.get('citations', [])]:
@@ -479,7 +575,15 @@ class ReadingService:
                                              streaming=message['status'] in {'queued', 'running'})
             used = set(SOURCE_MARKER.findall(normalized))
             message['citations'] = [c for cid, c in evidence.items() if cid in used]
-            self.save(value)
+            if message['status'] == 'running':
+                _record_answer_time(message, timestamp())
+                write_answer_progress(self.path(sid), active.revision, message)
+                self._active[sid] = active._replace(answer=message)
+                self._notify(sid)
+            else:
+                value = self.get(sid)
+                value['messages'][-1] = message
+                self.save(value)
 
     def generate(self, sid, mid, value, user, config, settings, model, key, url):
         from openai import OpenAI
@@ -487,11 +591,8 @@ class ReadingService:
         def checkpoint():
             task_checkpoint()
             with self.lock:
-                try:
-                    current = self.get(sid)
-                except LookupError:
-                    raise TaskCancelled()
-                if next(m for m in current['messages'] if m['id'] == mid)['status'] not in {'queued', 'running'}:
+                active = self._active.get(sid)
+                if not active or active.answer['id'] != mid:
                     raise TaskCancelled()
         try:
             update(status='running', detail='正在阅读问题')

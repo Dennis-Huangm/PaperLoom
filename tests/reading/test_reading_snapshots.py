@@ -34,6 +34,7 @@ def test_session_snapshots_survive_rewrites_restart_retry_and_rollback(config_pa
         response = client.post(f'/api/reading/sessions/{sid}/messages',
                                json={'text': 'question', 'request_id': request_id, **extra})
         response.raise_for_status()
+        assert response.json() == {'id': sid, 'request_id': request_id}
         value = wait_answer(client, sid)
         assert value['messages'][-1]['status'] == 'completed'
         return value['messages'][-2]['id']
@@ -56,12 +57,32 @@ def test_session_snapshots_survive_rewrites_restart_retry_and_rollback(config_pa
         assert seen[-1] == (new_text[:12000], len(new_text))
 
     with TestClient(create_app(config_path)) as client:
-        ask(client, sid, 'retry', retry_of=first)
+        pdf = markdown.with_name('paper.pdf')
+        pdf.write_bytes(b'replacement material')
+        read_bytes = Path.read_bytes
+
+        def guard_pdf(path):
+            assert path != pdf, 'Retry read the current PDF instead of using the saved materials'
+            return read_bytes(path)
+
+        with monkeypatch.context() as retry:
+            retry.setattr(Path, 'read_bytes', guard_pdf)
+            ask(client, sid, 'retry', retry_of=first)
         assert seen[-1] == (old_text[:12000], len(old_text))
+        assert client.post(f'/api/reading/sessions/{sid}/messages',
+                           json={'text': 'duplicate', 'request_id': 'retry'}).json() == {'id': sid, 'request_id': 'retry'}
+        assert client.patch(f'/api/reading/sessions/{sid}', json={'title': 'Renamed'}).json() == {'id': sid, 'title': 'Renamed'}
+        for response in (client.post('/api/reading/sessions', json={'report_id': rid}),
+                         client.put(f'/api/reading/sessions/{sid}/references', json={'report_ids': [rid]})):
+            response.raise_for_status()
+            assert response.json()['id'] == sid
+            assert old_text not in response.text and new_text not in response.text
         for url in ('/api/reading/sessions', f'/api/reading/sessions/{sid}'):
             payload = client.get(url).text
             assert old_text not in payload and new_text not in payload
         result = client.post(f'/api/reading/sessions/{sid}/rollback', json={'message_id': revised}).json()
+        assert result['draft']['report'] == {'id': rid}
+        assert old_text not in str(result) and new_text not in str(result)
         archive_path = path.with_name(result['archive_id'] + '.json')
         archived = archive_path.read_text(encoding='utf-8')
         assert archived.count(old_text) == archived.count(new_text) == 1

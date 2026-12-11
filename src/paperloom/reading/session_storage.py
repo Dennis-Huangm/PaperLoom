@@ -1,7 +1,29 @@
-"""Keep immutable report text once per reading session, in the session's atomic JSON file."""
+"""Atomic reading sessions with deduplicated report snapshots and durable in-flight answers."""
 from pathlib import Path
+from uuid import uuid4
+import json
 
 from ..utils import read_json, write_json
+
+
+_MAX_MERGE_BYTES = 64 * 1024**2
+
+
+def portable_session_chunks(path, progress_path):
+    """Fold live progress into a standalone JSON record for a portable backup."""
+    if path.stat().st_size + progress_path.stat().st_size > _MAX_MERGE_BYTES:
+        # Preserve both revision-tagged records in one portable document. The
+        # reader performs the same merge as it does for a live progress file.
+        yield b'{"packed_session":'
+        with path.open('rb') as base:
+            yield from iter(lambda: base.read(1024 * 1024), b'')
+        yield b',"answer_progress":'
+        with progress_path.open('rb') as progress:
+            yield from iter(lambda: progress.read(1024 * 1024), b'')
+        yield b'}'
+        return
+    for piece in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(read_packed_session(path)):
+        yield piece.encode('utf-8')
 
 
 def _map_reports(session, transform):
@@ -22,9 +44,48 @@ def _map_reports(session, transform):
     return mapped
 
 
+def read_packed_session(path: Path, default=None):
+    """Merge the current answer without expanding any report snapshots."""
+    session = read_json(path, default)
+    if session is None:
+        return None
+    embedded = None
+    if 'packed_session' in session and 'answer_progress' in session:
+        embedded = session['answer_progress']
+        session = session['packed_session']
+    revision = session.pop('progress_revision', None)
+    if revision:
+        # The main file is committed first. A crash before sidecar cleanup
+        # must never apply a progress record from a previous save or turn.
+        try:
+            progress = embedded if embedded is not None else read_json(path.with_suffix('.progress'), {})
+        except FileNotFoundError:
+            progress = {}
+        if progress.get('revision') == revision:
+            answer = progress['answer']
+            if answer['id'] != session['messages'][-1]['id']:
+                raise ValueError('阅读会话中的回答进度不匹配')
+            session['messages'][-1] = answer
+            session['updated_at'] = answer['progress_at']
+    return session
+
+
+def write_answer_progress(path: Path, revision: str, answer):
+    write_json(path.with_suffix('.progress'), {'revision': revision, 'answer': answer})
+
+
+def discard_progress(path: Path):
+    try:
+        path.with_suffix('.progress').unlink(missing_ok=True)
+    except PermissionError:
+        # A backup can briefly hold this file open on Windows. Only the owning
+        # session revision can make it visible again.
+        pass
+
+
 def read_session_history(path: Path):
     """Read visible history fields without expanding snapshots in past messages."""
-    session = read_json(path, {})
+    session = read_packed_session(path, {})
     session.pop('report_texts', None)
     # Top-level fields are returned in the history list. Messages are searched
     # for visible conversation text and then discarded by the caller.
@@ -35,7 +96,7 @@ def read_session_history(path: Path):
 
 
 def read_session(path: Path, default=None):
-    session = read_json(path, default)
+    session = read_packed_session(path, default)
     if session is None or 'report_texts' not in session:
         return session
     texts = session.pop('report_texts')
@@ -55,6 +116,12 @@ def read_session(path: Path, default=None):
     return _map_reports(session, restore)
 
 
+def display_history(session):
+    """Detach the immutable part of an active turn, omitting private report bodies."""
+    history = {**session, 'messages': session['messages'][:-1]}
+    return _map_reports(history, lambda material: {k: v for k, v in material.items() if k != 'text'})
+
+
 def write_session(path: Path, session):
     indices: dict[str, int] = {}
 
@@ -69,4 +136,18 @@ def write_session(path: Path, session):
     stored = _map_reports(session, pack)
     if indices:
         stored['report_texts'] = list(indices)
+    messages = stored.get('messages', [])
+    progress_path = path.with_suffix('.progress')
+    revision = None
+    if messages and messages[-1].get('role') == 'assistant' and messages[-1].get('status') in {'queued', 'running'}:
+        revision = uuid4().hex
+        stored['progress_revision'] = revision
+        # Mark the session as active for backups even before its first delta.
+        # Keep any earlier revision readable until the base commits.
+        if not progress_path.exists():
+            write_json(progress_path, {})
     write_json(path, stored)
+    if revision:
+        return revision
+    discard_progress(path)
+    return None

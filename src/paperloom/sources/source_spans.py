@@ -1,6 +1,7 @@
 """Deterministic, page-bound source spans for model references, not entailment."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import hashlib
 import json
@@ -146,56 +147,82 @@ def ground_note_quotes(notes: list[str], parsed: ParsedPaper, spans: dict[str, d
     return cleaned, bank, stats
 
 
-def span_batches(spans: dict[str, dict], count: int) -> list[list[dict]]:
-    """Distribute the independent physical-page text across existing calls.
-
-    Parser Markdown may differ from page text. Both are retained, without
-    pretending that a Markdown offset corresponds to a PDF page offset.
-    """
-    batches: list[list[dict]] = [[] for _ in range(count)]
-    total = sum(len(s["quote"]) for s in spans.values())
-    used = 0
-    for span in spans.values():
-        batches[min(count - 1, used * count // max(1, total))].append(span)
-        used += len(span["quote"])
-    return batches
-
-
 TABLE_CAPTION = re.compile(
-    r"(?:\b(?=Table\s+\d+\s*[:：])|^[ \t]*)Table\s+(\d+)\s*[:：.]\s*([^\r\n]*)",
+    r"(?:(?P<line>^[ \t]*)|\b(?=Table\s+\d+\s*[:：]))Table\s+(?P<number>\d+)\s*[:：.]\s*(?P<title>[^\r\n]*)",
     re.I | re.M,
 )
+MARKDOWN_CAPTION = re.compile(r"^(?:#{1,6}[ \t]*)?Table[ \t]+(\d+)[ \t]*[:：.][ \t]*(.*)$", re.I | re.M)
+
+
+def _table_captions(parsed: ParsedPaper | None) -> dict[int, tuple[int, re.Match[str]]]:
+    found: dict[int, tuple[int, re.Match[str]]] = {}
+    titles: dict[int, set[str]] = {}
+    if parsed and parsed.parser == "docling":
+        for match in MARKDOWN_CAPTION.finditer(parsed.text):
+            titles.setdefault(int(match[1]), set()).add(normalize_space(match[2]).casefold())
+
+    def rank(number, match):
+        return (normalize_space(match['title']).casefold() in titles.get(number, ()), match['line'] is not None)
+
+    for page, content in enumerate(parsed.page_texts if parsed else [], 1):
+        for match in TABLE_CAPTION.finditer(content):
+            number = int(match['number'])
+            prior = found.get(number)
+            if prior is None or rank(number, match) > rank(number, prior[1]):
+                found[number] = page, match
+    return found
+
+
+def _table_inventory(captions: dict[int, tuple[int, re.Match[str]]]) -> list[dict[str, Any]]:
+    inventory = []
+    for number, (page, match) in sorted(captions.items()):
+        title = match['title']
+        visual = re.search(r"qualitative\s+(?:examples|results)|定性(?:示例|样例)", title, re.I)
+        inventory.append({"number": number, "page": page, "title": " ".join(title.split())[:160],
+                          "kind": "visual" if visual else "matrix"})
+    return inventory
 
 
 def source_table_inventory(parsed: ParsedPaper | None) -> list[dict[str, Any]]:
     """List PDF table captions with physical pages, independent of model notes."""
-    found: dict[int, dict[str, Any]] = {}
-    for page, content in enumerate(parsed.page_texts if parsed else [], 1):
-        for match in TABLE_CAPTION.finditer(content):
-            number = int(match[1])
-            found.setdefault(
-                number,
-                {
-                    "number": number,
-                    "page": page,
-                    "title": " ".join(match[2].split())[:160],
-                    "kind": (
-                        "visual"
-                        if re.search(r"qualitative\s+(?:examples|results)|定性(?:示例|样例)", match[2], re.I)
-                        else "matrix"
-                    ),
-                },
-            )
-    return [found[number] for number in sorted(found)]
+    return _table_inventory(_table_captions(parsed))
 
 
-def table_pages_for_text(chunk: str, inventory: Sequence[dict[str, Any]]) -> list[int]:
-    """Return sorted physical pages for tables explicitly captioned in chunk."""
-    numbers = {
-        int(match[1])
-        for match in re.finditer(r"(?im)^(?:#{1,6}\s*)?Table\s+(\d+)\s*[:：.]", chunk)
-    }
-    return sorted({int(item["page"]) for item in inventory if item.get("number") in numbers})
+def _aligned_page_context(chunk: str, table_captions: dict[int, tuple[int, re.Match[str]]],
+                          entries: list[list[tuple[int, str]]], start_page: int, end_page: int,
+                          limit: int) -> tuple[str, tuple[int, int]]:
+    """Select whole physical-page segments, giving each explicit table nearby evidence first."""
+    numbers = {int(m[1]) for m in MARKDOWN_CAPTION.finditer(chunk)}
+    table_pages: dict[int, set[int]] = {}
+    for number in numbers.intersection(table_captions):
+        page, match = table_captions[number]
+        table_pages.setdefault(page, set()).add(match.start('number'))
+    aligned = sorted(set(range(start_page, end_page + 1)) | table_pages.keys())
+    # Rank segments by distance to the caption, preferring following rows on ties.
+    # Emit the selected segments in physical order so their anchors keep their meaning.
+    candidates = []
+    for page in aligned:
+        segments = entries[page - 1]
+        captions = []
+        if page in table_pages:
+            ends = [end for end, _ in segments]
+            captions = [bisect_right(ends, offset) for offset in table_pages[page]]
+        for i, (_, text) in enumerate(segments):
+            distance = min((2 * abs(i - pos) + (i < pos) for pos in captions), default=0)
+            candidates.append((not captions, distance, page, i, text))
+    selected: dict[int, list[tuple[int, str]]] = {}
+    remaining = limit
+    for _, _, page, i, text in sorted(candidates):
+        header = f"=== PDF 第 {page} 页 ==="
+        cost = len(text) + 1
+        if page not in selected:
+            cost += len(header) + (2 if selected else 0)
+        if cost <= remaining:
+            selected.setdefault(page, []).append((i, text))
+            remaining -= cost
+    blocks = ["\n".join([f"=== PDF 第 {page} 页 ===", *(text for _, text in sorted(selected[page]))])
+              for page in sorted(selected)]
+    return "\n\n".join(blocks), (aligned[0], aligned[-1])
 
 
 _ANCHOR_ID_TOKEN = re.compile(
@@ -344,11 +371,13 @@ class SourceMaterial:
         pages = list(parsed.page_texts or [])
         digest = page_text_digest(pages)[:24] if pages else ""
         try:
-            inventory: tuple[dict[str, Any], ...] = tuple(source_table_inventory(parsed))
+            table_captions = _table_captions(parsed)
+            inventory = tuple(_table_inventory(table_captions))
         except Exception:
+            table_captions = {}
             inventory = ()
         anchor_map: dict[str, str] = {}
-        rendered_pages: list[str] = []
+        page_segments: list[list[tuple[int, str]]] = []
         rendered_units: list[tuple[int, str]] = []  # (page_num, line_block)
 
         for page_num, page in enumerate(pages, start=1):
@@ -370,7 +399,7 @@ class SourceMaterial:
                 parts.append(entry)
                 page_entries.append(entry)
             full_page = "\n".join(parts)
-            rendered_pages.append(full_page)
+            page_segments.append([(end, entry) for (_, end, _), entry in zip(segs, page_entries, strict=True)])
             if len(full_page) <= limit:
                 rendered_units.append((page_num, full_page))
             else:
@@ -428,25 +457,19 @@ class SourceMaterial:
         else:
             raw_chunks = split_text_preserving_tables(parsed.text, limit)
             total = len(raw_chunks)
-            page_count = len(rendered_pages)
+            page_count = len(pages)
             for idx, chunk in enumerate(raw_chunks, start=1):
                 if page_count:
                     p_start = max(1, ((idx - 1) * page_count) // total + 1)
                     p_end = max(p_start, (idx * page_count) // total)
-                    extra_pages = [
-                        p for p in table_pages_for_text(chunk, inventory) if 1 <= p <= page_count
-                    ]
-                    aligned_nums = sorted(set(range(p_start, p_end + 1)) | set(extra_pages))
-                    anchor_block = "\n\n".join(rendered_pages[p - 1] for p in aligned_nums)
-                    # Keep aligned anchor context bounded without duplicating the whole paper.
-                    if len(anchor_block) > limit:
-                        anchor_block = anchor_block[:limit]
+                    anchor_block, page_range = _aligned_page_context(
+                        chunk, table_captions, page_segments, p_start, p_end, limit
+                    )
                     prompt_text = (
                         f"{chunk}\n\n"
                         f"=== 对应物理页原文与短锚点（仅供表格核对与 [[证据ID:P页-S段]] 引用）===\n"
                         f"{anchor_block}"
                     )
-                    page_range = (aligned_nums[0], aligned_nums[-1])
                 else:
                     prompt_text = chunk
                     page_range = (0, 0)

@@ -131,6 +131,8 @@ def read_figure(
         task_checkpoint()
         try:
             response = gateway.complete(request)
+            if response.finish_reason != "stop":
+                raise ValueError("incomplete figure reading")
             text = response.text.strip()
             if not _valid_figure_reading(text, figure.caption):
                 raise ValueError("missing Chinese figure reading")

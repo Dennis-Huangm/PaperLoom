@@ -460,8 +460,16 @@
       watch.controller=new AbortController();
       const timeout=setTimeout(()=>watch.controller.abort(),10000);
       try {
-        const value=await api('/sessions/'+watch.sid,'GET',undefined,watch.controller.signal);
-        if(current())render(value);
+        const revision=session.view_revision;
+        const query=revision ? '?view_revision='+encodeURIComponent(revision) : '';
+        const value=await api('/sessions/'+watch.sid+query,'GET',undefined,watch.controller.signal);
+        if(current()) {
+          if(!value.answer_update)render(value);
+          else if(session.view_revision===value.view_revision && session.messages.at(-1)?.id===value.answer_update.id){
+            render({...session, updated_at:value.updated_at,
+              messages:[...session.messages.slice(0,-1),value.answer_update]},true);
+          }
+        }
       } catch(e) {
         if(current()) {
           if(e.status===404){forgetSession(watch.sid);return;}
@@ -574,7 +582,7 @@
     return trace;
   }
 
-  function render(value) {
+  function render(value, answerOnly=false) {
     if(session?.id===value.id && session.updated_at && value.updated_at && value.updated_at < session.updated_at)return;
     session = value;watchSession();
     view.renderPaper(value);
@@ -590,20 +598,22 @@
     $('[data-action=retry]').disabled = !last || !['failed', 'stopped', 'interrupted'].includes(last.status);
     $('[data-action=retry]').hidden = $('[data-action=retry]').disabled;
     view.setSessionActions(!!session);
-    const stamp = JSON.stringify([value.messages,value.references]);
+    const stamp = answerOnly ? null : JSON.stringify([value.messages,value.references]);
     status.classList.remove('reading-error');
     status.textContent = value.archived ? '回退前归档 · 只读' : active ? (last?.detail || '正在准备回答…') : '';
     if (!reportHistory && value.references?.some(r=>r.missing)) status.textContent = '引用报告已缺失，请移除失效引用或恢复对应版本报告。';
-    if (stamp === lastRender) return;
+    if (!answerOnly && stamp === lastRender) return;
     status.classList.toggle('is-active', active);
     lastRender = stamp;
     const nearEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 100;
     const oldNodes=new Map([...messages.querySelectorAll(':scope > .reading-message')].map(node=>[node.dataset.messageId,node]));
     messages.querySelector('.reading-welcome')?.remove();
-    const valid=new Set(value.messages.map(m=>m.id));
-    for(const [id,node] of oldNodes)if(!valid.has(id))node.remove();
+    if(!answerOnly) {
+      const valid=new Set(value.messages.map(m=>m.id));
+      for(const [id,node] of oldNodes)if(!valid.has(id))node.remove();
+    }
     if(!value.messages.length) showWelcome();
-    for (const message of value.messages) {
+    for (const message of answerOnly ? [last] : value.messages) {
       const old=oldNodes.get(message.id),stamp=JSON.stringify(message);
       if(old?.dataset.stamp===stamp)continue;
       const box = textNode('div', '', 'reading-message ' + message.role);box.dataset.messageId=message.id;box.dataset.stamp=stamp;

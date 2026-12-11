@@ -1,4 +1,5 @@
 """Resolve reading materials exclusively from the local report library."""
+from copy import deepcopy
 import hashlib
 import uuid
 
@@ -96,13 +97,13 @@ class ReadingReferences:
             result.append({'report_id': ref['report_id'], 'paper': ref['paper'], 'missing': missing})
         return result
 
-    def snapshot(self, references):
+    def snapshot(self, references, *, reuse_saved=False):
         report_cache = {}
         validated = self.validate(references, report_cache=report_cache)
         if not validated:
             raise ValueError('请先引用至少一篇已有报告的论文')
         result = []
-        for ref in validated:
+        for original, ref in zip(references, validated, strict=True):
             record = report_cache[ref['report_id']]
             try:
                 text = record.markdown_path.read_text(encoding='utf-8')
@@ -110,6 +111,11 @@ class ReadingReferences:
                 raise ValueError('报告缺失或不可读，请恢复报告或移除该引用') from exc
             if not text.strip():
                 raise ValueError('报告内容为空，请重新生成报告')
+            # Retry uses the original round after validating today’s report.
+            saved = original.get('report') or {}
+            if reuse_saved and saved.get('id') == ref['report_id'] and isinstance(saved.get('text'), str):
+                result.append(deepcopy(original))
+                continue
             material = {'id': ref['report_id'], 'text': text}
             if record.pdf_path.is_file():
                 data = record.pdf_path.read_bytes()

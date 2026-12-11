@@ -6,7 +6,6 @@ from ...profiles.profiles import ProfileManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from typing import Any, Callable
-from ...integrations import zotero as zotero_adapter
 import os
 import uuid
 from pathlib import Path
@@ -18,7 +17,6 @@ from ...runtime.model_access.model_connection import connection_values, probe_co
 from ...runtime.model_access.model_presets import ModelPresets
 from ...integrations.obsidian import ObsidianExporter, discover_obsidian_vaults
 from ...discovery.conference_scope import scope_from_form
-from ...integrations.zotero import ZoteroClient
 from ...runtime.model_access.settings import (
     build_config_update,
     credential_specs,
@@ -68,7 +66,6 @@ def register_routes(
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, saved: str = "") -> HTMLResponse:
         current = current_config()
-        zotero_connection = zotero_adapter.ZoteroClient(current.zotero, timeout=2.0).status()
         obsidian_connection = ObsidianExporter(current, project_root).status()
         obsidian_open_url = _obsidian_open_url(current, obsidian_connection)
         return templates.TemplateResponse(
@@ -82,7 +79,6 @@ def register_routes(
                 can_restart=hasattr(app.state, "request_restart"),
                 credentials=credential_specs(current),
                 model_presets=ModelPresets(config_path).list(current.llm),
-                zotero_connection=zotero_connection,
                 obsidian_connection=obsidian_connection,
                 obsidian_vaults=discover_obsidian_vaults(),
                 obsidian_open_url=obsidian_open_url,

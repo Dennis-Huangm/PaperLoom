@@ -33,11 +33,11 @@ def register_routes(
 
     @app.post("/backups/create", response_class=HTMLResponse)
     def create_backup(request: Request, profile_id: str = Form(...), reports: bool = Form(False),
-                      pdfs: bool = Form(False), secrets: bool = Form(False)):
+                      pdfs: bool = Form(False), secrets: bool = Form(False), reading_sessions: bool = Form(False)):
         if jobs.active_count or jobs.pending:
             raise HTTPException(409, "请等待后台任务完成后再备份，以避免快照在生成期间变化")
         try:
-            path = backup_service().create(reports=reports, pdfs=pdfs, secrets=secrets)
+            path = backup_service().create(reports=reports, pdfs=pdfs, secrets=secrets, reading_sessions=reading_sessions)
         except (OSError, ValueError, RuntimeError) as exc:
             raise HTTPException(400, str(exc)) from exc
         return templates.TemplateResponse(request, "backups.html", backup_context(request,

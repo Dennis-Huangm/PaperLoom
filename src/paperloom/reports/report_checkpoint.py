@@ -22,7 +22,6 @@ from ..runtime.model_access.llm import (
     ModelRequest,
     ModelResponse,
     ModelRole,
-    REPORT_TEXT_ROLES,
     bind_model_call_context,
 )
 from ..utils import read_json, write_json
@@ -343,8 +342,8 @@ class CachedModelGateway:
             inputs.append(file_digest(request.image_path))
         return inputs
 
-    def _lookup_cached(self, request: ModelRequest, inputs: list[object], needs_stop: bool) -> str | None:
-        cached = self._checkpoint.get(request.cache_key, inputs, require_stop=needs_stop)
+    def _lookup_cached(self, request: ModelRequest, inputs: list[object]) -> str | None:
+        cached = self._checkpoint.get(request.cache_key, inputs, require_stop=request.requires_stop)
         if cached is not None and (request.accept is None or request.accept(cached)):
             return cached
         return None
@@ -352,7 +351,7 @@ class CachedModelGateway:
     def cached_text(self, request: ModelRequest) -> str | None:
         if not request.cache_key:
             return None
-        return self._lookup_cached(request, self._cache_inputs(request), request.role in REPORT_TEXT_ROLES)
+        return self._lookup_cached(request, self._cache_inputs(request))
 
     def complete(
         self,
@@ -361,9 +360,8 @@ class CachedModelGateway:
         on_attempt: AttemptCallback | None = None,
     ) -> ModelResponse:
         inputs = self._cache_inputs(request) if request.cache_key else None
-        needs_stop = request.role in REPORT_TEXT_ROLES
         if request.cache_key and inputs is not None:
-            cached = self._lookup_cached(request, inputs, needs_stop)
+            cached = self._lookup_cached(request, inputs)
             if cached is not None:
                 return ModelResponse(text=cached, finish_reason="stop", from_cache=True)
 
@@ -377,13 +375,13 @@ class CachedModelGateway:
         if (
             request.cache_key
             and inputs is not None
-            and (not needs_stop or response.finish_reason == "stop")
+            and (not request.requires_stop or response.finish_reason == "stop")
             and (request.accept is None or request.accept(response.text))
         ):
             self._checkpoint.put(
                 request.cache_key,
                 inputs,
                 response.text,
-                finish_reason=response.finish_reason or ("stop" if needs_stop else None),
+                finish_reason=response.finish_reason,
             )
         return response

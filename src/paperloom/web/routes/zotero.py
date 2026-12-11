@@ -31,6 +31,15 @@ def register_routes(
     recommendation_item: Callable[..., dict[str, Any]],
     save_recommendation_to_zotero: Callable[..., dict[str, Any]],
 ) -> None:
+    @app.get("/api/zotero/status")
+    def zotero_status() -> dict[str, bool]:
+        client = zotero_adapter.ZoteroClient(current_config().zotero, timeout=2.0)
+        try:
+            connection = client.status()
+            return {"ready": connection["ready"], "authorized": connection["authorized"]}
+        finally:
+            client.client.close()
+
     @app.post("/api/zotero/authorize", response_class=JSONResponse)
     async def authorize_zotero() -> JSONResponse:
         current = current_config()

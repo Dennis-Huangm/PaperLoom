@@ -67,6 +67,7 @@ def build_parser(prog: str = "paperloom") -> argparse.ArgumentParser:
     create = operations.add_parser("create", help="创建并校验备份")
     create.add_argument("--reports", action="store_true", help="包含报告及配图")
     create.add_argument("--pdfs", action="store_true", help="包含本地 PDF")
+    create.add_argument("--reading-sessions", action="store_true", help="包含阅读问答及报告正文快照，配合 --pdfs 保存阅读原文")
     create.add_argument("--secrets", action="store_true", help="包含明文 .env 凭据")
     for action in ("preview", "restore"):
         command = operations.add_parser(action)
@@ -174,7 +175,9 @@ def main(argv: list[str] | None = None) -> None:
         try:
             service = BackupService(config_path)
             if args.backup_action == "create":
-                result = {"archive": str(service.create(reports=args.reports, pdfs=args.pdfs, secrets=args.secrets))}
+                archive = service.create(reports=args.reports, pdfs=args.pdfs, secrets=args.secrets,
+                                         reading_sessions=args.reading_sessions)
+                result = {"archive": str(archive)}
             elif args.backup_action == "preview":
                 result = service.preview(args.archive, args.name, args.mode)
             elif args.backup_action == "restore":

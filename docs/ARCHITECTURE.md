@@ -25,6 +25,17 @@ source and index into that session's text list. The storage code also reads
 older inline texts and packs them on the next save. Rollback archives retain
 their own copies of the texts referenced by their messages.
 
+While a reading answer is running, its latest text, evidence and timing are
+atomically saved in a session-specific `.progress` file. The session JSON
+identifies the revision it accepts. Detail, history, restart recovery and
+backup all read the same merged state. A terminal save commits the complete
+session before removing progress. Portable backups contain standalone session
+JSON. Sending and stopping acknowledge the operation. The detail and event
+routes return the visible conversation. Short-polling browser tabs and event
+subscribers share a base history without report bodies. A matching view revision
+returns the current answer alone. A full save or a change to a historical
+reference's availability causes the next poll to refresh the history.
+
 ## Module boundaries
 
 ```text
@@ -333,8 +344,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 - `SourceMaterial.build` prepares the extraction shards and their inline page
   anchors. Report synthesis expands the returned anchors before assembling the
   fact dossier. The writing stage receives the dossier and frozen table
-  information. The local quality evaluator uses `ReportGenerator.analysis_inputs()`
-  to estimate its request count from the number of shards.
+  information. When parser Markdown needs separate PDF context, explicit table
+  captions get nearby complete physical-page segments first. The remaining
+  budget accepts whole segments and the prompt preserves physical order.
+  Offline request estimates count these same extraction shards.
 - `reports/report_metadata.py` replaces model front-matter tables with structured title,
   author, revision, category and publication fields. Paper-snapshot author names
   take precedence over metadata-provider spelling. Separate model institution
@@ -424,7 +437,8 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   physical page text and parser text. These remain untrusted paper material;
   links are not fetched, resolved or automatically classified as project resources.
   This bypasses lossy chunk notes without introducing a new model request.
-- `scripts/evaluate_real_quality.py` snapshots five existing report/PDF pairs into
+- The optional local maintenance script `scripts/maintenance/evaluate_real_quality.py`
+  snapshots five existing report/PDF pairs into
   a separate evaluation profile, with source hashes and no original writes.
   Default operation is offline. Explicit `--live` uses a bounded request budget
   for one text-only report and two comparisons (or comparisons only), records
@@ -575,12 +589,17 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   The GUI refuses creation while background jobs are pending/running. CLI users
   must also stop concurrent writes. Archive limits bound file count and declared
   uncompressed size; transformed configuration/job JSON is additionally bounded.
+  For an active reading session above 64 MiB, backup streams the packed history
+  and its revision-tagged progress into one JSON record. Opening that record
+  applies the usual revision check. Completed histories are copied directly.
 - Restore targets only managed `restored/<name>` folders. Preview validates all
   archive paths/hashes and reports file-level keep/replace decisions against the
   migrated payload. Its token binds archive contents, destination tree contents,
   path and mode. Execution revalidates it and stages a complete destination copy;
   extra destination files are retained. Before publication, the archive and target
   are hashed again. The old directory is renamed to a retained `before` sibling.
+  Each operation reads one open archive handle. Staging checks member bytes
+  against the inspected manifest while copying or transforming them.
 - `config.yaml` output becomes relative `run`; job and batch configuration paths
   are relocated and version-state report paths remapped. Personal note strings
   are not rewritten. External connection settings remain as configured and are

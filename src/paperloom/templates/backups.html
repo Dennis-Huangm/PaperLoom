@@ -13,7 +13,8 @@
 <section class="feedback-panel"><h2>创建备份</h2><p>默认包含配置、全部方向、收藏/阅读/笔记/反馈、推荐记录、版本状态与批次、GUI 任务历史。报告与 PDF 可按需加入，搜索索引可重新建立。</p>
 <form method="post" action="/backups/create"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
 <p><label><input type="checkbox" name="reports" value="true"> 包含报告、周报、比较、图谱及配图</label></p>
-<p><label><input type="checkbox" name="pdfs" value="true"> 包含本地 PDF（可能较大）</label></p>
+<p><label><input type="checkbox" name="reading_sessions" value="true"> 包含阅读会话（含问答、逐轮引用和当时保存的报告正文）</label></p>
+<p><label><input type="checkbox" name="pdfs" value="true"> 包含本地 PDF（同时勾选阅读会话会包含阅读原文缓存，可能较大）</label></p>
 <p><label><input type="checkbox" name="secrets" value="true"> 包含 .env 凭据文件（明文保存，请妥善保管）</label></p>
 <p>备份不是脱敏包：即使不包含 .env，配置、个人笔记和历史记录仍可能包含私人信息。不会复制进程中的环境变量或外部 Zotero / Obsidian 库。</p>
 <p>创建期间请停止编辑及 CLI 写入，等待后台任务结束。文件有变化时备份会失败并保留原资料。</p><button class="button primary">创建并校验备份</button></form>

@@ -315,6 +315,32 @@ if (connectionForm && connectionTest) {
 }
 
 const zoteroConnect = document.querySelector('#zotero-connect');
+if (zoteroConnect) {
+  const panel = zoteroConnect.closest('.zotero-connect-panel');
+  const heading = panel.querySelector('strong');
+  const detail = panel.querySelector('p');
+  const observer = new IntersectionObserver(async (entries) => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    try {
+      const {ready, authorized} = await requestJson('/api/zotero/status', {cache: 'no-store'});
+      if (ready) {
+        heading.textContent = '已检测到 Zotero';
+        detail.textContent = authorized ? '本地 API 已响应，写入授权已配置。' : '请点击右侧按钮并在 Zotero 中批准写入。';
+        if (authorized) zoteroConnect.querySelector('span').textContent = '重新授权';
+      } else {
+        heading.textContent = '尚未连接 Zotero';
+        detail.textContent = '请启动 Zotero，并在“设置 → 高级”中允许本机应用通信。';
+      }
+    } catch {
+      heading.textContent = '无法读取 Zotero 连接状态';
+      detail.textContent = '请刷新页面重试。';
+    } finally {
+      zoteroConnect.disabled = false;
+    }
+  });
+  observer.observe(panel);
+}
 zoteroConnect?.addEventListener('click', async () => {
   const original = zoteroConnect.innerHTML;
   zoteroConnect.disabled = true;

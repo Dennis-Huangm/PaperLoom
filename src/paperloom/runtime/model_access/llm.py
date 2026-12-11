@@ -35,7 +35,7 @@ from .paper_batches import BatchPaperIds, paper_prompt_batches
 logger = logging.getLogger(__name__)
 
 ModelRole = Literal["general", "vision", "extraction", "table_org", "writing"]
-REPORT_TEXT_ROLES = frozenset({"extraction", "table_org", "writing"})
+REPORT_ROLES = frozenset({"vision", "extraction", "table_org", "writing"})
 LOW_REASONING_ROLES = frozenset({"vision", "extraction", "table_org"})
 VISION_MAX_TOKENS = 4096
 
@@ -71,6 +71,10 @@ class ModelRequest:
     cache_salt: tuple[Any, ...] = ()
     accept: Callable[[str], bool] | None = None
     legacy_figure_args: tuple[Any, ...] | None = None
+
+    @property
+    def requires_stop(self) -> bool:
+        return self.role in REPORT_ROLES
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +201,7 @@ def _completion_fields(response: ChatCompletion):
     return choice.message.content or "", choice.finish_reason, response.usage
 
 
-def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, strict_text: bool, stage_label: str):
+def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, requires_stop: bool, stage_label: str):
     if not stream:
         return _completion_fields(client.chat.completions.create(**kwargs))
     stream_kwargs = dict(kwargs)
@@ -230,11 +234,11 @@ def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, stric
         except (httpx.TransportError, APIError) as exc:
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
-            if parts and strict_text:
+            if parts and requires_stop:
                 raise ReportOutputError(
                     f"{stage_label}传输中断，已收到部分正文。可手动继续全文分析。"
                 ) from exc
-            if isinstance(exc, httpx.TransportError) and strict_text:
+            if isinstance(exc, httpx.TransportError) and requires_stop:
                 raise APIConnectionError(request=events.response.request) from exc
             raise
     return "".join(parts), reason, usage
@@ -487,7 +491,7 @@ class LLMClient:
         ctx = current_model_call_context()
         effective_observer = on_attempt if on_attempt is not None else ctx.get("on_attempt")
         stage = request.stage or request.cache_key or str(ctx.get("stage") or "") or request.role
-        strict_text = request.role in REPORT_TEXT_ROLES
+        requires_stop = request.requires_stop
         stage_label = _stage_label(request.role, stage)
         kind = "figure" if request.role == "vision" else "text"
 
@@ -513,7 +517,7 @@ class LLMClient:
             effective_limit = (
                 min(endpoint_limit, VISION_MAX_TOKENS) if endpoint_limit is not None else VISION_MAX_TOKENS
             )
-        elif strict_text:
+        elif requires_stop:
             effective_limit = endpoint_limit
         else:
             effective_limit = None
@@ -530,7 +534,7 @@ class LLMClient:
         if effort and "reasoning_effort" not in known_unsupported:
             kwargs["reasoning_effort"] = effort
 
-        default_stream = request.role in {"vision", "extraction", "table_org", "writing"}
+        default_stream = request.role in REPORT_ROLES
         stream = default_stream if request.stream is None else request.stream
         if "stream" in known_unsupported:
             stream = False
@@ -571,7 +575,7 @@ class LLMClient:
                     kwargs,
                     stream=stream,
                     include_usage=include_usage,
-                    strict_text=strict_text,
+                    requires_stop=requires_stop,
                     stage_label=stage_label,
                 )
                 completion_tokens = getattr(usage, "completion_tokens", None) if usage is not None else None
@@ -587,9 +591,9 @@ class LLMClient:
                     transient_retries += 1
                     delay = 1.0
                 else:
-                    if strict_text:
+                    if requires_stop:
                         if reason == "length":
-                            hint = "" if request.role == "table_org" else "，请调整报告输出上限后继续全文分析。"
+                            hint = "" if request.role in {"vision", "table_org"} else "，请调整报告输出上限后继续全文分析。"
                             raise ReportOutputError(f"{stage_label}达到输出上限{hint}")
                         if reason != "stop" or not content.strip():
                             if stream and content and not reason:
@@ -662,9 +666,11 @@ class LLMClient:
                     raise
                 transient_retries += 1
                 delay = delay_value
-                if strict_text and status == 524 and not stream:
-                    stream = True
-                    include_usage = "stream_options" not in known_unsupported
+                if requires_stop and status == 524 and not stream:
+                    with param_lock:
+                        unsupported = unsupported_map.get(ep_id, ())
+                        stream = "stream" not in unsupported
+                        include_usage = stream and "stream_options" not in unsupported
             except BaseException as exc:
                 outcome = type(exc).__name__
                 raise

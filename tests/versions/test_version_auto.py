@@ -170,6 +170,30 @@ def test_model_paper_limit_and_frozen_export_options(automatic, monkeypatch):
     assert batches.recent()[0]["config"]["version_sync"]["report"] is True
 
 
+@pytest.mark.parametrize(("report_count", "expected_ids"), [
+    (0, list(range(1, 11))),
+    (4, [1, 2, 5, 6, 7, 8, 9, 10]),
+])
+def test_model_paper_quota_only_limits_planned_reports(tmp_path, monkeypatch, report_count, expected_ids):
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="test")
+    config.zotero.enabled = config.zotero.attach_pdf = True
+    config.version_sync = VersionSyncConfig(enabled=True, report=True, zotero=True, max_papers=10, max_model_papers=2)
+    items = [{"arxiv_id": f"2501.{n:05}", "sources": ["本地报告", "Zotero"] if n <= report_count else ["Zotero"],
+              "report_version": 1, "zotero_version": 1} for n in range(1, 11)]
+    tracked = {item["arxiv_id"]: {"tracked": True, "latest_version": 2} for item in items}
+    monkeypatch.setattr("paperloom.versions.version_auto.tracking_snapshot", lambda *_: {"items": items[::-1]})
+    monkeypatch.setattr(VersionSyncBatch, "run", lambda *args, **kwargs: None)
+
+    auto = AutomaticVersionSync(config, tmp_path)
+    result = auto.run(tracked)
+    plan = auto.batches.read(result["batch_id"])
+    assert result["selected"] == len(expected_ids)
+    assert result["deferred"] == len(items) - len(expected_ids)
+    assert [item["arxiv_id"] for item in plan["items"]] == [f"2501.{n:05}" for n in expected_ids]
+    for n, item in zip(expected_ids, plan["items"]):
+        assert item["options"] == {"report": n <= report_count, "zotero": True, "obsidian": False}
+
+
 def fake_llm(responses=None):
     requests = []
     def respond(request):

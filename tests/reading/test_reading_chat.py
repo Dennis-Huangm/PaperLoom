@@ -38,6 +38,28 @@ def new_chat(client, version=1, **extra):
     return response.json()
 
 
+def test_detail_poll_sends_only_the_live_answer_until_a_reference_changes(config_path):
+    app = create_app(config_path)
+    with TestClient(app) as client:
+        session = new_chat(client)
+        sid = session['id']
+        url = f'/api/reading/sessions/{sid}'
+        session['messages'] = [{'id': 'question', 'role': 'user', 'text': 'Question', 'status': 'completed'},
+                               {'id': 'answer', 'role': 'assistant', 'text': '', 'status': 'queued'}]
+        app.state.reading.save(session)
+        first = client.get(url).json()
+        params = {'view_revision': first['view_revision']}
+        app.state.reading.update_answer(sid, 'answer', status='running', text='Part one')
+        delta = client.get(url, params=params).json()
+        assert 'messages' not in delta and delta['answer_update']['text'] == 'Part one'
+        markdown = app.state.reading.root / session['references'][0]['report_id']
+        markdown.with_name('report.md').unlink()
+        refreshed = client.get(url, params=params).json()
+        assert refreshed['references'][0]['missing'] and refreshed['view_revision'] != first['view_revision']
+        app.state.reading.stop(sid)
+        assert client.get(url, params=params).json()['messages'][-1]['status'] == 'stopped'
+
+
 def test_version_sessions_history_and_restart(config_path):
     with TestClient(create_app(config_path)) as client:
         first = new_chat(client)
@@ -522,7 +544,8 @@ def test_stop_delete_and_no_late_resurrection(config_path, monkeypatch, shutdown
                 answer = client.get(endpoint).json()['messages'][-1]
                 assert answer['status'] == 'interrupted' and answer['text'] == '部分回答'
                 return
-            stopped = client.post(endpoint + '/stop').json()
+            assert client.post(endpoint + '/stop').json() == {'id': sid}
+            stopped = client.get(endpoint).json()
             assert stopped['messages'][-1]['text'] == '部分回答'
             assert stopped['messages'][-1]['status'] == 'stopped'
             assert client.delete(endpoint).status_code == 200

@@ -21,7 +21,7 @@ from ..runtime.jobs.task_runtime import (
     task_warning,
 )
 from ..utils import read_json, write_json
-from .version_scope import can_supplement, in_scope, update_options, validate_scope
+from .version_scope import automatic_options, can_supplement, in_scope, update_options, validate_scope
 from .version_sync import BASE_ARXIV_ID_RE, PaperVersionSync, STATUS_LABELS, STEP_LABELS
 
 
@@ -79,10 +79,8 @@ class VersionSyncBatch:
                 if supplement:
                     options = {"report": False, "zotero": True, "obsidian": False}
                 if origin == "automatic":
-                    options = {"report": options["report"] and report,
-                               "zotero": options["zotero"] and zotero, "obsidian": False}
-                    options = {name: enabled and name not in available[aid].get("attempted_targets", [])
-                               for name, enabled in options.items()}
+                    options = automatic_options(options, report=report, zotero=zotero,
+                                                attempted_targets=available[aid].get("attempted_targets", ()))
                 if not any(options.values()):
                     raise ValueError("所选论文没有可更新的材料")
                 per_item[aid] = options

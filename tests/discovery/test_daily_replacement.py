@@ -93,3 +93,23 @@ def test_force_rerun_preserves_history_from_superseded_older_batches(tmp_path):
     write_json(tmp_path / '2026-10-15/recommendations-test.json',
                [{'paper': {'arxiv_id': aid}} for aid in ['a', 'today']])
     assert pipeline._processed_ids() == {'a', 'b'}
+
+
+def test_no_older_history_reads_when_today_has_no_processed_papers(tmp_path, monkeypatch):
+    from paperloom.discovery import pipeline as daily
+
+    config = AppConfig(output_dir=str(tmp_path), profile_id='test')
+    pipeline = DailyPipeline(config, tmp_path, clients=SimpleNamespace())
+    pipeline._run_date = '2026-10-15'
+    write_json(tmp_path / 'state-test.json', {'processed': ['older']})
+    for day, aid in [('2026-10-14', 'older'), ('2026-10-15', 'unprocessed')]:
+        write_json(tmp_path / day / 'recommendations-test.json', [{'paper': {'arxiv_id': aid}}])
+    dates = []
+
+    def read_day(root, date_label, profile_id):
+        dates.append(date_label)
+        return read_recommendations(root, date_label, profile_id)
+
+    monkeypatch.setattr(daily, 'read_recommendations', read_day)
+    assert pipeline._processed_ids() == {'older'}
+    assert dates == ['2026-10-15']

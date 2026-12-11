@@ -1480,6 +1480,24 @@ def test_zotero_save_reports_unavailable_before_downloading_pdf(tmp_path: Path, 
     assert not (tmp_path / "run" / "zotero-cache").exists()
 
 
+def test_settings_only_probes_zotero_on_demand(tmp_path: Path, monkeypatch) -> None:
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path)
+    calls = []
+
+    def offline(client):
+        calls.append(client)
+        return {"ready": False, "authorized": False, "detail": "ConnectTimeout"}
+
+    monkeypatch.setattr("paperloom.integrations.zotero.ZoteroClient.status", offline)
+    with TestClient(create_app(config_path)) as client:
+        assert client.get("/settings").status_code == 200
+        assert not calls
+        response = client.get("/api/zotero/status")
+        assert response.json() == {"ready": False, "authorized": False}
+        assert len(calls) == 1
+
+
 def test_zotero_collections_endpoint_returns_picker_tree(tmp_path: Path, monkeypatch) -> None:
     config_path = tmp_path / "config.yaml"
     _write_config(config_path)

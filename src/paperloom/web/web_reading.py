@@ -121,12 +121,12 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
         return run(service.set_references, sid, body.report_ids, workspace=body.mode == 'workspace')
 
     @app.get('/api/reading/sessions/{sid}')
-    def detail(sid: str):
-        return run(service.present, sid)
+    def detail(sid: str, view_revision: str | None = None):
+        return run(service.poll, sid, view_revision)
 
     @app.get('/api/reading/sessions/{sid}/events')
     async def events(sid: str):
-        await run_in_threadpool(run, service.get, sid)
+        await run_in_threadpool(run, service.require_session, sid)
 
         async def stream():
             loop = asyncio.get_running_loop()
@@ -139,28 +139,18 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
                     changed.put_nowait(True)
             def notify():
                 loop.call_soon_threadsafe(enqueue)
-            previous = None
-            render_cache = {}
+            updates = service.events(sid)
             subscribed = False
             try:
                 await run_in_threadpool(service.subscribe, sid, notify)
                 subscribed = True
                 while not stopping():
                     try:
-                        value = await run_in_threadpool(service.present, sid, render_cache=render_cache)
+                        event, payload = await run_in_threadpool(next, updates)
                     except LookupError:
                         yield 'event: deleted\ndata: {}\n\n'
                         return
-                    ids = [m['id'] for m in value['messages']]
-                    if previous is None or ids != [m['id'] for m in previous['messages']]:
-                        event, payload = 'snapshot', value
-                    else:
-                        old = {m['id']: m for m in previous['messages']}
-                        event = 'update'
-                        payload = {k: v for k, v in value.items() if k != 'messages'}
-                        payload['messages'] = [m for m in value['messages'] if m != old.get(m['id'])]
                     yield f'event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n'
-                    previous = value
                     heartbeat = loop.time()
                     while not stopping():
                         try:
@@ -169,7 +159,7 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
                         except asyncio.TimeoutError:
                             if loop.time() - heartbeat >= 15:
                                 yield ': keepalive\n\n'
-                                heartbeat = loop.time()
+                                break  # Recheck externally changed report/PDF availability.
             except LookupError:
                 yield 'event: deleted\ndata: {}\n\n'
             finally:
@@ -181,7 +171,8 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
 
     @app.patch('/api/reading/sessions/{sid}')
     def rename(sid: str, body: RenameReading):
-        return run(service.rename, sid, body.title)
+        value = run(service.rename, sid, body.title)
+        return {'id': sid, 'title': value['title']}
 
     @app.delete('/api/reading/sessions/{sid}')
     def delete(sid: str):
@@ -190,11 +181,13 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
 
     @app.post('/api/reading/sessions/{sid}/messages')
     def send(sid: str, body: ReadingMessage):
-        return run(service.submit, sid, current_config(), **body.model_dump())
+        run(service.submit, sid, current_config(), **body.model_dump())
+        return {'id': sid, 'request_id': body.request_id}
 
     @app.post('/api/reading/sessions/{sid}/stop')
     def stop(sid: str):
-        return run(service.stop, sid)
+        run(service.stop, sid)
+        return {'id': sid}
 
     @app.post('/api/reading/sessions/{sid}/rollback')
     def rollback(sid: str, body: RollbackReading):

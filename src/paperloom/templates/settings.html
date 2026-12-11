@@ -273,8 +273,8 @@
     <section class="form-section" id="zotero">
       <p class="section-kicker">ZOTERO LOCAL API</p><h2>Zotero 文献库联动</h2>
       <div class="zotero-connect-panel">
-        <div><strong>{% if zotero_connection.ready %}已检测到 Zotero{% else %}尚未连接 Zotero{% endif %}</strong><p>{% if zotero_connection.ready %}本地 API 已响应；{% if zotero_connection.authorized %}写入授权已配置。{% else %}请点击右侧按钮并在 Zotero 中批准写入。{% endif %}{% else %}请启动 Zotero，并在“设置 → 高级”中允许本机应用通信。{% endif %}</p></div>
-        <button class="button secondary" id="zotero-connect" type="button" data-action="/api/zotero/authorize"><i class="fas fa-link" aria-hidden="true"></i>{% if zotero_connection.authorized %}重新授权{% else %}连接并授权{% endif %}</button>
+        <div role="status"><strong>正在检查 Zotero 连接…</strong><p></p></div>
+        <button class="button secondary" id="zotero-connect" type="button" data-action="/api/zotero/authorize" disabled><i class="fas fa-link" aria-hidden="true"></i><span>连接并授权</span></button>
       </div>
       <div class="form-columns">
         <label>本地 API 地址<input name="zotero_base_url" value="{{ config.zotero.base_url }}" required></label>

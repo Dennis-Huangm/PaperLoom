@@ -10,7 +10,7 @@ from paperloom.papers.models import Author, Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_publication import finalize_report_structure
 from paperloom.reports.report_metadata import protect_metadata
-from paperloom.sources.source_spans import source_spans, span_batches
+from paperloom.sources.source_spans import source_spans
 
 
 def test_grouped_ids_expand_but_unknown_ids_never_become_valid_sources():
@@ -43,9 +43,6 @@ def test_ids_are_deterministic_page_bound_and_invalidated_by_changed_text():
         assert parsed.page_texts[span['page'] - 1][span['start']:span['end']] == span['quote']
         assert len(span['quote']) <= 500
     assert set(spans).isdisjoint(source_spans(ParsedPaper('', ['title ' * 100, SOURCE + ' changed', ''])))
-    # Distributing PDF evidence does not equate parser chunks to page offsets.
-    batches = span_batches(spans, 3)
-    assert [s for b in batches for s in b] == list(spans.values())
 
 
 def test_id_attaches_source_without_judging_claim_values():

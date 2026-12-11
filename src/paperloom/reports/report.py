@@ -19,12 +19,7 @@ from ..runtime.model_access.llm import (
 from ..sources.source_spans import (
     SourceMaterial,
     normalize_grouped_source_ids,
-    source_spans,
-    source_table_inventory,
     source_supplement,
-    span_batches,
-    split_text_preserving_tables,
-    table_pages_for_text,
 )
 from ..utils import normalize_space
 from .report_checkpoint import (
@@ -278,44 +273,6 @@ class ReportGenerator:
         report = normalize_grouped_source_ids(report)
         report = normalize_report_title(report, paper.title)
         return GeneratedReport(report, result.tables, result.draft, fact_draft=result.fact_draft)
-
-    def _chunks(self, text: str) -> list[str]:
-        return split_text_preserving_tables(text, self.config.max_chunk_chars)
-
-    def analysis_inputs(self, parsed: ParsedPaper) -> tuple[list[str], list[list[dict]], dict]:
-        """Return the bounded shard plan; retained for budget calculators and compatibility."""
-        material = SourceMaterial.build(parsed, max_shard_chars=self.config.max_chunk_chars)
-        shards = [shard.prompt_text for shard in material.shards] or [""]
-        try:
-            spans = source_spans(parsed)
-            banks = span_batches(spans, len(shards))
-        except Exception:
-            spans, banks = {}, [[] for _ in shards]
-        limit = max(4000, min(self.config.max_chunk_chars, 16000))
-        for shard_text, bank in zip(shards, banks):
-            table_pages = set(self._table_pages(parsed, shard_text))
-            present = {span["source_id"] for span in bank}
-            bank.extend(
-                span
-                for key, span in spans.items()
-                if span["page"] in table_pages and key not in present
-            )
-            retained: list[dict] = []
-            size = 0
-            for span in sorted(bank, key=lambda s: s["page"] not in table_pages):
-                if size + len(span["quote"]) <= limit:
-                    retained.append(span)
-                    size += len(span["quote"])
-            bank[:] = retained
-        return shards, banks, spans
-
-    @staticmethod
-    def _table_pages(parsed: ParsedPaper, chunk: str) -> list[int]:
-        try:
-            inventory = source_table_inventory(parsed)
-        except Exception:
-            return []
-        return table_pages_for_text(chunk, inventory)
 
     def _extractive_report(
         self,

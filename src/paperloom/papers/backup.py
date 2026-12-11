@@ -15,10 +15,12 @@ import time
 import uuid
 import zipfile
 import zlib
+from typing import BinaryIO, IO
 
 import yaml
 
 from ..config import load_config
+from ..reading.session_storage import portable_session_chunks
 from ..runtime.jobs.job_store import JobStore
 from .reading_state import _locked
 from ..utils import write_json, read_json
@@ -33,13 +35,16 @@ EXTENSIONS = {".json", ".md", ".html", ".pdf", ".png", ".jpg", ".jpeg", ".webp",
 PROFILE_PATH = re.compile(r"project/profiles/(?:(deleted-profiles)/)?([a-z0-9][a-z0-9-]{0,62}\.yaml)")
 
 
-def sha(path: Path) -> str:
+def _stream_digest(stream: IO[bytes]) -> str:
     value = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(block)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        value.update(block)
     return value.hexdigest()
 
+
+def sha(path: Path) -> str:
+    with path.open("rb") as stream:
+        return _stream_digest(stream)
 
 def safe_name(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
@@ -61,6 +66,8 @@ def allowed(value: str) -> bool:
     if parts[0] != "data" or len(parts) < 2:
         return False
     data = parts[1:]
+    if data[0] == ".reading":
+        return bool(re.fullmatch(r"data/\.reading/(?:[a-f0-9]{32}\.json|sources/[a-f0-9]{64}\.pdf)", value))
     if any(part.startswith(".") for part in data) and not (len(data) == 2 and data[0] == ".jobs"):
         return False
     if len(data) == 1:
@@ -94,10 +101,16 @@ def inventory(root: Path) -> dict[str, Path]:
     return result
 
 
+def _tree_snapshot(root: Path) -> tuple[str, dict[str, str]]:
+    digests = {name: sha(path) for name, path in sorted(inventory(root).items())
+               if not name.endswith(".lock")}
+    fingerprint = hashlib.sha256(json.dumps(list(digests.items())).encode()).hexdigest()
+    return fingerprint, digests
+
+
 def tree_hash(root: Path) -> str:
-    records = [(name, sha(path)) for name, path in sorted(inventory(root).items())
-               if not name.endswith(".lock")]
-    return hashlib.sha256(json.dumps(records).encode()).hexdigest()
+    fingerprint, _ = _tree_snapshot(root)
+    return fingerprint
 
 
 def rename_directory(source: Path, target: Path) -> None:
@@ -121,7 +134,7 @@ class BackupService:
         self.backups = contained(self.project / "backups", self.project)
         self.restores = contained(self.project / "restored", self.project)
 
-    def _selection(self, reports: bool, pdfs: bool, secrets: bool) -> dict[str, Path]:
+    def _selection(self, reports: bool, pdfs: bool, secrets: bool, reading_sessions: bool) -> dict[str, Path]:
         files = {"project/config.yaml": self.config_path}
         if secrets and (self.project / ".env").is_file():
             files["project/.env"] = contained(self.project / ".env", self.project)
@@ -131,9 +144,17 @@ class BackupService:
                 files[key] = path
         for name, path in inventory(self.output).items():
             key = "data/" + name
+            if reading_sessions and re.fullmatch(r"\.reading/[a-f0-9]{32}\.progress", name):
+                # Track concurrent edits through the final stat check. The
+                # archive carries this answer inside its owning session JSON.
+                if path.with_suffix(".json").is_file():
+                    files[key] = path
+                continue
             if not allowed(key):
                 continue
             parts = PurePosixPath(name).parts
+            if parts[0] == ".reading" and not reading_sessions:
+                continue
             artifact = ("reports" in parts or parts[0] in {"weekly", "comparisons", "citations", "versions", "direction-overviews"}
                         or path.suffix.lower() not in {".json", ".pdf"})
             if path.suffix.lower() == ".pdf":
@@ -144,12 +165,12 @@ class BackupService:
             files[key] = path
         return files
 
-    def create(self, *, reports=False, pdfs=False, secrets=False) -> Path:
+    def create(self, *, reports=False, pdfs=False, secrets=False, reading_sessions=False) -> Path:
         self.backups.mkdir(parents=True, exist_ok=True)
         name = f"paperloom-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.zip"
         destination = self.backups / name
         temporary = destination.with_suffix(".tmp")
-        files = self._selection(reports, pdfs, secrets)
+        files = self._selection(reports, pdfs, secrets, reading_sessions)
         before = {key: (p.stat().st_size, p.stat().st_mtime_ns) for key, p in files.items()}
         if len(files) > MAX_FILES or sum(item[0] for item in before.values()) > MAX_TOTAL:
             raise ValueError("备份超出首版限制（10 万文件 / 20 GiB）")
@@ -159,17 +180,25 @@ class BackupService:
                 for key, path in sorted(files.items()):
                     if before[key][0] > MAX_FILE:
                         raise ValueError("单文件不能超过 2 GiB")
+                    if path.suffix == ".progress":
+                        continue
                     digest = hashlib.sha256()
+                    progress_key = key.removesuffix(".json") + ".progress"
+                    size = 0
                     with path.open("rb") as source, archive.open(key, "w", force_zip64=True) as target:
-                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                        blocks = (portable_session_chunks(path, files[progress_key]) if progress_key in files
+                                  else iter(lambda: source.read(1024 * 1024), b""))
+                        for block in blocks:
                             target.write(block)
                             digest.update(block)
-                    entries.append({"path": key, "size": before[key][0], "sha256": digest.hexdigest()})
+                            size += len(block)
+                    entries.append({"path": key, "size": size, "sha256": digest.hexdigest()})
                 manifest = {"format": "paperloom-backup", "version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                             "source_project": str(self.project), "source_output": str(self.output),
-                            "options": {"reports": reports, "pdfs": pdfs, "secrets": secrets}, "files": entries}
+                            "options": {"reports": reports, "pdfs": pdfs, "secrets": secrets,
+                                        "reading_sessions": reading_sessions}, "files": entries}
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-            after = self._selection(reports, pdfs, secrets)
+            after = self._selection(reports, pdfs, secrets, reading_sessions)
             if before != {key: (p.stat().st_size, p.stat().st_mtime_ns) for key, p in after.items()}:
                 raise ValueError("资料在备份期间发生变化，请等待任务结束并停止编辑后重试")
             self.inspect(temporary)
@@ -179,7 +208,7 @@ class BackupService:
             temporary.unlink(missing_ok=True)
 
     @staticmethod
-    def inspect(path: Path) -> dict:
+    def inspect(path: Path | BinaryIO) -> dict:
         try:
             with zipfile.ZipFile(path) as archive:
                 infos = archive.infolist()
@@ -214,11 +243,9 @@ class BackupService:
                         raise ValueError("备份包含链接、加密文件或过大文件")
                     if type(record["size"]) is not int or info.file_size != record["size"]:
                         raise ValueError("备份文件长度不匹配")
-                    digest = hashlib.sha256()
                     with archive.open(info) as source:
-                        for block in iter(lambda: source.read(1024 * 1024), b""):
-                            digest.update(block)
-                    if digest.hexdigest() != record["sha256"]:
+                        member_hash = _stream_digest(source)
+                    if member_hash != record["sha256"]:
                         raise ValueError("备份完整性校验失败")
                 manifest["has_secrets"] = "project/.env" in names
                 return manifest
@@ -254,6 +281,8 @@ class BackupService:
         name = record["path"]
         # Most files (especially PDFs) are streamed separately without loading into memory.
         raw = archive.read(name)
+        if hashlib.sha256(raw).hexdigest() != record["sha256"]:
+            raise ValueError("备份内容已变化，请重新预览")
         if name == "project/config.yaml":
             config = yaml.safe_load(raw)
             if not isinstance(config, dict):
@@ -288,12 +317,20 @@ class BackupService:
         return name == "project/config.yaml" or (name.startswith(("data/.jobs/", "data/version-batches/", "data/version-state-")) and name.endswith(".json"))
 
     def preview(self, archive_path: Path, name: str, mode="keep") -> dict:
+        with archive_path.open("rb") as source:
+            plan, _ = self._restore_plan(archive_path, name, mode, source)
+        return plan
+
+    def _restore_plan(self, archive_path: Path, name: str, mode: str, source: BinaryIO) -> tuple[dict, dict]:
         if mode not in {"keep", "replace"}:
             raise ValueError("无效的冲突处理方式")
         target = self.target(name)
-        manifest = self.inspect(archive_path)
+        archive_hash = _stream_digest(source)
+        source.seek(0)
+        manifest = self.inspect(source)
+        current_hash, target_digests = _tree_snapshot(target)
         files = []
-        with zipfile.ZipFile(archive_path) as archive:
+        with zipfile.ZipFile(source) as archive:
             for record in manifest["files"]:
                 mapped = self._mapped(record["path"])
                 path = contained(target / mapped, target)
@@ -302,7 +339,10 @@ class BackupService:
                     if record["size"] > 64 * 1024**2:
                         raise ValueError("需要迁移的配置或任务记录过大")
                     fingerprint = hashlib.sha256(self._bytes(archive, record, manifest, target)).hexdigest()
-                existing = sha(path) if path.is_file() else None
+                existing = target_digests.get(mapped)
+                if existing is None and path.is_file():
+                    # A filesystem alias can resolve to a differently spelled inventory entry.
+                    existing = sha(path)
                 if path.exists() and not path.is_file():
                     raise ValueError("恢复文件与已有目录冲突")
                 other_profile = self._other_profile_path(record["path"], target)
@@ -313,21 +353,22 @@ class BackupService:
                 else:
                     action = "新增" if existing is None else "相同" if existing == fingerprint else "保留" if mode == "keep" else "替换"
                 files.append({"path": mapped, "action": action})
-        archive_hash = sha(archive_path)
-        current_hash = tree_hash(target)
         token = hashlib.sha256(json.dumps([archive_hash, str(target), current_hash, mode]).encode()).hexdigest()
-        return {"archive": str(archive_path.resolve()), "name": name, "target": str(target), "mode": mode,
+        plan = {"archive": str(archive_path.resolve()), "name": name, "target": str(target), "mode": mode,
                 "token": token, "archive_hash": archive_hash, "tree_hash": current_hash, "files": files,
                 "created_at": manifest["created_at"], "has_secrets": manifest["has_secrets"],
                 "counts": {action: sum(item["action"] == action for item in files) for action in ("新增", "相同", "保留", "替换")}}
+        return plan, manifest
 
     def restore(self, archive_path: Path, name: str, *, token: str, mode="keep") -> dict:
         self.restores.mkdir(parents=True, exist_ok=True)
         target = self.target(name)
-        with _locked(self.restores / f".{name}.lock"), closing(JobStore(self.restores / ".owners" / name, guard_restore=False)):
+        with (_locked(self.restores / f".{name}.lock"),
+              closing(JobStore(self.restores / ".owners" / name, guard_restore=False)),
+              archive_path.open("rb") as archive_source):
             if self.pending(name):
                 raise ValueError("该目录有中断的恢复操作，请先整理中断恢复，再重新预览")
-            plan = self.preview(archive_path, name, mode)
+            plan, manifest = self._restore_plan(archive_path, name, mode, archive_source)
             if plan["token"] != token:
                 raise ValueError("备份或目标目录已变化，请重新预览后再恢复")
             if target.exists():
@@ -337,14 +378,13 @@ class BackupService:
             stage = self.restores / f".stage-{identity}"
             before = self.restores / f"{name}-before-{identity[:12]}"
             journal = self.restores / f".restore-{identity}.json"
-            manifest = self.inspect(archive_path)
             try:
                 if target.exists():
                     shutil.copytree(target, stage)
                 else:
                     stage.mkdir()
                 actions = {item["path"]: item["action"] for item in plan["files"]}
-                with zipfile.ZipFile(archive_path) as archive:
+                with zipfile.ZipFile(archive_source) as archive:
                     for record in manifest["files"]:
                         mapped = self._mapped(record["path"])
                         if actions[mapped] in {"相同", "保留"}:
@@ -358,7 +398,12 @@ class BackupService:
                             destination.write_bytes(self._bytes(archive, record, manifest, target))
                         else:
                             with archive.open(record["path"]) as source, destination.open("wb") as output:
-                                shutil.copyfileobj(source, output, 1024 * 1024)
+                                digest = hashlib.sha256()
+                                for block in iter(lambda: source.read(1024 * 1024), b""):
+                                    digest.update(block)
+                                    output.write(block)
+                                if digest.hexdigest() != record["sha256"]:
+                                    raise ValueError("备份内容已变化，请重新预览")
                 if str(load_config(stage / "config.yaml").output_dir) != "run":
                     raise ValueError("恢复配置必须使用独立 run 目录；请选择替换冲突配置")
                 if sha(archive_path) != plan["archive_hash"] or tree_hash(target) != plan["tree_hash"]:

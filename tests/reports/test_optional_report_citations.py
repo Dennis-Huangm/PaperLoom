@@ -8,7 +8,7 @@ from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_citations import attach_citations
 from paperloom.reports.render import report_document
-from paperloom.sources.source_spans import source_spans
+from paperloom.sources.source_spans import SourceMaterial, source_spans
 
 
 @pytest.mark.parametrize('content', [
@@ -102,7 +102,6 @@ def test_distinct_exact_ids_share_one_page_snapshot_digest(monkeypatch):
 
 
 def test_unclosed_quote_preserves_prose_and_next_valid_id():
-    from paperloom.sources.source_spans import SourceMaterial
 
     page = 'A sufficiently long source excerpt for a usable citation.'
     parsed = ParsedPaper(page, [page])
@@ -126,13 +125,10 @@ def test_deduplicated_quote_retains_exact_offsets(id_first):
     assert (citation['source_id'], citation['start'], citation['end']) == (key, 0, len(page))
 
 
-@pytest.mark.parametrize('failure', ['none', 'source_bank', 'table_import', 'table_render'])
+@pytest.mark.parametrize('failure', ['none', 'table_import', 'table_render'])
 def test_generation_survives_optional_table_organization_failure(monkeypatch, failure):
-    import paperloom.reports.report as module
     from paperloom.reports.tables import ReportTables
     assert not hasattr(ReportTables, 'localize_annotations')
-    if failure == 'source_bank':
-        monkeypatch.setattr(module, 'source_spans', Mock(side_effect=ValueError('broken bank')))
     if failure == 'table_import':
         monkeypatch.setattr(ReportTables, 'from_notes', Mock(side_effect=ValueError('broken import')))
     if failure == 'table_render':
@@ -169,10 +165,8 @@ def test_generation_survives_optional_table_organization_failure(monkeypatch, fa
 
 
 def test_source_pages_do_not_add_model_calls_to_the_analysis_plan():
-    generator = ReportGenerator(SimpleNamespace(enabled=True), LLMConfig())
     parsed = ParsedPaper('A short complete parsed body.', ['Source context ' * 1000] * 20)
-    chunks, banks, _ = generator.analysis_inputs(parsed)
-    assert len(chunks) == len(banks) == 1
+    assert len(SourceMaterial.build(parsed).shards) == 1
 
 
 @pytest.mark.parametrize('available', [True, False])

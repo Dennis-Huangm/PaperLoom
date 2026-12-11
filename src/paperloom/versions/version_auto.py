@@ -14,8 +14,8 @@ from typing import Any
 from ..config import AppConfig
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint, task_warning
 from ..utils import read_json, write_json
-from .version_scope import update_options
-from .version_batch import VersionSyncBatch, update_candidates
+from .version_scope import automatic_options, update_options
+from .version_batch import VersionSyncBatch
 from .version_sync import BASE_ARXIV_ID_RE
 from .version_catalog import tracking_snapshot
 
@@ -58,25 +58,26 @@ class AutomaticVersionSync:
                          for batch in self.batches.recent(limit=None) if batch.get("origin") == "automatic"
                          for item in batch["items"]
                          for target, enabled in item.get("options", batch["options"]).items() if enabled}
-            eligible = []
-            for item in update_candidates(candidates, "all"):
+            # Oldest known update first, stable across page sorting and restarts.
+            candidates.sort(key=lambda item: (item.get("updated") or "", item["arxiv_id"]))
+            selected: list[dict[str, Any]] = []
+            model_papers = 0
+            for item in candidates:
                 options = update_options(item)
                 if not (options["report"] and policy.report or options["zotero"] and policy.zotero):
                     continue
                 item["attempted_targets"] = [target for target in ("report", "zotero")
                     if (item["arxiv_id"], item["latest_version"], target) in attempted]
-                if not any(enabled and getattr(policy, target) and target not in item["attempted_targets"]
-                           for target, enabled in options.items()):
+                remaining = automatic_options(options, report=policy.report, zotero=policy.zotero,
+                                              attempted_targets=item["attempted_targets"])
+                if not any(remaining.values()):
                     result["held"] += 1
+                elif len(selected) >= policy.max_papers or (remaining["report"] and model_papers >= policy.max_model_papers):
+                    result["deferred"] += 1
                 else:
-                    eligible.append(item)
-            # Oldest known update first, stable across page sorting and restarts.
-            eligible.sort(key=lambda item: (item.get("updated") or "", item["arxiv_id"]))
-            limit = policy.max_papers
-            if policy.report:
-                limit = min(limit, policy.max_model_papers)
-            selected = eligible[:limit]
-            result.update(selected=len(selected), deferred=len(eligible) - len(selected))
+                    selected.append(item)
+                    model_papers += int(remaining["report"])
+            result["selected"] = len(selected)
             if not selected:
                 result["status"] = "idle"
             else:

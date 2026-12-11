@@ -161,9 +161,13 @@ def test_stream_reuses_html_until_text_evidence_or_source_availability_changes(t
         value['messages'][0]['citations'][0]['page'] = True
         service.save(value)
         assert '第True页' in service.present(sid, render_cache=cache)['messages'][0]['html']
+        events = service.events(sid)
+        assert next(events)[0] == 'snapshot'
         source.unlink()
+        kind, delta = next(events)
+        assert kind == 'update'
+        assert '文件已缺失' in next(m['html'] for m in delta['messages'] if m['id'] == 'old')
         message = service.present(sid, render_cache=cache)['messages'][0]
-        assert render.call_count == 6
         assert '文件已缺失' in message['html'] and not message['citations'][0]['available']
         assert first['messages'][0]['citations'][0]['available']
 

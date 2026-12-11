@@ -1,5 +1,6 @@
 """Source membership and material versions shared by checks, views and plans."""
 from pathlib import Path
+from collections.abc import Collection
 
 from ..papers.feedback import FeedbackStore
 from ..papers.paper_data import base_id
@@ -60,6 +61,13 @@ def update_options(item: dict, scope: str = "all") -> dict[str, bool]:
     targets = scoped_targets(item, scope)
     return {"report": "report" in targets and material_status(item, "report") == "outdated",
             "zotero": "zotero" in targets and material_status(item, "zotero") == "outdated",
+            "obsidian": False}
+
+
+def automatic_options(options: dict[str, bool], *, report: bool, zotero: bool,
+                      attempted_targets: Collection[str]) -> dict[str, bool]:
+    return {"report": options["report"] and report and "report" not in attempted_targets,
+            "zotero": options["zotero"] and zotero and "zotero" not in attempted_targets,
             "obsidian": False}
 
 

@@ -122,7 +122,8 @@ class DailyPipeline:
             self.config, preferences["library"], self.clients.llm, self.output_root)
         if self._recent_interest.status in {"failed", "model_unavailable"}:
             task_warning("近期收藏引导", "无法归纳近期收藏关注点，本次继续使用基础检索和本地偏好排序。")
-        papers = offline_demo_papers() if demo else self._discover_papers(run_dir, force=force)
+        processed_ids = set() if force or demo else self._processed_ids()
+        papers = offline_demo_papers() if demo else self._discover_papers(run_dir, processed_ids)
         ranked = rank_papers(papers, self.config.discovery, self.config.ranking)
         feedback_entries = preferences["feedback"]
         feedback_store.apply(ranked, preferences["library"],
@@ -133,7 +134,6 @@ class DailyPipeline:
         ranked.sort(key=lambda item: (item.final_score, item.published_sort_key), reverse=True)
         new_plan = self.config.discovery.search_plan.get("version") == 2
         minimum_groups = 0 if new_plan else self.config.discovery.minimum_concept_groups
-        processed_ids = set() if force or demo else self._processed_ids()
         eligible = []
         self._selection_audit = []
         for paper in ranked:
@@ -220,13 +220,12 @@ class DailyPipeline:
                    {"profile_id": self.config.profile_id, "created_at": datetime.now(ZoneInfo(self.config.timezone)).isoformat(),
                     "items": rows, "search_log": getattr(self, "_search_log", [])})
 
-    def _discover_papers(self, run_dir: Path, force: bool = False):
+    def _discover_papers(self, run_dir: Path, excluded: set[str]):
         manifest = run_dir / f"discovery-{self.config.profile_id or 'default'}-{uuid.uuid4().hex[:12]}.json"
         self._discovery_manifest = manifest
         self._discovery_result = None
         service = DiscoveryService(self.config.discovery, self.clients.arxiv, self.clients.alphaxiv, self.output_root,
             conferences=self.clients.conferences if self.config.discovery.mode != "latest" else None)
-        excluded = set() if force else self._processed_ids()
         failure = None
         try:
             task_progress("正在从文献来源检索候选论文…", 8)
@@ -309,16 +308,23 @@ class DailyPipeline:
         today_ids = {item.get("paper", {}).get("arxiv_id") for item in today}
         for path in batch_root.glob("*/recommendations.json"):
             today_ids.update(item.get("paper", {}).get("arxiv_id") for item in read_json(path, []))
+        today_ids.intersection_update(processed)
+        if not today_ids:
+            return processed
         # Force runs may have included an older recommendation: keep its history filter.
         for directory in self.output_root.glob("????-??-??"):
             if directory.name < date_label:
                 today_ids.difference_update(
                     item.get("paper", {}).get("arxiv_id")
                     for item in read_recommendations(self.output_root, directory.name, self.config.profile_id))
+                if not today_ids:
+                    break
                 older_batches = directory / "batches" / (self.config.profile_id or "default")
                 for path in older_batches.glob("*/recommendations.json"):
                     today_ids.difference_update(
                         item.get("paper", {}).get("arxiv_id") for item in read_json(path, []))
+                    if not today_ids:
+                        return processed
         return processed - today_ids
 
     def _verify_selected(self, selected, demo: bool) -> dict[str, VerifiedMetadata]:

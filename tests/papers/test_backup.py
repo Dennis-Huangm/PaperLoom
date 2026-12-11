@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import stat
 from pathlib import Path
@@ -13,6 +14,7 @@ from paperloom.papers.backup import BackupService, sha
 from paperloom.cli import main
 from paperloom.runtime.jobs.job_store import JobStore
 from paperloom.papers.library import PaperLibraryStore
+from paperloom.reading.reading_chat import ReadingService
 from paperloom.utils import write_json, read_json
 from paperloom.web import create_app
 
@@ -71,6 +73,106 @@ def test_default_scope_and_full_backup_restore_with_path_migration(service, monk
     assert task["request"]["project_root"] == str(root)
     assert task["request"]["config"]["output_dir"] == str(root / "run")
     assert sha(service.output / "reading-state-alpha.json") == before
+
+
+@pytest.mark.parametrize("pdfs", [False, True])
+def test_reading_sessions_restore_question_scope_snapshot_and_optional_pdf(service, pdfs):
+    reading = ReadingService(service.output, None)
+    rid = "2026-09-25/reports/example/report.html"
+    (service.output / rid).write_text("<p>Report</p>", encoding="utf-8")
+    session = reading.create(None, report_id=rid)
+    references = reading.materials.snapshot(session["references"])
+    session["messages"] = [
+        {"role": "user", "text": "Which result?", "references": references},
+        {"role": "assistant", "status": "completed", "text": "The first result."},
+    ]
+    reading.save(session)
+    chat = reading.create(None, mode="workspace")
+    chat["messages"] = [{"role": "user", "text": "A separate question", "references": []}]
+    reading.save(chat)
+    write_json(reading.folder / "settings" / "config.json", {"model": "private-setting"})
+
+    archive = service.create(reading_sessions=True, pdfs=pdfs)
+    plan = service.preview(archive, "copy")
+    restored_root = Path(service.restore(archive, "copy", token=plan["token"])["target"]) / "run"
+    restored = ReadingService(restored_root, None)
+    assert restored.get(session["id"])["messages"] == session["messages"]
+    assert restored.present(session["id"])["messages"][1]["text"] == "The first result."
+    assert restored.present(chat["id"])["messages"] == chat["messages"]
+    assert not (restored.folder / "settings/config.json").exists()
+    source_id = references[0]["report"]["source_id"]
+    pdf = restored.folder / "sources" / f"{source_id}.pdf"
+    if pdfs:
+        assert pdf.read_bytes() == b"pdf fixture"
+    else:
+        assert not pdf.exists()
+    manifest = service.inspect(service.create(reports=True, pdfs=True))
+    assert not any(item["path"].startswith("data/.reading/") for item in manifest["files"])
+
+
+@pytest.mark.parametrize("stream_large_session", [False, True])
+def test_backup_of_running_answer_restores_partial_text_in_a_standalone_session(service, monkeypatch, stream_large_session):
+    reading = ReadingService(service.output, None)
+    session = reading.create(None, mode="workspace")
+    sid = session["id"]
+    session["messages"] = [{"role": "assistant", "id": "answer", "status": "queued", "text": ""}]
+    reading.save(session)
+    main = reading.path(sid)
+    before = main.read_bytes()
+    for count in range(1, 21):
+        reading.update_answer(sid, "answer", status="running", text="x" * count)
+    assert main.read_bytes() == before
+    assert reading.list(q="x" * 20)[0]["id"] == sid
+    if stream_large_session:
+        monkeypatch.setattr("paperloom.reading.session_storage._MAX_MERGE_BYTES", 1)
+    archive = service.create(reading_sessions=True)
+    with zipfile.ZipFile(archive) as zipped:
+        assert not any(name.endswith(".progress") for name in zipped.namelist())
+        row = json.loads(zipped.read(f"data/.reading/{sid}.json"))
+        if stream_large_session:
+            assert row["answer_progress"]["revision"] == row["packed_session"]["progress_revision"]
+            assert row["answer_progress"]["answer"]["text"] == "x" * 20
+        else:
+            assert row["messages"][-1]["text"] == "x" * 20
+            assert "progress_revision" not in row
+    plan = service.preview(archive, "active")
+    restored = Path(service.restore(archive, "active", token=plan["token"])["target"]) / "run"
+    answer = ReadingService(restored, None).get(sid)["messages"][-1]
+    assert (answer["status"], answer["text"]) == ("interrupted", "x" * 20)
+
+
+def test_restore_reads_new_pdf_once_for_validation_and_once_for_extraction(service, monkeypatch):
+    archive = service.create(pdfs=True)
+    plan = service.preview(archive, "copy")
+    open_member = zipfile.ZipFile.open
+    reads = []
+
+    def count_reads(self, name, *args, **kwargs):
+        filename = name.filename if isinstance(name, zipfile.ZipInfo) else name
+        if filename.endswith("paper.pdf"):
+            reads.append(filename)
+        return open_member(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", count_reads)
+    service.restore(archive, "copy", token=plan["token"])
+    assert reads == ["data/2026-09-25/reports/example/paper.pdf"] * 2
+
+
+def test_restore_checks_the_actual_bytes_written_to_stage(service, monkeypatch):
+    archive = service.create(pdfs=True)
+    plan = service.preview(archive, "copy")
+    open_member = zipfile.ZipFile.open
+
+    def changed_member(self, member, *args, **kwargs):
+        # Inspection opens a ZipInfo. Staging opens the validated member by name.
+        if isinstance(member, str) and member.endswith("paper.pdf"):
+            return io.BytesIO(b"changed fixture")
+        return open_member(self, member, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", changed_member)
+    with pytest.raises(ValueError, match="已变化"):
+        service.restore(archive, "copy", token=plan["token"])
+    assert not Path(plan["target"]).exists()
 
 
 def test_conflict_keep_replace_and_stale_preview(service):
@@ -193,9 +295,12 @@ def test_web_preview_restore_and_cli(service, capsys):
     with TestClient(app) as client:
         assert "备份与恢复" in client.get("/settings").text
         assert client.get("/backups").headers["cache-control"] == "no-store"
-        response = client.post("/backups/create", data={"profile_id": "alpha"})
+        sid = app.state.reading.create(None, mode="workspace")["id"]
+        response = client.post("/backups/create", data={"profile_id": "alpha", "reading_sessions": "true"})
         assert response.status_code == 200
         archive = Path(service.list()[0]["path"])
+        session_path = f"data/.reading/{sid}.json"
+        assert session_path in {entry["path"] for entry in service.inspect(archive)["files"]}
         assert client.get(f"/backups/download/{archive.name}").status_code == 200
         assert client.post("/backups/create", data={"profile_id": "wrong"}).status_code == 409
         plan = service.preview(archive, "copy")
@@ -208,6 +313,9 @@ def test_web_preview_restore_and_cli(service, capsys):
     result = json.loads(capsys.readouterr().out)
     main(["--config", str(service.config_path), "backup", "restore", str(archive), "--name", "cli-copy", "--token", result["token"]])
     assert json.loads(capsys.readouterr().out)["target"].endswith("cli-copy")
+    main(["--config", str(service.config_path), "backup", "create", "--reading-sessions"])
+    cli_archive = Path(json.loads(capsys.readouterr().out)["archive"])
+    assert session_path in {entry["path"] for entry in service.inspect(cli_archive)["files"]}
 
 
 def test_zip_symlinks_duplicates_and_declared_size_limit(service):
@@ -261,3 +369,14 @@ def test_graph_publication_keeps_local_assets_after_restore(service):
     restored = Path(result['target']) / 'run' / snapshot.relative_to(service.output)
     assert (restored / 'graph.js').read_text() == (snapshot / 'graph.js').read_text()
     assert (restored / 'graph.css').read_text() == (snapshot / 'graph.css').read_text()
+
+
+def test_restore_preview_hashes_existing_target_pdf_once(service):
+    archive = service.create(pdfs=True)
+    plan = service.preview(archive, "copy")
+    restored = service.restore(archive, "copy", token=plan["token"])
+    pdf = Path(restored["target"]) / "run/2026-09-25/reports/example/paper.pdf"
+    with patch("paperloom.papers.backup.sha", wraps=sha) as digest:
+        repeated = service.preview(archive, "copy")
+    assert repeated["counts"]["相同"] > 0
+    assert sum(call.args == (pdf,) for call in digest.call_args_list) == 1

@@ -590,3 +590,24 @@ def test_non_transient_or_single_attempt_empty_completion_never_retries(offline_
     with request_stage(stage), pytest.raises(RuntimeError):
         llm.chat("system", "payload", retry_on_error=retry_on_error)
     assert len(requests) == 1 and not sleeps
+
+
+@pytest.mark.parametrize("prior_request", [False, True])
+def test_timeout_retry_respects_rejected_stream_within_request_budget(offline_llm, prior_request):
+    timeout_at = 3 if prior_request else 2
+
+    def respond(request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(400, json={"error": {"param": "stream", "code": "unsupported_parameter"}})
+        if len(requests) == timeout_at:
+            return httpx.Response(524)
+        return completion(request)
+
+    llm, requests, _ = offline_llm(respond)
+    with request_stage("report"):
+        if prior_request:
+            assert llm.chat("system", "first") == "complete report"
+        with model_request_budget(2 if prior_request else 3):
+            assert llm.chat("system", "next") == "complete report"
+    modes = [json.loads(request.content).get("stream", False) for request in requests]
+    assert modes == [True] + [False] * timeout_at
