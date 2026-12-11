@@ -14,8 +14,9 @@ from typing import Callable
 from ..papers.paper_data import base_id, requested_version
 from ..reports.report_store import explicit_report
 from ..runtime.research_clients import ResearchClients
-from ..utils import read_json, write_json
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
+from ..utils import read_json
+from .session_storage import read_session, write_session
 from .reading_sources import ReferencedSources
 from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
@@ -80,7 +81,7 @@ class ReadingService:
         self.lock = threading.RLock()
         self.listeners: dict[str, set[Callable[[], None]]] = {}
         for path in self.folder.glob('*.json'):
-            value = read_json(path, {})
+            value = read_session(path, {})
             changed = False
             recovered = False
             user = {}
@@ -104,7 +105,7 @@ class ReadingService:
                 self.save(value)
             elif recovered:
                 # Migration must not reorder old chats or change answer text.
-                write_json(path, value)
+                write_session(path, value)
 
     def path(self, sid):
         if not re.fullmatch(r'[a-f0-9]{32}', sid):
@@ -115,7 +116,7 @@ class ReadingService:
         # Windows can reject opening a file while its atomic replacement completes.
         # Polling readers must share the writer lock, not just other writers.
         with self.lock:
-            value = read_json(self.path(sid), None)
+            value = read_session(self.path(sid))
         if value is None:
             raise LookupError('阅读会话不存在')
         return value
@@ -136,7 +137,7 @@ class ReadingService:
                     message['elapsed_seconds'] = max(0, (datetime.fromisoformat(end) -
                         datetime.fromisoformat(message['started_at'])).total_seconds())
             value['updated_at'] = now
-            write_json(self.path(value['id']), value)
+            write_session(self.path(value['id']), value)
             for notify in tuple(self.listeners.get(value['id'], ())):
                 try:
                     notify()
@@ -219,7 +220,7 @@ class ReadingService:
 
     def list(self, aid='', q='', *, include_empty=True, mode=''):
         with self.lock:
-            values = [read_json(path, {}) for path in self.folder.glob('*.json')]
+            values = [read_session(path, {}) for path in self.folder.glob('*.json')]
             results = []
             for row in values:
                 if not include_empty and not row.get('messages'):
@@ -381,20 +382,27 @@ class ReadingService:
                     raise ValueError('找不到需要重试的问题')
                 # Retry the original question; report eligibility and image capability are rechecked below.
                 web_enabled = original.get('web_enabled', False)
-                text, selection, validated = original['text'], original['selection'], original['images']
+                text, selection, validated = original['text'], original.get('selection', ''), original.get('images', [])
                 if validated and not settings['images']:
                     raise ValueError('当前模型未启用图片能力，请更换配置')
             if any(m['status'] in {'queued', 'running'} for m in value['messages']):
                 raise RuntimeError('当前会话正在回答，请等待或停止后发送')
             references = self.materials.references(value)
+            saved_materials = None
             if retry_of:
-                references = original.get('references', references)
+                saved_materials = original.get('references')
+                # Early single-paper sessions stored the snapshot only under report.
+                old_report = original.get('report') or {}
+                if saved_materials is None and old_report.get('id') and isinstance(old_report.get('text'), str):
+                    saved_materials = [{'report_id': old_report['id'], 'paper': value['paper'], 'report': old_report}]
+                if saved_materials is not None:
+                    references = saved_materials
             materials = ([] if not references and value.get('mode') == 'workspace'
                          else self.materials.snapshot(references))
             # A retry retains its exact earlier materials, but only after today's
             # report availability and version check has succeeded.
-            if retry_of and original.get('references'):
-                materials = deepcopy(original['references'])
+            if saved_materials:
+                materials = deepcopy(saved_materials)
             report = None
             if report_id:
                 report = next((r['report'] for r in materials if r['report_id'] == report_id), None)

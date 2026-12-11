@@ -20,6 +20,12 @@ Table placement is owned by reports/tables/placement.py and shared by current
 publication and legacy restoration. Tests mirror the domain directories.
 Maintenance scripts live in scripts/maintenance/; launcher paths remain stable.
 
+Reading sessions keep the distinct report texts for their messages in the same
+atomic JSON file as the conversation. Each round retains its report ID, PDF
+source and index into that session's text list. The storage code also reads
+older inline texts and packs them on the next save. Rollback archives retain
+their own copies of the texts referenced by their messages.
+
 ## Module boundaries
 
 ```text
