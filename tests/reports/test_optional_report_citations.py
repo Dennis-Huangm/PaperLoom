@@ -69,6 +69,38 @@ def test_single_bad_reference_does_not_lose_good_references(monkeypatch):
     assert len(data['citations']) == 1
 
 
+@pytest.mark.parametrize('id_first', [True, False])
+def test_id_and_literal_quote_with_same_text_resolve_independently(id_first):
+    parsed = ParsedPaper('', ['A sufficiently long source excerpt for a usable citation.'])
+    key = next(iter(source_spans(parsed))).replace('S1-', 'Q1-')
+    by_id = f'ID [[证据ID:{key}]]'
+    by_quote = f'Quote [[证据:{key}]]'
+    parts = [by_id, by_quote] if id_first else [by_quote, by_id]
+
+    report, evidence = attach_citations('\n'.join(parts), parsed, pdf_available=True, full_report=True)
+
+    linked = 'ID [1](paper.pdf#page=1)'
+    assert report.splitlines() == ([linked, 'Quote '] if id_first else ['Quote ', linked])
+    assert evidence['rejected_citations'] == 1
+    assert [entry['source_id'] for entry in evidence['citations']] == [key]
+
+
+def test_distinct_exact_ids_share_one_page_snapshot_digest(monkeypatch):
+    import hashlib
+
+    pages = [f'Page {i} provides a distinct source for this citation.' for i in range(1, 61)]
+    parsed = ParsedPaper('', pages)
+    keys = [key.replace('S1-', 'Q1-') for key in source_spans(parsed)]
+    raw = '\n'.join(f'[[证据ID:{key}]]' for key in keys)
+    hash_calls = Mock(wraps=hashlib.sha256)
+    monkeypatch.setattr(hashlib, 'sha256', hash_calls)
+
+    _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
+
+    assert evidence['cited_pages'] == list(range(1, 61))
+    assert hash_calls.call_count == 1
+
+
 @pytest.mark.parametrize('failure', ['none', 'source_bank', 'table_import', 'table_render'])
 def test_generation_survives_optional_table_organization_failure(monkeypatch, failure):
     import paperloom.reports.report as module

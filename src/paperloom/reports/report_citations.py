@@ -6,7 +6,7 @@ import unicodedata
 
 from markdown_it import MarkdownIt
 
-from ..sources.source_spans import source_spans, exact_span, normalize_grouped_source_ids
+from ..sources.source_spans import exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
 
 EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽量保留提供的原文片段 ID；
 没有 ID 时可以使用 [[证据:逐字复制的连续原文摘录]]，不要拼接或猜测原文。
@@ -65,8 +65,10 @@ def _attach(report, parsed, *, pdf_available, full_report):
     report = _strip_model_pages(report)
     pages = parsed.page_texts if parsed and pdf_available and full_report else []
     normalized = [normalize(page) for page in pages]
-    spans = source_spans(parsed) if pages else {}
-    citations, by_location, cache = [], {}, {}
+    digest = page_text_digest(pages) if pages else None
+    spans = source_spans(parsed, digest=digest) if pages else {}
+    citations, by_location = [], {}
+    id_cache, quote_cache = {}, {}
     rejected = 0
     headings = list(re.finditer(r'(?m)^##\s+([^\n]+)', report))
 
@@ -75,17 +77,17 @@ def _attach(report, parsed, *, pdf_available, full_report):
         try:
             if match[2] is not None:
                 key = match[2].strip()
-                if key not in cache:
-                    cache[key] = (spans.get(key) or exact_span(key, parsed)) if pages else None
-                source = cache[key]
+                if key not in id_cache:
+                    id_cache[key] = (spans.get(key) or exact_span(key, parsed, digest=digest)) if pages else None
+                source = id_cache[key]
             else:
                 quote = match[1]
                 needle = normalize(quote)
-                if needle not in cache:
+                if needle not in quote_cache:
                     matches = [i + 1 for i, page in enumerate(normalized) if needle and needle in page]
-                    cache[needle] = ({'page': matches[0], 'quote': quote}
-                                     if 20 <= len(needle) <= 600 and len(matches) == 1 else None)
-                source = cache[needle]
+                    quote_cache[needle] = ({'page': matches[0], 'quote': quote}
+                                           if 20 <= len(needle) <= 600 and len(matches) == 1 else None)
+                source = quote_cache[needle]
             if source is None:
                 rejected += 1
                 return ''
