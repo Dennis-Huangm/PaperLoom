@@ -159,14 +159,14 @@ class ReadingService:
         from ..reports.markdown_rendering import ReportRenderError
         from ..reports.render import markdown_with_math
         value = self.get(sid)
-        records = self.materials.index()
+        records = {}
         value['references'] = self.materials.present(self.materials.references(value), records=records)
         for message in value['messages']:
             if 'references' in message:
                 message['references'] = self.materials.present(message['references'], records=records)
             report = message.get('report')
             if report:
-                report['missing'] = report['id'] not in records
+                report['missing'] = self.materials.lookup(report['id'], records) is None
                 report.pop('text', None)
             if message['role'] != 'assistant':
                 continue

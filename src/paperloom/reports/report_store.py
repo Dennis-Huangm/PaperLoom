@@ -98,6 +98,8 @@ def find_report_by_id(output_root: Path, report_id: str, *, catalog: bool = True
     normalized = str(report_id or "").strip().replace("\\", "/")
     if not _REPORT_ID_RE.fullmatch(normalized):
         return None
+    if normalized.split("/")[2] in {".", ".."} or "\x00" in normalized:
+        return None
     resolved_root = output_root.resolve()
     html_path = (output_root / normalized).resolve()
     if not html_path.is_relative_to(resolved_root) or not html_path.is_file():

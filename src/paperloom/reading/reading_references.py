@@ -3,7 +3,7 @@ import hashlib
 import uuid
 
 from ..papers.paper_data import base_id, requested_version
-from ..reports.report_store import html_reports, quality_rank
+from ..reports.report_store import find_report_by_id, html_reports, quality_rank
 
 
 class ReadingReferences:
@@ -30,14 +30,18 @@ class ReadingReferences:
         return {'report_id': record.report_id, 'paper': record.paper,
                 'missing': not record.markdown_path.is_file()}
 
-    def index(self):
-        return {r.report_id: r for r in html_reports(self.root)}
+    def lookup(self, report_id, records):
+        """Reuse both hits and misses within one reading operation."""
+        if report_id not in records:
+            record = find_report_by_id(self.root, report_id)
+            records[report_id] = record if record and record.report_id == report_id else None
+        return records[report_id]
 
     def resolve(self, report_ids, *, records=None):
-        records = self.index() if records is None else records
+        records = {} if records is None else records
         result, papers = [], set()
         for rid in dict.fromkeys(report_ids):
-            record = records.get(rid)
+            record = self.lookup(rid, records)
             if not record or not record.markdown_path.is_file():
                 raise ValueError('报告缺失或不可读，请恢复报告或移除该引用')
             paper = record.paper
@@ -59,7 +63,7 @@ class ReadingReferences:
         if not matches:
             raise ValueError('生成对应版本的报告后才可阅读对话')
         chosen = max(matches, key=lambda r: (r.paper['version'], quality_rank(r.metadata), r.html_path.stat().st_mtime_ns))
-        return self.resolve([chosen.report_id])
+        return self.resolve([chosen.report_id], records={chosen.report_id: chosen})
 
     def references(self, value):
         if 'references' in value:
@@ -80,7 +84,7 @@ class ReadingReferences:
         return resolved
 
     def present(self, references, *, records=None):
-        records = self.index() if records is None else records
+        records = {} if records is None else records
         result = []
         for ref in references:
             try:
@@ -92,7 +96,7 @@ class ReadingReferences:
         return result
 
     def snapshot(self, references):
-        records = self.index()
+        records = {}
         validated = self.validate(references, records=records)
         if not validated:
             raise ValueError('请先引用至少一篇已有报告的论文')

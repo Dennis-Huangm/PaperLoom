@@ -1,6 +1,7 @@
 """Public reading boundaries for report-backed, multi-paper conversations."""
 import json
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -20,6 +21,59 @@ def report(config_path, aid='2401.12345', version=1):
     (folder / 'report.html').write_text('<p>report</p>', encoding='utf-8')
     (folder / 'report.md').write_text('Report for ' + aid, encoding='utf-8')
     return (folder / 'report.html').relative_to(config_path.parent / 'run').as_posix()
+
+
+def test_poll_reads_only_distinct_current_and_historical_reports(config_path):
+    from paperloom.reports import report_store
+
+    # The config fixture already contains two reports.
+    ids = [report(config_path, f'2410.{i:05d}') for i in range(98)]
+    root = config_path.parent / 'run'
+    with TestClient(create_app(config_path)) as client:
+        service = client.app.state.reading
+        session = client.post('/api/reading/sessions', json={'mode': 'workspace'}).json()
+        url = '/api/reading/sessions/' + session['id']
+        with patch.object(report_store, 'read_json', wraps=report_store.read_json) as reads:
+            for _ in range(3):
+                assert client.get(url).json()['references'] == []
+            assert reads.call_count == 0
+
+        refs = client.put(url + '/references', json={'report_ids': ids[:1]}).json()['references']
+        stored = service.get(session['id'])
+        stored['messages'] = [{'role': 'user', 'status': 'completed', 'references': refs, 'report': {'id': ids[0]}}]
+        service.save(stored)
+        with patch.object(report_store, 'read_json', wraps=report_store.read_json) as reads:
+            for _ in range(3):
+                current = client.get(url).json()
+                assert current['references'] == current['messages'][0]['references'] == refs
+                assert not current['messages'][0]['report']['missing']
+            assert reads.call_count == 3
+
+        client.put(url + '/references', json={'report_ids': []}).raise_for_status()
+        (root / ids[0]).unlink()
+        assert client.get(url).json()['messages'][0]['references'][0]['missing']
+        (root / ids[0]).write_text('restored', encoding='utf-8')
+        message = client.get(url).json()['messages'][0]
+        assert not message['references'][0]['missing'] and not message['report']['missing']
+        metadata = (root / ids[0]).with_name('metadata.json')
+        payload = json.loads(metadata.read_text(encoding='utf-8'))
+        payload['paper']['version'] = 2
+        metadata.write_text(json.dumps(payload), encoding='utf-8')
+        old_ref = client.get(url).json()['messages'][0]['references'][0]
+        assert old_ref['missing'] and old_ref['paper']['version'] == 1
+
+
+def test_only_catalog_report_ids_can_be_added(config_path):
+    rid = report(config_path)
+    date = (config_path.parent / 'run' / rid).parents[2]
+    for folder in (date, date / 'reports'):
+        (folder / 'report.html').write_text('not a report entry', encoding='utf-8')
+        (folder / 'metadata.json').write_text('{"paper":{"arxiv_id":"other","version":1}}', encoding='utf-8')
+        (folder / 'report.md').write_text('other', encoding='utf-8')
+    with TestClient(create_app(config_path)) as client:
+        for bad_id in (f'{date.name}/reports/../report.html', f'{date.name}/reports/./report.html', ' ' + rid):
+            response = client.post('/api/reading/sessions', json={'mode': 'workspace', 'report_ids': [bad_id]})
+            assert response.status_code == 400
 
 
 def test_reference_creation_is_report_gated_and_drafts_are_not_history(config_path):
