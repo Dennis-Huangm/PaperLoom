@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 from paperloom.config import DiscoveryConfig, RankingConfig
 from paperloom.papers.models import Author, Paper
-from paperloom.discovery.ranker import matched_concept_groups, rank_papers
+from paperloom.discovery.ranker import rank_papers
+from paperloom.discovery import ranker
 
 
 def make_paper(title: str, abstract: str) -> Paper:
@@ -52,8 +54,9 @@ def test_agentic_t2i_requires_both_concept_axes() -> None:
     )
     direct = make_paper("Agentic image generation", "An LLM agent controls a diffusion model.")
     generic_agent = make_paper("Database agent", "An LLM agent queries relational databases.")
-    assert matched_concept_groups(direct, discovery) == 2
-    assert matched_concept_groups(generic_agent, discovery) == 1
+    rank_papers([direct, generic_agent], discovery, RankingConfig())
+    assert direct.ranking_explanation["concept_groups"] == [["agent", "llm"], ["image generation", "diffusion"]]
+    assert generic_agent.ranking_explanation["concept_groups"] == [["agent", "llm"], []]
 
 
 def test_specific_domain_phrases_outrank_repeated_broad_words() -> None:
@@ -86,3 +89,19 @@ def test_specific_domain_phrases_outrank_repeated_broad_words() -> None:
         "AutoResearch",
         "autonomous research agent",
     ]
+
+
+def test_repeated_concept_groups_reuse_literal_hits_with_both_plan_versions():
+    paper = make_paper("Study", "Robots and Models")
+    discovery = DiscoveryConfig(positive_keywords=["robots", "robot"], negative_keywords=["robot"],
+                                concept_groups=[["robots", "robot"], ["ROBOTS"]])
+    for plan in ({}, {"version": 2}):
+        discovery.search_plan = plan
+        with patch.object(ranker, "_count_normalized_phrase", wraps=ranker._count_normalized_phrase) as count:
+            rank_papers([paper], discovery, RankingConfig())
+        scans = [call.args for call in count.call_args_list]
+        assert len(scans) == len(set(scans))
+        explanation = paper.ranking_explanation
+        assert explanation["positive_keywords"] == (["robots", "robot"] if plan else ["robots"])
+        assert explanation["negative_keywords"] == (["robot"] if plan else [])
+        assert explanation["concept_groups"] == [["robots"], ["ROBOTS"]]

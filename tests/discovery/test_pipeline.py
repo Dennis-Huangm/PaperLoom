@@ -264,9 +264,6 @@ def test_daily_pipeline_publishes_only_after_localization(
             title=item.title, authors=item.authors, sources=["arXiv only"]
         )
     )
-    monkeypatch.setattr("paperloom.discovery.pipeline.rank_papers", lambda papers, *_args: papers)
-    monkeypatch.setattr("paperloom.discovery.pipeline.matched_concept_groups", lambda *_args: 0)
-
     date_label = datetime.now(ZoneInfo(config.timezone)).date().isoformat()
     recommendation_path = tmp_path / "run" / date_label / "recommendations.json"
     write_json(recommendation_path, [{"paper": {"title": "Previous complete result"}}])
@@ -321,8 +318,6 @@ def test_delivery_failure_does_not_commit_processed_state(
     pipeline.clients.verifier = SimpleNamespace(
         verify=lambda item: VerifiedMetadata(title=item.title, authors=item.authors)
     )
-    monkeypatch.setattr("paperloom.discovery.pipeline.rank_papers", lambda papers, *_args: papers)
-    monkeypatch.setattr("paperloom.discovery.pipeline.matched_concept_groups", lambda *_args: 0)
     monkeypatch.setattr("paperloom.discovery.pipeline.localize_abstracts", lambda *_args: None)
 
     def fail_delivery(*_args, **_kwargs):
@@ -358,6 +353,7 @@ def test_daily_pipeline_uses_alphaxiv_only_after_arxiv_failure(
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="test")
     config.discovery.min_score = -1
     config.discovery.minimum_concept_groups = 2
+    config.discovery.concept_groups = [["image generation"], ["robotics"]]
     config.discovery.recommendation_count = 1
     config.discovery.alphaxiv_fallback_enabled = True
     config.discovery.arxiv_categories = ["cs.CV"]
@@ -376,8 +372,6 @@ def test_daily_pipeline_uses_alphaxiv_only_after_arxiv_failure(
     pipeline.clients.verifier = SimpleNamespace(
         verify=lambda item: VerifiedMetadata(title=item.title, authors=item.authors)
     )
-    monkeypatch.setattr("paperloom.discovery.pipeline.rank_papers", lambda papers, *_args: papers)
-    monkeypatch.setattr("paperloom.discovery.pipeline.matched_concept_groups", lambda *_args: 1)
     monkeypatch.setattr("paperloom.discovery.pipeline.localize_abstracts", lambda *_args: None)
 
     pipeline.run(force=True, demo=False, deliver=False)
@@ -413,8 +407,6 @@ def test_fallback_does_not_publish_empty_success_when_all_candidates_are_process
         search=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("429"))
     )
     pipeline.clients.alphaxiv = SimpleNamespace(discover=lambda **_kwargs: [paper])
-    monkeypatch.setattr("paperloom.discovery.pipeline.rank_papers", lambda papers, *_args: papers)
-    monkeypatch.setattr("paperloom.discovery.pipeline.matched_concept_groups", lambda *_args: 0)
     write_json(tmp_path / "run" / "state-test.json", {"processed": [paper.arxiv_id]})
 
     with __import__("pytest").raises(RuntimeError, match="已阻止发布重复的空日报"):

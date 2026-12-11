@@ -23,7 +23,7 @@ from .recent_interest import (
 from ..papers.models import Paper, VerifiedMetadata
 from ..papers.reading_state import _locked
 from ..integrations.obsidian import ObsidianExporter
-from .ranker import matched_concept_groups, rank_papers, finish_explanation
+from .ranker import count_matched_concept_groups, rank_papers, finish_explanation
 from .plan_selection import evaluate_plan, selectable
 from ..reports.render import render_recommendations
 from ..runtime.research_clients import ResearchClients
@@ -142,7 +142,7 @@ class DailyPipeline:
                 reasons.append({"reason": "历史已推荐"})
             required = (min(minimum_groups, self.config.discovery.alphaxiv_minimum_concept_groups)
                         if "alphaxiv" in paper.discovery_sources else minimum_groups)
-            if matched_concept_groups(paper, self.config.discovery) < required:
+            if required and count_matched_concept_groups(paper.ranking_explanation) < required:
                 reasons.append({"reason": f"概念组命中不足（需要 {required} 组）"})
             if reasons:
                 finish_explanation(paper)

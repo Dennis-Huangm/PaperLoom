@@ -137,6 +137,8 @@ def test_damaged_and_blank_pdf_warnings_and_pagination(tmp_path):
     second = index.search("稀疏", kind="metadata", page=2)
     assert first["total"] == 24 and len(first["items"]) == 20 and len(second["items"]) == 4
     assert not {x["id"] for x in first["items"]} & {x["id"] for x in second["items"]}
+    assert index.search("稀疏", kind="metadata", page=10**30) == second
+    assert index.search("missing", page=20)["page"] == 1
     path.with_name("paper.pdf").unlink()
     with pymupdf.open() as pdf:
         pdf.new_page()
@@ -333,6 +335,12 @@ def test_rebuild_repairs_corrupt_fts_segments(tmp_path):
     assert not index.status().get("error")
     with pytest.raises(sqlite3.DatabaseError):
         index.search("Unique")
+    summary = index.status()
+    with patch.object(index, "_read", wraps=index._read) as read:
+        page_status, page = index.search_page("Unique")
+    assert read.call_count == 1
+    assert page_status == {**summary, "error": "本地搜索索引损坏，请点击重建索引"}
+    assert page == {"items": [], "total": 0, "page": 1, "pages": 0}
     index.refresh(rebuild=True)
     assert index.search("Unique")["total"] == 1
 

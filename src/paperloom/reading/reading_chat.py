@@ -1,6 +1,7 @@
 """Version-bound reading conversations, independent of report lifecycle."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 import unicodedata
@@ -9,7 +10,7 @@ from urllib.parse import quote, urlsplit
 import uuid
 import base64
 import os
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from ..papers.paper_data import base_id, requested_version
 from ..reports.report_store import explicit_report
@@ -28,6 +29,12 @@ from .reading_citations import (
     recover_legacy_evidence,
     prepare_source_text,
 )
+
+
+class _RenderedAnswer(NamedTuple):
+    inputs: tuple[str, bool, str]
+    html: str
+    citations: list[dict]
 
 
 def timestamp():
@@ -156,11 +163,15 @@ class ReadingService:
             if not listeners:
                 self.listeners.pop(sid, None)
 
-    def present(self, sid):
+    def present(self, sid, *, render_cache=None):
         from ..reports.markdown_rendering import ReportRenderError
         from ..reports.render import markdown_with_math
         value = self.get(sid)
         report_cache = {}
+        source_available = {}
+        if render_cache is not None:
+            for removed in render_cache.keys() - {m.get('id') for m in value['messages']}:
+                del render_cache[removed]
         references = self.materials.references(value, report_cache=report_cache)
         value['references'] = self.materials.present(references, report_cache=report_cache)
         for message in value['messages']:
@@ -176,13 +187,29 @@ class ReadingService:
                 message['elapsed_seconds'] = max(0, (datetime.now(timezone.utc) -
                     datetime.fromisoformat(message['started_at'])).total_seconds())
             citations = registered_evidence(message)
-            text = prepare_source_text(message['text'], citations,
-                                       streaming=message.get('status') in {'queued', 'running'})
-            used = set(SOURCE_MARKER.findall(text))
-            message['citations'] = [c for cid, c in citations.items() if cid in used]
             # The full registry is durable server state, not the visible list of
             # excerpts actually referenced by this answer.
             message.pop('evidence', None)
+            for item in citations.values():
+                if item.get('kind') != 'external':
+                    source_name = f"{item['source_id']}.pdf"
+                    if source_name not in source_available:
+                        source_available[source_name] = (self.folder / 'sources' / source_name).exists()
+                    item['available'] = source_available[source_name]
+            streaming = message.get('status') in {'queued', 'running'}
+            mid = message.get('id')
+            if render_cache is not None and mid is not None:
+                # Keep registry order and JSON types: e.g. legacy true and 1
+                # compare equal in Python but render different page labels.
+                evidence_key = json.dumps(list(citations.values()), ensure_ascii=False, sort_keys=True) if citations else ''
+                render_inputs = (message['text'], streaming, evidence_key)
+                cached = render_cache.get(mid)
+                if cached is not None and cached.inputs == render_inputs:
+                    message['html'], message['citations'] = cached.html, cached.citations
+                    continue
+            text = prepare_source_text(message['text'], citations, streaming=streaming)
+            used = set(SOURCE_MARKER.findall(text))
+            message['citations'] = [c for cid, c in citations.items() if cid in used]
             citation_urls = set()
             def citation(match):
                 item = citations.get(match[1])
@@ -195,18 +222,12 @@ class ReadingService:
                     url = quote(item['url'], safe=":/?#@!$&*+,;=%-._~")
                     citation_urls.add(url)
                     return f'[来源 · {target.hostname}]({url})'
-                exists = (self.folder / 'sources' / f"{item['source_id']}.pdf").exists()
-                item['available'] = exists
                 label = f"第{item['page']}页"
                 title = (item.get('paper_title') or item.get('paper_id') or '原文').replace('"', '&quot;').replace('\n', ' ')
-                if exists:
+                if item['available']:
                     citation_urls.add(item['url'])
-                return f'[{label}]({item["url"]} "{title}")' if exists else f"（{label}，文件已缺失）"
+                return f'[{label}]({item["url"]} "{title}")' if item['available'] else f"（{label}，文件已缺失）"
             text = SOURCE_MARKER.sub(citation, text)
-            for item in citations.values():
-                if item.get('kind') == 'external':
-                    continue
-                item['available'] = (self.folder / 'sources' / f"{item['source_id']}.pdf").exists()
             # Treat tag examples as literal text, including inside code spans.
             # Deleting angle-bracket content loses SVG names and comparisons.
             try:
@@ -216,6 +237,8 @@ class ReadingService:
                 # An incomplete table in a stream must not hide the rest of the conversation.
                 # The client displays the original answer using textContent until it parses.
                 message['html'] = ''
+            if render_cache is not None and mid is not None:
+                render_cache[mid] = _RenderedAnswer(render_inputs, message['html'], message['citations'])
         return value
 
     def list(self, aid='', q='', *, include_empty=True, mode=''):

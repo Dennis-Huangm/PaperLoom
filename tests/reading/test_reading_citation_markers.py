@@ -1,4 +1,5 @@
 import pytest
+from unittest.mock import patch
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
@@ -129,6 +130,44 @@ def test_bare_citation_normalization_is_evidence_bound_and_preserves_code():
     assert normalize_source_markers(normalized, {cid}) == normalized
 
 
+def test_stream_reuses_html_until_text_evidence_or_source_availability_changes(tmp_path):
+    from paperloom.reports.render import markdown_with_math
+
+    service = ReadingService(tmp_path, None)
+    sid, cid = 'c' * 32, 'ee528c7f4d6bff44'
+    source = service.folder / 'sources' / 'paper.pdf'
+    source.parent.mkdir()
+    source.touch()
+    value = {'id': sid, 'references': [], 'messages': [
+        {'id': 'old', 'role': 'assistant', 'status': 'completed', 'text': f'出处[[来源:{cid}]]',
+         'citations': [{'id': cid, 'source_id': 'paper', 'page': 1, 'url': '/source/paper#page=1'}]},
+        {'id': 'live', 'role': 'assistant', 'status': 'running', 'text': 'A'},
+    ]}
+    service.save(value)
+    cache = {}
+    with patch('paperloom.reports.render.markdown_with_math', wraps=markdown_with_math) as render:
+        first = service.present(sid, render_cache=cache)
+        assert render.call_count == 2
+        service.update_answer(sid, 'live', text='AB')
+        second = service.present(sid, render_cache=cache)
+        assert render.call_count == 3
+        assert second['messages'][0] == first['messages'][0]
+        assert 'AB' in second['messages'][1]['html']
+        value = service.get(sid)
+        value['messages'][0]['citations'][0]['paper_title'] = 'Changed title'
+        service.save(value)
+        assert 'Changed title' in service.present(sid, render_cache=cache)['messages'][0]['html']
+        assert render.call_count == 4
+        value['messages'][0]['citations'][0]['page'] = True
+        service.save(value)
+        assert '第True页' in service.present(sid, render_cache=cache)['messages'][0]['html']
+        source.unlink()
+        message = service.present(sid, render_cache=cache)['messages'][0]
+        assert render.call_count == 6
+        assert '文件已缺失' in message['html'] and not message['citations'][0]['available']
+        assert first['messages'][0]['citations'][0]['available']
+
+
 def test_mixed_bare_group_does_not_turn_unknown_id_into_a_page_link(tmp_path):
     cid, unknown = 'ee528c7f4d6bff44', '0123456789abcdef'
     service = ReadingService(tmp_path, None)
@@ -151,6 +190,37 @@ def test_mixed_bare_group_does_not_turn_unknown_id_into_a_page_link(tmp_path):
     missing_html = service.present('c' * 32)['messages'][0]['html']
     assert '第6页，文件已缺失' in missing_html
     assert not BeautifulSoup(missing_html, 'html.parser').find_all('a')
+
+
+def test_stream_reuses_plain_text_fallback_until_table_is_complete(tmp_path):
+    from paperloom.reports.render import markdown_with_math
+
+    service = ReadingService(tmp_path, None)
+    sid = 'f' * 32
+    table = '| a | b |\n|---|---|\n| 1 | 2 | 3 |'
+    service.save({'id': sid, 'references': [], 'messages': [
+        {'id': 'live', 'role': 'assistant', 'status': 'running', 'text': table},
+    ]})
+    cache = {}
+    with patch('paperloom.reports.render.markdown_with_math', wraps=markdown_with_math) as render:
+        for _ in range(2):
+            message = service.present(sid, render_cache=cache)['messages'][0]
+            assert message['html'] == '' and message['text'] == table
+        assert render.call_count == 1
+        service.update_answer(sid, 'live', text=table.removesuffix(' 3 |'))
+        assert '<table' in service.present(sid, render_cache=cache)['messages'][0]['html']
+        assert render.call_count == 2
+
+
+def test_legacy_nonstring_source_id_still_displays_missing_citation(tmp_path):
+    service = ReadingService(tmp_path, None)
+    sid, cid = 'e' * 32, 'ee528c7f4d6bff44'
+    service.save({'id': sid, 'references': [], 'messages': [
+        {'id': 'old', 'role': 'assistant', 'status': 'completed', 'text': f'出处[[来源:{cid}]]',
+         'citations': [{'id': cid, 'page': 2, 'source_id': [], 'url': '/source/legacy#page=2'}]},
+    ]})
+    message = service.present(sid)['messages'][0]
+    assert '文件已缺失' in message['html'] and not message['citations'][0]['available']
 
 
 @pytest.mark.parametrize('text', [

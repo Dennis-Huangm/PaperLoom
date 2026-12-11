@@ -54,10 +54,6 @@ def report_text_stage(key: str) -> bool:
     return key in {"report", REWRITE_STAGE, TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
 
 
-def current_request_stage() -> str:
-    return _REQUEST_STAGE.get()
-
-
 def role_for_stage(key: str) -> ModelRole:
     if key == TABLE_ORGANIZATION_STAGE:
         return "table_org"
@@ -68,9 +64,6 @@ def role_for_stage(key: str) -> ModelRole:
     if key.startswith("figure-") and not key.endswith("-text"):
         return "vision"
     return "general"
-
-
-_role_for_stage = role_for_stage
 
 
 @contextmanager

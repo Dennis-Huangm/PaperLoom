@@ -1,8 +1,7 @@
 # Architecture
 
-PaperLoom (知织) is the product name. The distribution `arxiv-research-assistant`,
-module `arxiv_ra`, legacy `arxiv-ra` command and persistent integration identifiers
-remain stable for compatibility. New installations expose both CLI names.
+PaperLoom (知织) uses `paperloom` as its distribution and Python package name.
+Start the CLI with `paperloom` or `python -m paperloom`.
 
 This project is a local-first application. The web UI and CLI are entry points;
 research data remains in the configured output directory and integrations only

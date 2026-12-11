@@ -1,7 +1,8 @@
 """Rebuildable, local keyword index. Original files remain the source of truth."""
 from __future__ import annotations
 
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -9,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import unicodedata
 import uuid
 from urllib.parse import urlencode
@@ -26,6 +28,7 @@ from ..runtime.artifacts import artifact_url
 KINDS = {"metadata": "标题与摘要", "notes": "个人笔记与标签", "report": "报告正文", "pdf": "PDF 原文"}
 QUALITIES = {"full": "全文报告", "abstract": "摘要级报告", "unknown": "质量未记录", "none": "不适用"}
 FTS_SCHEMA = "CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(normalized, tokenize='trigram')"
+_PAGE_SIZE = 20
 
 
 def normalize(value: str) -> str:
@@ -317,28 +320,52 @@ class SearchIndex:
         db.row_factory = sqlite3.Row
         return db
 
-    def status(self) -> dict:
-        if not self.path.exists():
-            return {}
-        try:
-            with closing(self._read()) as db:
+    @contextmanager
+    def _snapshot(self) -> Iterator[tuple[sqlite3.Connection | None, dict]]:
+        with ExitStack() as resources:
+            if not self.path.exists():
+                yield None, {}
+                return
+            try:
+                db = resources.enter_context(closing(self._read()))
+                db.execute("BEGIN")
                 row = db.execute("SELECT value FROM status WHERE key='summary'").fetchone()
-                return json.loads(row[0]) if row else {}
-        except (sqlite3.DatabaseError, ValueError):
-            return {"error": "搜索索引无法读取，请重建索引。原始资料不受影响。"}
+                summary = json.loads(row[0]) if row else {}
+            except (sqlite3.DatabaseError, ValueError):
+                yield None, {"error": "搜索索引无法读取，请重建索引。原始资料不受影响。"}
+                return
+            yield db, summary
+
+    def status(self) -> dict:
+        with self._snapshot() as (_, summary):
+            return summary
 
     def search(self, query: str, *, kind="", quality="", version: int | None = None, page=1) -> dict:
+        with self._snapshot() as (db, status):
+            return self._search(db, status, query, kind, quality, version, page)
+
+    def search_page(self, query: str, *, kind="", quality="", version: int | None = None, page=1) -> tuple[dict, dict]:
+        """Read the index summary and page from the same committed snapshot."""
+        with self._snapshot() as (db, status):
+            try:
+                return status, self._search(db, status, query, kind, quality, version, page)
+            except sqlite3.DatabaseError:
+                return ({**status, "error": "本地搜索索引损坏，请点击重建索引"},
+                        {"items": [], "total": 0, "page": 1, "pages": 0})
+
+    @staticmethod
+    def _search(db: sqlite3.Connection | None, status: dict, query: str, kind: str, quality: str,
+                version: int | None, page: int) -> dict:
         terms = query_terms(query)
         if (kind and kind not in KINDS) or (quality and quality not in QUALITIES):
             raise ValueError("无效的搜索筛选条件")
         if version is not None and version < 1:
             raise ValueError("修订版必须大于零")
         page = max(1, page)
-        result = {"items": [], "total": 0, "page": page, "pages": 0}
-        status = self.status()
-        if not terms or not status or status.get("error"):
-            return result
-        clauses, args = [], []
+        if not terms or db is None or not status or status.get("error"):
+            return {"items": [], "total": 0, "page": page, "pages": 0}
+        clauses = []
+        args: list[str | int] = []
         long_terms = [term for term in terms if len(term) >= 3]
         if long_terms:
             clauses.append("d.rowid IN (SELECT rowid FROM terms WHERE terms MATCH ?)")
@@ -347,24 +374,32 @@ class SearchIndex:
             clauses.append("instr(d.normalized,?)>0")
             args.append(term)
         for column, value in (("kind", kind), ("quality", quality), ("version", version)):
-            if value not in (None, ""):
+            if value is not None and value != "":
                 clauses.append(f"d.{column}=?")
                 args.append(value)
         where = " AND ".join(clauses)
-        with closing(self._read()) as db:
-            # One result per source; avoid flooding the page with every matching PDF chunk.
-            grouped = f"SELECT MIN(d.rowid) AS hit FROM docs d WHERE {where} GROUP BY d.source"
-            total = db.execute(f"SELECT COUNT(*) FROM ({grouped})", args).fetchone()[0]
-            pages = (total + 19) // 20
-            page = min(page, max(1, pages))
-            rows = db.execute(f"SELECT * FROM docs WHERE rowid IN ({grouped}) ORDER BY title,aid,version DESC,source LIMIT 20 OFFSET ?",
-                              [*args, (page - 1) * 20]).fetchall()
+        # Keep a single first matching row per source. Both the count and the
+        # clamped page offset reuse those IDs without repeating the text search.
+        rows = db.execute(f"""
+            WITH hits AS (SELECT MIN(d.rowid) AS hit FROM docs d WHERE {where} GROUP BY d.source),
+                 totals AS (SELECT COUNT(*) AS n FROM hits),
+                 pagination AS (SELECT n, MIN(?, MAX(0, (n - 1) / {_PAGE_SIZE})) AS page_index FROM totals)
+            SELECT d.*, (SELECT n FROM pagination) AS hit_count,
+                   (SELECT page_index + 1 FROM pagination) AS result_page
+            FROM hits JOIN docs d ON d.rowid = hits.hit
+            ORDER BY d.title, d.aid, d.version DESC, d.source
+            LIMIT {_PAGE_SIZE} OFFSET (SELECT {_PAGE_SIZE} * page_index FROM pagination)
+        """, [*args, min(page - 1, sys.maxsize)]).fetchall()
+        total = rows[0]["hit_count"] if rows else 0
+        pages = (total + _PAGE_SIZE - 1) // _PAGE_SIZE
         items = []
         for row in rows:
             item = dict(row)
+            del item["hit_count"]
+            del item["result_page"]
             item["snippet"] = snippet(item["body"], terms)
             items.append(item)
-        return {"items": items, "total": total, "page": page, "pages": pages}
+        return {"items": items, "total": total, "page": rows[0]["result_page"] if rows else 1, "pages": pages}
 
     def document(self, doc_id: str) -> dict | None:
         if not self.path.exists():

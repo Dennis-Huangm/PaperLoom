@@ -140,13 +140,14 @@ def register_reading_routes(app, templates, context, current_config, jobs, outpu
             def notify():
                 loop.call_soon_threadsafe(enqueue)
             previous = None
+            render_cache = {}
             subscribed = False
             try:
                 await run_in_threadpool(service.subscribe, sid, notify)
                 subscribed = True
                 while not stopping():
                     try:
-                        value = await run_in_threadpool(service.present, sid)
+                        value = await run_in_threadpool(service.present, sid, render_cache=render_cache)
                     except LookupError:
                         yield 'event: deleted\ndata: {}\n\n'
                         return
