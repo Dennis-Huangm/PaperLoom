@@ -91,21 +91,38 @@ def html_reports(output_root: Path) -> Iterator[StoredReport]:
 
 
 _REPORT_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}/reports/[^/\\]+/report\.html$")
+_CATALOG_ID_RE = re.compile(r"[^/\\]{4}-[^/\\]{2}-[^/\\]{2}/reports/[^/\\]+/report\.html")
 
 
-def find_report_by_id(output_root: Path, report_id: str, *, catalog: bool = True) -> StoredReport | None:
-    """Resolve one report directly in O(1) without scanning every metadata.json on disk."""
-    normalized = str(report_id or "").strip().replace("\\", "/")
-    if not _REPORT_ID_RE.fullmatch(normalized):
-        return None
+def find_report_by_id(output_root: Path, report_id: str, *, catalog: bool = True,
+                      exact_catalog_id: bool = False) -> StoredReport | None:
+    """Resolve one report directly. Reading sessions require the exact catalog spelling."""
+    normalized = str(report_id or "")
+    if exact_catalog_id:
+        if normalized != report_id or not _CATALOG_ID_RE.fullmatch(normalized):
+            return None
+    else:
+        normalized = normalized.strip().replace("\\", "/")
+        if not _REPORT_ID_RE.fullmatch(normalized):
+            return None
     if normalized.split("/")[2] in {".", ".."} or "\x00" in normalized:
         return None
     resolved_root = output_root.resolve()
-    html_path = (output_root / normalized).resolve()
-    if not html_path.is_relative_to(resolved_root) or not html_path.is_file():
+    html_path = output_root / normalized
+    if not html_path.is_file() or not html_path.resolve().is_relative_to(resolved_root):
         return None
-    metadata_path = html_path.with_name("metadata.json")
-    if not metadata_path.is_file():
+    if exact_catalog_id:
+        expected_folder = resolved_root / Path(normalized).parent
+        # On Windows a different case or a trailing dot can open the same file.
+        # A real directory link, on the other hand, has its own catalog spelling.
+        if html_path.parent.resolve().as_posix() != expected_folder.as_posix():
+            for folder in (html_path.parents[2], html_path.parent):
+                if not any(entry.name == folder.name for entry in folder.parent.iterdir()):
+                    return None
+        metadata_path = html_path.with_name("metadata.json")
+    else:
+        metadata_path = html_path.resolve().with_name("metadata.json")
+    if not metadata_path.is_file() or (exact_catalog_id and not metadata_path.resolve().is_relative_to(resolved_root)):
         return None
     try:
         payload = read_json(metadata_path, {})

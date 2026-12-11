@@ -30,18 +30,17 @@ class ReadingReferences:
         return {'report_id': record.report_id, 'paper': record.paper,
                 'missing': not record.markdown_path.is_file()}
 
-    def lookup(self, report_id, records):
+    def lookup(self, report_id, report_cache):
         """Reuse both hits and misses within one reading operation."""
-        if report_id not in records:
-            record = find_report_by_id(self.root, report_id)
-            records[report_id] = record if record and record.report_id == report_id else None
-        return records[report_id]
+        if report_id not in report_cache:
+            report_cache[report_id] = find_report_by_id(self.root, report_id, exact_catalog_id=True)
+        return report_cache[report_id]
 
-    def resolve(self, report_ids, *, records=None):
-        records = {} if records is None else records
+    def resolve(self, report_ids, *, report_cache=None):
+        report_cache = {} if report_cache is None else report_cache
         result, papers = [], set()
         for rid in dict.fromkeys(report_ids):
-            record = self.lookup(rid, records)
+            record = self.lookup(rid, report_cache)
             if not record or not record.markdown_path.is_file():
                 raise ValueError('报告缺失或不可读，请恢复报告或移除该引用')
             paper = record.paper
@@ -54,28 +53,30 @@ class ReadingReferences:
             result.append(self.describe(record))
         return result
 
-    def for_paper(self, aid):
+    def for_paper(self, aid, *, report_cache=None):
         version = requested_version(aid)
-        matches = [r for r in html_reports(self.root)
-                   if r.paper.get('arxiv_id') == base_id(aid)
+        report_cache = {} if report_cache is None else report_cache
+        report_cache.update((r.report_id, r) for r in html_reports(self.root))
+        matches = [r for r in report_cache.values()
+                   if r and r.paper.get('arxiv_id') == base_id(aid)
                    and (not version or r.paper.get('version') == version)
                    and type(r.paper.get('version')) is int and r.markdown_path.is_file()]
         if not matches:
             raise ValueError('生成对应版本的报告后才可阅读对话')
         chosen = max(matches, key=lambda r: (r.paper['version'], quality_rank(r.metadata), r.html_path.stat().st_mtime_ns))
-        return self.resolve([chosen.report_id], records={chosen.report_id: chosen})
+        return self.resolve([chosen.report_id], report_cache=report_cache)
 
-    def references(self, value):
+    def references(self, value, *, report_cache=None):
         if 'references' in value:
             return value['references']
         paper = value['paper']
         try:
-            return self.for_paper(f"{paper['arxiv_id']}v{paper['version']}")
+            return self.for_paper(f"{paper['arxiv_id']}v{paper['version']}", report_cache=report_cache)
         except ValueError:
             return [{'report_id': '', 'paper': paper, 'missing': True}]
 
-    def validate(self, references, *, records=None):
-        resolved = self.resolve([r['report_id'] for r in references], records=records)
+    def validate(self, references, *, report_cache=None):
+        resolved = self.resolve([r['report_id'] for r in references], report_cache=report_cache)
         if len(resolved) != len(references):
             raise ValueError('引用范围无效，请重新选择论文')
         for old, new in zip(references, resolved):
@@ -83,12 +84,12 @@ class ReadingReferences:
                 raise ValueError('报告版本已改变，请移除引用后重新选择')
         return resolved
 
-    def present(self, references, *, records=None):
-        records = {} if records is None else records
+    def present(self, references, *, report_cache=None):
+        report_cache = {} if report_cache is None else report_cache
         result = []
         for ref in references:
             try:
-                self.validate([ref], records=records)
+                self.validate([ref], report_cache=report_cache)
                 missing = False
             except ValueError:
                 missing = True
@@ -96,13 +97,13 @@ class ReadingReferences:
         return result
 
     def snapshot(self, references):
-        records = {}
-        validated = self.validate(references, records=records)
+        report_cache = {}
+        validated = self.validate(references, report_cache=report_cache)
         if not validated:
             raise ValueError('请先引用至少一篇已有报告的论文')
         result = []
         for ref in validated:
-            record = records[ref['report_id']]
+            record = report_cache[ref['report_id']]
             try:
                 text = record.markdown_path.read_text(encoding='utf-8')
             except (OSError, UnicodeError) as exc:

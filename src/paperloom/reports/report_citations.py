@@ -6,7 +6,7 @@ import unicodedata
 
 from markdown_it import MarkdownIt
 
-from ..sources.source_spans import exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
+from ..sources.source_spans import QUOTE_TOKEN, exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
 
 EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽量保留提供的原文片段 ID；
 没有 ID 时可以使用 [[证据:逐字复制的连续原文摘录]]，不要拼接或猜测原文。
@@ -14,7 +14,7 @@ EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽
 不自行编造引用编号或 PDF 页码；程序会为可定位的出处生成链接。"""
 
 
-TOKEN = re.compile(r"\[\[证据:(.*?)\]\]|\[\[证据ID:((?:(?!\[\[)[^\n])*?)\]\]", re.S)
+TOKEN = re.compile(QUOTE_TOKEN.pattern + r"|\[\[证据ID:((?:(?!\[\[)[^\n])*?)\]\]", re.S)
 
 
 def unavailable_citations():
@@ -96,9 +96,10 @@ def _attach(report, parsed, *, pdf_available, full_report):
             citation = by_location.get(key)
             if citation is None:
                 citation = {'id': len(citations) + 1, 'page': source['page'], 'quote': quote, 'sections': []}
-                citation.update({k: source[k] for k in ('source_id', 'start', 'end', 'text_sha256') if k in source})
                 by_location[key] = citation
                 citations.append(citation)
+            if 'source_id' in source and 'source_id' not in citation:
+                citation.update({k: source[k] for k in ('source_id', 'start', 'end', 'text_sha256')})
             section = next((h[1].strip() for h in reversed(headings) if h.start() < match.start()), '')
             if section and section not in citation['sections']:
                 citation['sections'].append(section)

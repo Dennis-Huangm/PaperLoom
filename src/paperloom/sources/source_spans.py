@@ -14,7 +14,7 @@ from ..utils import normalize_space
 
 SPAN_VERSION = 1
 ID_TOKEN = re.compile(r"\[\[证据ID:((?:(?!\[\[)[^\n])*?)\]\]")
-QUOTE_TOKEN = re.compile(r"\[\[证据:(.*?)\]\]", re.S)
+QUOTE_TOKEN = re.compile(r"\[\[证据:((?:(?!\[\[证据(?:ID)?:).)*?)\]\]", re.S)
 EXACT_ID = re.compile(r"Q1-([a-f0-9]{24})-(\d{1,6})-(\d{1,10})-(\d{1,10})")
 
 

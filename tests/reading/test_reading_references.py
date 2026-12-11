@@ -76,6 +76,29 @@ def test_only_catalog_report_ids_can_be_added(config_path):
             assert response.status_code == 400
 
 
+def test_legacy_session_reuses_catalog_records_with_original_directory_names(config_path):
+    from paperloom.reports import report_store
+    from paperloom.utils import write_json
+
+    root = config_path.parent / 'run'
+    original = root / report(config_path, '2411.12345')
+    (root / '2026-10-05').rename(root / 'oldx-10-05')
+    folder = root / 'oldx-10-05/reports/Paper'
+    (folder.parent / original.parent.name).rename(folder)
+    rid = 'oldx-10-05/reports/Paper/report.html'
+    paper = json.loads((folder / 'metadata.json').read_text(encoding='utf-8'))['paper']
+    sid = 'a' * 32
+    write_json(root / '.reading' / (sid + '.json'), {'id': sid, 'paper': paper, 'messages': []})
+    with TestClient(create_app(config_path)) as client:
+        with patch.object(report_store, 'read_json', wraps=report_store.read_json) as reads:
+            ref, = client.get('/api/reading/sessions/' + sid).json()['references']
+            assert reads.call_count == 3  # two fixture reports plus this legacy report
+        assert ref['report_id'] == rid and not ref['missing']
+        for variant in (rid, rid.replace('Paper/', 'paper/'), rid.replace('Paper/', 'Paper./')):
+            result = client.post('/api/reading/sessions', json={'mode': 'workspace', 'report_ids': [variant]})
+            assert result.status_code == (200 if variant == rid else 400)
+
+
 def test_reference_creation_is_report_gated_and_drafts_are_not_history(config_path):
     a, b = report(config_path), report(config_path, '2402.12345')
     with TestClient(create_app(config_path)) as client:

@@ -101,6 +101,31 @@ def test_distinct_exact_ids_share_one_page_snapshot_digest(monkeypatch):
     assert hash_calls.call_count == 1
 
 
+def test_unclosed_quote_preserves_prose_and_next_valid_id():
+    from paperloom.sources.source_spans import SourceMaterial
+
+    page = 'A sufficiently long source excerpt for a usable citation.'
+    parsed = ParsedPaper(page, [page])
+    key = next(iter(source_spans(parsed))).replace('S1-', 'Q1-')
+    text = f'Claim [[证据:broken] later prose [[证据ID:{key}]]'
+    grounded = SourceMaterial.build(parsed).resolve_citations(text)
+    output, evidence = attach_citations(grounded, parsed, pdf_available=True, full_report=True)
+    assert output == 'Claim [[证据:broken] later prose [1](paper.pdf#page=1)'
+    assert evidence['citations'][0]['source_id'] == key
+
+
+@pytest.mark.parametrize('id_first', [True, False])
+def test_deduplicated_quote_retains_exact_offsets(id_first):
+    page = 'A sufficiently long source excerpt for a usable citation.'
+    parsed = ParsedPaper(page, [page])
+    key = next(iter(source_spans(parsed))).replace('S1-', 'Q1-')
+    markers = [f'[[证据ID:{key}]]', f'[[证据:{page}]]']
+    _, evidence = attach_citations(' '.join(markers if id_first else reversed(markers)), parsed,
+                                   pdf_available=True, full_report=True)
+    citation, = evidence['citations']
+    assert (citation['source_id'], citation['start'], citation['end']) == (key, 0, len(page))
+
+
 @pytest.mark.parametrize('failure', ['none', 'source_bank', 'table_import', 'table_render'])
 def test_generation_survives_optional_table_organization_failure(monkeypatch, failure):
     import paperloom.reports.report as module
