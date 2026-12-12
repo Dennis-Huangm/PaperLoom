@@ -39,7 +39,8 @@ from paperloom.runtime.model_access.settings import build_config_update
 from paperloom.sources.source_spans import SourceMaterial
 
 
-def _sse_reply(text: str, *, finish: str = "stop", completion_tokens: int = 42) -> httpx.Response:
+def _sse_reply(text: str, *, finish: str = "stop", completion_tokens: int = 42,
+               reasoning_tokens: int | None = None) -> httpx.Response:
     chunks = [
         {"id": "c1", "created": 0, "model": "test", "object": "chat.completion.chunk",
          "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
@@ -47,6 +48,8 @@ def _sse_reply(text: str, *, finish: str = "stop", completion_tokens: int = 42) 
          "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
          "usage": {"prompt_tokens": 100, "completion_tokens": completion_tokens, "total_tokens": 100 + completion_tokens}},
     ]
+    if reasoning_tokens is not None:
+        chunks[-1]["usage"]["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
     body = b"".join(f"data: {json.dumps(item)}\n\n".encode("utf-8") for item in chunks) + b"data: [DONE]\n\n"
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
 
@@ -127,6 +130,46 @@ def test_llm_and_source_spans_have_no_upward_import_from_reports() -> None:
                     assert "reports" not in alias.name, f"Upward import in {rel_path}: {alias.name}"
 
 
+def test_review_stream_records_first_event_and_first_content_without_logging_text(monkeypatch):
+    from paperloom.runtime.model_access import llm as gateway
+
+    now = [100.0]
+    monkeypatch.setattr(gateway, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setenv('LLM_API_KEY', 'test-key')
+    monkeypatch.setenv('LLM_BASE_URL', 'https://offline.test/v1')
+
+    class Stream:
+        response = SimpleNamespace(headers={'content-type': 'text/event-stream'})
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def __iter__(self):
+            for instant, text, reason in [(101.25, None, None), (105.5, 'private ', None),
+                                          (106.0, 'response', 'stop')]:
+                now[0] = instant
+                choice = SimpleNamespace(index=0, delta=SimpleNamespace(content=text), finish_reason=reason)
+                yield SimpleNamespace(choices=[choice])
+
+    offline = Mock(base_url='https://offline.test/v1')
+    offline.with_options.return_value.chat.completions.create.return_value = Stream()
+    monkeypatch.setattr(gateway, 'OpenAI', lambda **kwargs: offline)
+    client = LLMClient(LLMConfig())
+    events = []
+    try:
+        response = client.complete(ModelRequest(role='review', system='sys', user='draft'), on_attempt=events.append)
+    finally:
+        client.close()
+    assert response.text == 'private response'
+    assert events[-1]['first_event_seconds'] == 1.25
+    assert events[-1]['first_content_seconds'] == 5.5
+    assert events[-1]['elapsed_seconds'] == 6.0
+    assert 'private' not in str(events) and 'draft' not in str(events)
+
+
 def test_model_gateway_streams_applies_role_policies_and_memoizes_unsupported_params(monkeypatch) -> None:
     seen_payloads: list[dict] = []
     clients: list[OpenAI] = []
@@ -144,7 +187,7 @@ def test_model_gateway_streams_applies_role_policies_and_memoizes_unsupported_pa
                 400,
                 json={"error": {"param": "reasoning_effort", "code": "unsupported_parameter", "message": "Unsupported reasoning_effort"}},
             )
-        return _sse_reply("ok", completion_tokens=123)
+        return _sse_reply("ok", completion_tokens=123, reasoning_tokens=78)
 
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_BASE_URL", "https://offline.test/v1")
@@ -160,6 +203,9 @@ def test_model_gateway_streams_applies_role_policies_and_memoizes_unsupported_pa
         events: list[dict] = []
         r1 = llm.complete(ModelRequest(role="extraction", system="sys", user="u1", stage="chunk-1"), on_attempt=events.append)
         assert r1.text == "ok" and r1.streamed is True and r1.completion_tokens == 123
+        finished = [e for e in events if e["event"] == "finished"][-1]
+        assert finished["prompt_tokens"] == 100 and finished["reasoning_tokens"] == 78
+        assert "first_event_seconds" not in finished and "first_content_seconds" not in finished
         # First request probed stream_options -> stripped, then reasoning_effort -> stripped, then succeeded with stream=True!
         assert [bool(p.get("stream")) for p in seen_payloads] == [True, True, True]
         assert "stream_options" in seen_payloads[0] and "stream_options" not in seen_payloads[1]
@@ -226,6 +272,7 @@ def test_vision_role_routes_to_figure_model_preset_and_caps_max_tokens(monkeypat
         assert calls[0][1]["stream"] is True
         finished = [e for e in events if e["event"] == "finished"][-1]
         assert finished["completion_tokens"] == 88 and finished["role"] == "vision"
+        assert finished["prompt_tokens"] == 100 and "reasoning_tokens" not in finished
         finish = "length"
         with pytest.raises(ReportOutputError, match="达到输出上限"):
             llm.complete(ModelRequest(role="vision", system="sys", user="describe", image_path=img))

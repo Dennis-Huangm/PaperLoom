@@ -16,6 +16,7 @@ from ..config import PDFConfig
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation, task_warning
 from ..utils import normalize_space, read_json
+from .experiment_context import experiment_context
 from .figure_sections import (
     BACK_MATTER_HEADING_RE,
     END_EXPERIMENT_RE,
@@ -193,12 +194,25 @@ def _extract_report_figures(
     referenced_appendices: set[str] = set()
     referenced_figures: set[int] = set()
     extracted: list[FigureCandidate] = []
+    scanned: list[str] = []
+    experiments: dict[int, FigureCandidate] = {}
+
+    def finish() -> list[FigureCandidate]:
+        if experiments:
+            mentions = experiment_context(scanned).figures
+            for number, figure in experiments.items():
+                if number in mentions:
+                    figure.section = mentions[number].section
+        return extracted
+
     seen_numbers: set[int] = set()
     for page_index in range(max_pages):
         task_checkpoint()
         page = document[page_index]
         events: list[tuple[fitz.Rect, str | _ExperimentReferences | tuple[int, str, fitz.Rect]]] = []
         text_blocks = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+        scanned.append('\n'.join(''.join(span['text'] for span in line['spans'])
+                                 for block in text_blocks for line in block.get('lines', [])))
         font_sizes: Counter[float] = Counter()
         for block in text_blocks:
             for line in block.get("lines", []):
@@ -265,7 +279,7 @@ def _extract_report_figures(
                 appendix = appendix_heading_id(value, allow_lettered=role != "method")
                 if appendix is not None or BACK_MATTER_HEADING_RE.fullmatch(value):
                     if not referenced_appendices and referenced_figures <= seen_numbers:
-                        return extracted
+                        return finish()
                     back_matter = True
                     role = "experiment" if appendix in referenced_appendices else "other"
                     section = value
@@ -340,11 +354,13 @@ def _extract_report_figures(
                 kind="page_figure", role=figure_role, section=section, image_available=available,
             )
             candidate.score = score_figure(candidate) + 5
+            if figure_role == 'experiment':
+                experiments[figure_number] = candidate
             extracted.append(candidate)
             seen_numbers.add(figure_number)
             if only_number is not None:
-                return extracted
-    return extracted
+                return finish()
+    return finish()
 
 
 def extract_report_figures(

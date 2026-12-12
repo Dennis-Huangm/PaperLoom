@@ -37,3 +37,32 @@ def test_preview_has_independent_visible_date_range(monkeypatch):
 def test_preview_rejects_invalid_range(days):
     with pytest.raises(ValueError):
         preview_profile({}, AppConfig(), lookback_days=days)
+
+
+def test_conference_preview_spends_budget_only_on_uncached_records(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from paperloom.discovery.conference_discovery import ConferenceClient, ConferenceRecord
+    from tests.discovery.test_conference_discovery import paper
+
+    cfg = AppConfig(output_dir=str(tmp_path))
+    draft = new_draft(cfg, 'agents', 'Agents', ['agents'], [], [], 'Agents', {})
+    draft['discovery'].update(mode='conference', conferences=['ACL'], conference_year_from=2024,
+                              conference_year_to=2024, max_candidates=50)
+    records = [ConferenceRecord('acl', 2024, f'Agents {i}', ['Ada Researcher'], 'https://example.org')
+               for i in range(31)]
+    directory = Mock(return_value=(records, 'https://example.org'))
+    def find(title):
+        result = paper('2101.00001')
+        result.title = title
+        return [result] if title == 'Agents 30' else []
+    lookup = Mock(side_effect=find)
+    monkeypatch.setattr(ConferenceClient, '_directory', directory)
+    monkeypatch.setattr(ResearchClients, 'arxiv', SimpleNamespace(find_by_title=lookup))
+    monkeypatch.setattr(ResearchClients, 'alphaxiv', SimpleNamespace(enabled=False))
+    monkeypatch.setattr(ResearchClients, 'llm', SimpleNamespace(enabled=False))
+    first = preview_profile(draft, cfg)
+    assert lookup.call_count == 30 and first['sources']['acl:2024']['not_examined'] == 1
+    second = preview_profile(draft, cfg)
+    assert lookup.call_count == 31 and directory.call_count == 1
+    assert second['counts']['retrieved'] == 1 and second['sources']['acl:2024']['cached']
+    assert {p.name for p in tmp_path.iterdir()} == {'.conference-cache'}

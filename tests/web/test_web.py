@@ -1255,12 +1255,15 @@ def test_history_report_captures_selected_day_before_queue_execution(tmp_path, m
 
 def test_queue_close_cancels_pending_jobs_without_dispatching_after_shutdown(tmp_path):
     manager = JobManager(tmp_path, max_parallel=1)
-    release, completed = threading.Event(), threading.Event()
+    started, release, completed = threading.Event(), threading.Event(), threading.Event()
     def running():
+        started.set()
         release.wait(5)
         completed.set()
         return tmp_path / "done.html"
     manager.submit("report", "running", running)
+    # A submitted worker can still be waiting at the pre-start cancellation check.
+    assert started.wait(2)
     pending = manager.submit("report", "pending", lambda: (_ for _ in ()).throw(AssertionError("cancelled")))
     manager.close()
     release.set()

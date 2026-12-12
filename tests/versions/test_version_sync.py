@@ -491,3 +491,16 @@ def test_version_export_exposes_shared_collection_receipt(setup, tmp_path):
     sync.config.obsidian = ObsidianConfig(enabled=True, vault_path=str(vault))
     result = sync.sync(paper().arxiv_id, obsidian=True)
     assert '收录回执' in result.read_text(encoding='utf-8')
+
+
+def test_fact_draft_does_not_mark_version_report_complete(setup, monkeypatch):
+    sync, _, _ = setup
+    path = sync.output_root / '2026-09-24/reports/draft/report.md'
+    write_json(path.with_name('metadata.json'), {'report_quality': 'full', 'report_delivery': 'fact_draft'})
+    path.write_text('draft')
+    monkeypatch.setattr('paperloom.reports.report_builder.PaperReportBuilder.build_arxiv_id', lambda *a, **k: path)
+    sync.sync(paper().arxiv_id, report=True)
+    result = operation(sync)
+    assert result['status'] == 'partial'
+    assert result['steps']['report']['status'] == 'degraded'
+    assert '精读改写' in result['steps']['report']['error']

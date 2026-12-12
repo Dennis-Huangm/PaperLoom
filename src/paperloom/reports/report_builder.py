@@ -288,6 +288,8 @@ class PaperReportBuilder:
             "parser": parsed.parser if parsed else None,
             **({"publication_review": publication} if publication else {}),
             "report_quality": report_quality,
+            "report_delivery": ("abstract" if report_quality == "abstract" else
+                                "fact_draft" if generated.used_fallback else "readable"),
             "errors": errors,
             "evidence": {k: v for k, v in evidence.items() if k != "citations"},
             "generated_at": datetime.now(ZoneInfo(self.config.timezone)).isoformat(),
@@ -298,7 +300,10 @@ class PaperReportBuilder:
         rid = report_path.with_suffix(".html").relative_to(self.output_root).as_posix()
         save_report_files(paper_dir, report, paper, payload, rid, catalog_root=self.output_root)
         if checkpoint:
-            checkpoint.publish(resumable=report_quality != "full")
+            if generated.used_fallback:
+                checkpoint.publish(resumable=False, fact_draft=True)
+            else:
+                checkpoint.publish(resumable=report_quality != "full")
         should_sync_obsidian = (
             self.config.obsidian.auto_sync if auto_sync_obsidian is None else auto_sync_obsidian
         )

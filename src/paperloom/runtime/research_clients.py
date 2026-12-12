@@ -11,7 +11,7 @@ from ..sources.arxiv_html import ArxivHtmlFigureClient
 from ..config import AppConfig
 from ..discovery.conference_discovery import ConferenceClient
 from .model_access.llm import LLMClient
-from .model_access.model_presets import ModelPresets
+from .model_access.model_presets import resolve_figure_endpoint
 from ..discovery.metadata import MetadataVerifier
 from ..sources.pdf_pipeline import PDFParser
 from ..reports.report import ReportGenerator
@@ -67,12 +67,7 @@ class ResearchClients:
     @cached_property
     def llm(self):
         def _build():
-            vision_endpoint = None
-            preset_id = getattr(self.config.llm, "figure_model_preset_id", "")
-            if preset_id and self.project_root is not None:
-                config_path = self.project_root / "config.yaml"
-                if config_path.is_file():
-                    vision_endpoint = ModelPresets(config_path).resolve_endpoint(preset_id)
+            vision_endpoint = resolve_figure_endpoint(self.config.llm, self.project_root)
             return LLMClient(self.config.llm, vision_endpoint=vision_endpoint)
 
         return self._own(_build)

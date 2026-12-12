@@ -172,9 +172,15 @@ def merge_report_figures(
 def experiment_material(figures: list[FigureCandidate]) -> str:
     """Give the writer placement cues. Detailed readings belong to the figure block."""
     return "\n\n".join(
-        f"图 {figure_number(f)}（{f.section}）：{f.caption.split('. ')[0][:180]}"
+        f"图 {figure_number(f)}（{f.section}）：{f.caption[:700]}"
         for f in figures if f.role == "experiment"
     ) or "无实验图材料。"
+
+
+EXPERIMENT_GROUP = re.compile(
+    r"(?m)^:::实验图组[ \t]+(?P<numbers>\d+(?:[ \t,，、]+\d+)*)[ \t]*\r?\n"
+    r"(?P<fields>(?:(?!^:::|^#{1,6} )[^\n]*\n)*)^:::[ \t]*\r?$"
+)
 
 
 def expand_experiment_groups(report: str, figures: list[FigureCandidate]) -> str:
@@ -194,10 +200,7 @@ def expand_experiment_groups(report: str, figures: list[FigureCandidate]) -> str
                 blocks.append(f"<!-- experiment-finding:{members} -->\n\n{finding[1].strip()}\n\n<!-- /experiment-finding -->")
         return "\n\n".join(blocks)
 
-    return re.sub(
-        r"(?m)^:::实验图组[ \t]+(?P<numbers>\d+(?:[ \t,，、]+\d+)*)[ \t]*\r?\n"
-        r"(?P<fields>(?:(?!^:::|^#{1,6} )[^\n]*\n)*)^:::[ \t]*\r?$", expand, report,
-    )
+    return EXPERIMENT_GROUP.sub(expand, report)
 
 
 def figure_reading(figure: FigureCandidate) -> list[str]:

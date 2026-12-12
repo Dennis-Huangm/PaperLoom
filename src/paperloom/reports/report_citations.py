@@ -6,7 +6,7 @@ import unicodedata
 
 from markdown_it import MarkdownIt
 
-from ..sources.source_spans import QUOTE_TOKEN, exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
+from ..sources.source_spans import ID_TOKEN, QUOTE_TOKEN, exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
 
 EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽量保留提供的原文片段 ID；
 没有 ID 时可以使用 [[证据:逐字复制的连续原文摘录]]，不要拼接或猜测原文。
@@ -14,7 +14,30 @@ EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽
 不自行编造引用编号或 PDF 页码；程序会为可定位的出处生成链接。"""
 
 
-TOKEN = re.compile(QUOTE_TOKEN.pattern + r"|\[\[证据ID:((?:(?!\[\[)[^\n])*?)\]\]", re.S)
+# A single Markdown escape before a token would disable the generated PDF link.
+# Consume it only with a complete marker, leaving math and doubled slashes alone.
+TOKEN = re.compile(r"(?:(?<!\\)\\)?(?:" + QUOTE_TOKEN.pattern + "|" + ID_TOKEN.pattern + ")", re.S)
+
+
+def filter_writer_ids(text: str, supplied: str) -> tuple[str, int]:
+    """Only a supplied identity can be reused, even for a physically valid Q1 range."""
+    allowed = set(ID_TOKEN.findall(normalize_grouped_source_ids(supplied)))
+    dropped = 0
+
+    def keep(match: re.Match) -> str:
+        nonlocal dropped
+        if match[2] is not None:
+            key = match[2].strip()
+            if key in allowed:
+                return f'[[证据ID:{key}]]'
+        elif match[0] in supplied:
+            # Legacy drafts may already contain a verbatim quotation marker.
+            return match[0]
+        dropped += 1
+        return ''
+
+    cleaned = TOKEN.sub(keep, normalize_grouped_source_ids(text))
+    return cleaned, dropped
 
 
 def unavailable_citations():

@@ -496,46 +496,56 @@ class ReadingService:
             except (RuntimeError, ValueError) as exc:
                 raise ValueError('图片无法读取或过大') from exc
             validated.append(picture)
+        # get() returns a detached session. PDF reads, hashing and snapshot writes
+        # must not hold the lock used by every session's stream and polling path.
+        value = self.get(sid)
+        if value.get('archived'):
+            raise ValueError('归档会话只读，请新建对话')
+        if any(m.get('request_id') == request_id for m in value['messages']):
+            return value
+        if retry_of:
+            original = next((m for m in value['messages'] if m['id'] == retry_of and m['role'] == 'user'), None)
+            if not original:
+                raise ValueError('找不到需要重试的问题')
+            # Retry the original question; report eligibility and image capability are rechecked below.
+            web_enabled = original.get('web_enabled', False)
+            text, selection, validated = original['text'], original.get('selection', ''), original.get('images', [])
+            if validated and not settings['images']:
+                raise ValueError('当前模型未启用图片能力，请更换配置')
+        if any(m['status'] in {'queued', 'running'} for m in value['messages']):
+            raise RuntimeError('当前会话正在回答，请等待或停止后发送')
+        references = self.materials.references(value)
+        saved_materials = None
+        if retry_of:
+            saved_materials = original.get('references')
+            # Early single-paper sessions stored the snapshot only under report.
+            old_report = original.get('report') or {}
+            if saved_materials is None and old_report.get('id') and isinstance(old_report.get('text'), str):
+                saved_materials = [{'report_id': old_report['id'], 'paper': value['paper'], 'report': old_report}]
+            if saved_materials is not None:
+                references = saved_materials
+        materials = ([] if not references and value.get('mode') == 'workspace'
+                     else self.materials.snapshot(references, reuse_saved=saved_materials is not None))
+        report = None
+        if report_id:
+            report = next((r['report'] for r in materials if r['report_id'] == report_id), None)
+            if report is None:
+                raise ValueError('选区来源不在本轮引用范围中')
+        elif retry_of:
+            report = deepcopy(original.get('report'))
+        elif value.get('mode', 'report') == 'report':
+            report = materials[0]['report']
+        if selection and not report:
+            raise ValueError('提问选区需要指定来源报告')
+        if references:
+            # A report may have disappeared or changed version during a long read.
+            self.materials.validate(references)
         with self.lock:
-            value = self.get(sid)
-            if value.get('archived'):
-                raise ValueError('归档会话只读，请新建对话')
-            if any(m.get('request_id') == request_id for m in value['messages']):
-                return value
-            if retry_of:
-                original = next((m for m in value['messages'] if m['id'] == retry_of and m['role'] == 'user'), None)
-                if not original:
-                    raise ValueError('找不到需要重试的问题')
-                # Retry the original question; report eligibility and image capability are rechecked below.
-                web_enabled = original.get('web_enabled', False)
-                text, selection, validated = original['text'], original.get('selection', ''), original.get('images', [])
-                if validated and not settings['images']:
-                    raise ValueError('当前模型未启用图片能力，请更换配置')
-            if any(m['status'] in {'queued', 'running'} for m in value['messages']):
-                raise RuntimeError('当前会话正在回答，请等待或停止后发送')
-            references = self.materials.references(value)
-            saved_materials = None
-            if retry_of:
-                saved_materials = original.get('references')
-                # Early single-paper sessions stored the snapshot only under report.
-                old_report = original.get('report') or {}
-                if saved_materials is None and old_report.get('id') and isinstance(old_report.get('text'), str):
-                    saved_materials = [{'report_id': old_report['id'], 'paper': value['paper'], 'report': old_report}]
-                if saved_materials is not None:
-                    references = saved_materials
-            materials = ([] if not references and value.get('mode') == 'workspace'
-                         else self.materials.snapshot(references, reuse_saved=saved_materials is not None))
-            report = None
-            if report_id:
-                report = next((r['report'] for r in materials if r['report_id'] == report_id), None)
-                if report is None:
-                    raise ValueError('选区来源不在本轮引用范围中')
-            elif retry_of:
-                report = deepcopy(original.get('report'))
-            elif value.get('mode', 'report') == 'report':
-                report = materials[0]['report']
-            if selection and not report:
-                raise ValueError('提问选区需要指定来源报告')
+            current = self.get(sid)
+            if any(m.get('request_id') == request_id for m in current['messages']):
+                return current
+            if current != value:
+                raise RuntimeError('准备材料期间会话已改变，请刷新后重试')
             user = {'id': uuid.uuid4().hex, 'role': 'user', 'text': text, 'selection': selection,
                     'report': report, 'references': materials, 'images': validated, 'status': 'completed',
                     'request_id': request_id, 'created_at': timestamp(), 'retry_of': retry_of, 'web_enabled': web_enabled}

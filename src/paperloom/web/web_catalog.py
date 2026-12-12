@@ -199,6 +199,7 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
                 "profile_id": payload.get("profile_id", ""),
                 "profile_name": payload.get("profile_name", ""),
                 "report_quality": payload.get("report_quality", "unknown"),
+                "report_delivery": payload.get("report_delivery"),
                 "evidence": payload.get("evidence") or {},
                 "model": payload.get("model", ""),
                 "errors": payload.get("errors") or [],

@@ -8,6 +8,7 @@ import pytest
 
 from paperloom.config import AppConfig, LLMConfig
 from paperloom.papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
+from paperloom.reports.report_citations import strip_tokens
 from paperloom.reports.report import (
     CHUNK_SYSTEM,
     REPORT_SECTION_ORDER,
@@ -145,7 +146,7 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
     assert "自适应 Huber" in calls[1]["user"]
     # GeneratedReport preserves both final prose draft and compact fact dossier.
     assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
-    assert result.draft == rewritten_draft
+    assert result.draft == strip_tokens(rewritten_draft)  # Synthetic IDs were never supplied.
     assert "论文速记卡" in result.text
     assert REPORT_SECTION_ORDER[-1] == "论文速记卡"
 
@@ -167,7 +168,9 @@ def test_stage2_runtime_error_propagates_and_preserves_stage1_checkpoint(tmp_pat
     assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
 
 
-@pytest.mark.parametrize("bad_rewrite", ["empty", "missing_sections", "missing_table_slot", "missing_figure_group"])
+@pytest.mark.parametrize("bad_rewrite", [
+    "empty", "missing_sections", "missing_table_slot", "missing_figure_group", "fenced", "inline_slot", "open_group",
+])
 def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path: Path, bad_rewrite: str) -> None:
     rewritten_valid = _sample_rewritten_draft()
     warnings: list[tuple[str, str]] = []
@@ -180,6 +183,12 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path:
             )
         if bad_rewrite == "empty":
             return "   "
+        if bad_rewrite == "fenced":
+            return "~~~md\n" + rewritten_valid + "\n~~~"
+        if bad_rewrite == "inline_slot":
+            return rewritten_valid.replace("[[表格:table-1|折叠]]", "示例 [[表格:table-1|折叠]]")
+        if bad_rewrite == "open_group":
+            return rewritten_valid.replace(":::实验图组 2\n:::", ":::实验图组 2")
         if bad_rewrite == "missing_table_slot":
             return rewritten_valid.replace("[[表格:table-1|折叠]]", "")
         if bad_rewrite == "missing_figure_group":
@@ -204,6 +213,7 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path:
 
     assert isinstance(result, GeneratedReport)
     assert "## 核心方法" in result.draft
+    assert result.used_fallback and not checkpoint.state["report_ready"]
     assert "紧凑事实底稿与冻结原表兜底展示" in result.draft
     assert "已核验" not in result.draft
     assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
@@ -261,17 +271,18 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
     assert calls == ["rewrite"]
     assert restored.state["report_ready"] is True
     assert read_json(restored.root / f"{REWRITE_STAGE}.json")["finish_reason"] == "stop"
-    assert result.draft == rewritten_draft
+    assert result.draft == strip_tokens(rewritten_draft)  # Synthetic IDs were never supplied.
     assert "<!-- paperloom-fact-dossier:v1 -->" in result.fact_draft
 
 
-def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fallback, delivery", [(False, "readable"), (True, "fact_draft")])
+def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_path: Path, fallback, delivery) -> None:
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
     config.obsidian.enabled = False
     fact_draft = _sample_fact_draft()
     rewritten_draft = _sample_rewritten_draft()
     catalogue = ReportTables(())
-    generated = GeneratedReport(rewritten_draft, catalogue, rewritten_draft, fact_draft=fact_draft)
+    generated = GeneratedReport(rewritten_draft, catalogue, rewritten_draft, fact_draft=fact_draft, used_fallback=fallback)
 
     clients = SimpleNamespace(
         llm=SimpleNamespace(enabled=True),
@@ -284,6 +295,8 @@ def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_p
     builder = PaperReportBuilder(config, tmp_path, clients=clients)
     artifact = builder.process_paper(_sample_paper(), builder.output_root / "2026-12-09", False)
     folder = artifact.report_path.parent
+    payload = read_json(folder / "metadata.json")
+    assert payload["report_quality"] == "full" and payload["report_delivery"] == delivery
     assert (folder / "report-fact-draft.md").read_text(encoding="utf-8") == fact_draft
     assert (folder / "report-draft.md").read_text(encoding="utf-8") == rewritten_draft
     assert "## 论文速记卡" in artifact.report_path.read_text(encoding="utf-8")
@@ -442,3 +455,48 @@ def test_prose_comparison_mini_table_coexists_with_frozen_table_and_passes_prese
     assert "<details" in rendered and "| Task-12 | 120 | 240 |" in rendered
     assert catalogue.data_intact(rendered)
 
+
+
+def test_rewrite_receives_bounded_locatable_excerpts_without_extra_model_calls():
+    from paperloom.sources.source_spans import ID_TOKEN, source_spans
+
+    pages = ['Method: front matter already supplied once.'] + [
+        f'Algorithm {i}: we compute a weighted update with coefficient {i}. ' + 'training details ' * 22
+        for i in range(45)
+    ] + ['Limitations: the encoder fails on rare dialects.',
+         'References\nSmith. Ablation of a different model in another paper.',
+         'Appendix A\nImplementation details: batch size was 37.']
+    parsed = ParsedPaper('\n'.join(pages), pages)
+    calls = []
+
+    def chat(system, user, **kwargs):
+        calls.append(user)
+        return '- 模型训练。' if len(calls) == 1 else _sample_rewritten_draft()
+
+    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat, client=None), LLMConfig())
+    result = generator.compose(_sample_paper(), VerifiedMetadata(title='Test'), parsed, [])
+    assert len(calls) == 2 and 'rare dialects' not in result.fact_draft
+    prompt = calls[1]
+    assert prompt.count('front matter already supplied') == 1
+    assert 'rare dialects' in prompt and 'batch size was 37' in prompt
+    assert 'different model' not in prompt and 'weighted update' in prompt
+    spans = source_spans(parsed)
+    keys = [key for key in ID_TOKEN.findall(prompt) if key in spans]
+    assert keys and len(keys) == len(set(keys))
+    assert sum(len(spans[key]['quote']) for key in keys) <= 8000
+    assert all(spans[key]['quote'].strip() in prompt for key in keys)
+
+
+def test_rewrite_prioritizes_uncited_details_over_already_anchored_evidence():
+    from paperloom.sources.rewrite_excerpts import rewrite_excerpts
+    from paperloom.sources.source_spans import page_text_digest
+
+    pages = ['Algorithm: we compute the encoded representation using the encoder.',
+             'Algorithm: we compute the masked residual using a separate decoder.']
+    parsed = ParsedPaper('\n'.join(pages), pages)
+    key = f'Q1-{page_text_digest(pages)[:24]}-1-0-{len(pages[0])}'
+    result = rewrite_excerpts(parsed, f'编码表示 [[证据ID:{key}]]', '', budget=150)
+    assert 'masked residual' in result and 'encoded representation' not in result
+    assert len(result) <= 150
+    assert not rewrite_excerpts(None, '', '')
+    assert not rewrite_excerpts(parsed, '', '', budget=40)

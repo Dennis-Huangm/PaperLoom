@@ -47,6 +47,7 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
     try:
         first = wait_job(manager, manager.submit("report", "paper", fail, request=recipe, profile_id="alpha"))
         current.llm.report_output_limit = 32768
+        current.llm.report_review = False
         preview = manager.report_retry_preview(first.id, current)
         assert "32,768" in preview["message"] and "first.example" in preview["message"]
         monkeypatch.setenv(current.llm.base_url_env, "https://second.example/v1")
@@ -61,6 +62,7 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
         child = manager.retry(first.id, "alpha", llm=current.llm, preview_token=preview["token"])
         snapshot = manager.requests[child.id]["config"]["llm"]
         assert snapshot["model"] == "another-model" and snapshot["report_output_limit"] == 32768
+        assert not snapshot["report_review"] and recipe["config"]["llm"]["report_review"]
         assert recipe["config"]["llm"]["model"] != snapshot["model"]
     finally:
         stop(manager)
@@ -576,3 +578,48 @@ def test_shutdown_stops_active_work_at_checkpoint_and_preserves_recovery(tmp_pat
         assert restored.get(job.id).recoverable
     finally:
         stop(restored)
+
+
+def test_report_retry_tracks_the_effective_figure_connection(tmp_path, monkeypatch):
+    from paperloom.runtime.jobs.job_requests import request_runner
+
+    config = AppConfig(profile_id='alpha')
+    config.llm.figure_model_preset_id = 'one'
+    monkeypatch.setenv(config.llm.base_url_env, 'https://main.example/v1')
+    (tmp_path / 'config.yaml').write_text('model_presets:\n- {id: one, model: vision-a}\n- {id: alias, model: vision-a}\n')
+    for prefix in ('ONE', 'ALIAS'):
+        monkeypatch.setenv(f'PAPERLOOM_MODEL_{prefix}_API_KEY', 'private-key')
+        monkeypatch.setenv(f'PAPERLOOM_MODEL_{prefix}_BASE_URL', 'https://images.example/secret-path')
+    recipe = capture_request('report', config, tmp_path, arxiv_id='2407.05600')
+    manager = JobManager(tmp_path)
+
+    def fail():
+        raise RuntimeError('failed')
+
+    try:
+        first = wait_job(manager, manager.submit('report', 'paper', fail, request=recipe, profile_id='alpha'))
+        before = manager.report_retry_preview(first.id, config)
+        config.llm.figure_model_preset_id = 'alias'
+        alias = manager.report_retry_preview(first.id, config)
+        assert before['token'] == alias['token'] and 'vision-a' in alias['message']
+        monkeypatch.setenv('PAPERLOOM_MODEL_ALIAS_BASE_URL', 'https://new.example/secret-path')
+        changed = manager.report_retry_preview(first.id, config)
+        assert changed['token'] != before['token'] and 'new.example' in changed['message']
+        assert '重新生成图示解读' in changed['message'] and '复用' in changed['message']
+        for secret in ('private-key', 'secret-path'):
+            assert secret not in json.dumps([recipe, before, changed])
+        with pytest.raises(ValueError, match='先查看'):
+            manager.retry(first.id, 'alpha', llm=config.llm)
+        with pytest.raises(ValueError, match='已变化'):
+            manager.retry(first.id, 'alpha', llm=config.llm, preview_token=before['token'])
+        monkeypatch.setattr('paperloom.runtime.jobs.manager.recovery_runner', lambda *args: fail)
+        child = manager.retry(first.id, 'alpha', llm=config.llm, preview_token=changed['token'])
+        run = request_runner(manager.requests[child.id], tmp_path)
+        monkeypatch.setattr('paperloom.reports.report_builder.PaperReportBuilder.build_arxiv_id',
+                            lambda pipeline, *a, **kw: pipeline.clients.llm.enabled)
+        assert run()
+        monkeypatch.delenv('PAPERLOOM_MODEL_ALIAS_API_KEY')
+        with pytest.raises(ValueError, match='排队期间'):
+            run()
+    finally:
+        stop(manager)

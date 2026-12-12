@@ -658,16 +658,18 @@ class JobManager:
                     "api_key_env": llm.api_key_env,
                     "report_output_limit": llm.report_output_limit,
                     "analysis_workers": llm.analysis_workers,
+                    "report_review": llm.report_review,
                     "figure_model_preset_id": llm.figure_model_preset_id,
                 }
                 if full_report(request):
                     plan = report_retry_plan(request, llm)
-                    if not preview_token and request.get("report_connection") != plan["connection"]:
+                    if not preview_token and plan["requires_preview"]:
                         raise ValueError("请先查看本次使用的模型连接和需要重新生成的步骤。")
                     if preview_token and preview_token != plan["token"]:
                         raise ValueError("模型连接或输出上限已变化，请刷新任务后继续。")
                     request["config"]["llm"].update(llm_updates)
                     request["report_connection"] = plan["connection"]
+                    request["figure_connection"] = plan["figure_connection"]
                 else:
                     request["config"]["llm"].update(llm_updates)
             checkpoint = copy.deepcopy(self.checkpoints[job_id])

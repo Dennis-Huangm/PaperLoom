@@ -22,7 +22,7 @@ from .table_markdown import (
 )
 
 
-_SLOT = re.compile(r'(?m)^[ \t]*\[\[表格:(table-\d+)(?:\|(展开|折叠))?\]\][ \t]*$')
+TABLE_SLOT = re.compile(r'(?m)^[ \t]*\[\[表格:(table-\d+)(?:\|(展开|折叠))?\]\][ \t]*\r?$')
 MANAGED_TABLE_BLOCK = re.compile(r'<!-- paperloom-table:(table-\d+):start -->\n.*?\n<!-- paperloom-table:\1:end -->', re.S)
 
 
@@ -415,7 +415,7 @@ class ReportTables:
         # Only managed displays are replaced; narrative and scientific notes
         # outside them are retained. This path needs no parser or editorial.
         report = MANAGED_TABLE_BLOCK.sub('', str(report))
-        report = _SLOT.sub('', report)
+        report = TABLE_SLOT.sub('', report)
         blocks = [report.rstrip()]
         for table in self.tables:
             lines = [f'<a id="paper-{table.id}"></a>', '', f'#### {table.caption}', '']
@@ -471,7 +471,7 @@ class ReportTables:
     def prepare_draft(self, draft):
         known = {table.number for table in self.tables}
         headings = list(_headings(draft))
-        slotted = {match[1] for match in _SLOT.finditer(draft)}
+        slotted = {match[1] for match in TABLE_SLOT.finditer(draft)}
         edits = []
         # Replace raw copies of frozen tables only. Unnumbered prose comparison
         # mini-tables that sit alongside an explicit [[表格:table-N]] slot stay intact.
@@ -510,7 +510,7 @@ class ReportTables:
             displayed.add(table.id)
             return self._render_table(table, match[2])
 
-        draft = _sub_directives(_SLOT, replace, draft)
+        draft = _sub_directives(TABLE_SLOT, replace, draft)
         for table in self.tables:
             if table.id not in displayed:
                 draft, position, _ = destination(draft, table.number, table.caption)

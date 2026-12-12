@@ -538,3 +538,26 @@ def test_generated_report_republishes_saved_figure_and_exact_source(tmp_path):
         row, = read_json(output.with_name("experiment-figures.json"))
         assert row["explanation_basis"] == "image"
         assert output.with_name(row["filename"]).read_bytes() == image.read_bytes()
+
+
+def test_invalid_complete_rewrite_delivers_fact_draft_not_full_or_abstract(tmp_path, monkeypatch):
+    config, clients = setup(tmp_path)
+    clients.llm.chat.side_effect = ['chunk evidence'] * 3 + ['# Incomplete structure']
+    monkeypatch.setattr('paperloom.reports.report_builder.PaperResolver.resolve', lambda *a, **k: paper())
+    root = Path(config.output_dir)
+    manager = JobManager(root)
+    request = capture_request('report', config, tmp_path, arxiv_id=paper().arxiv_id)
+    try:
+        builder = PaperReportBuilder(config, tmp_path, clients=clients)
+        job = manager.submit('report', 'fixture', lambda: builder.build_arxiv_id(paper().arxiv_id),
+                             request=request, profile_id='alpha')
+        done = wait_job(manager, job.id)
+        assert done.status == 'succeeded_with_warnings' and done.result_url
+        assert done.report_progress['fact_draft'] and not done.report_progress['report_ready']
+        assert not done.report_progress['resumable']
+        meta = next(root.glob('*/reports/*/metadata.json'))
+        assert read_json(meta)['report_delivery'] == 'fact_draft'
+        assert '精读改写未通过' in meta.with_name('report.md').read_text(encoding='utf-8')
+        assert meta.with_name('report-fact-draft.md').is_file()
+    finally:
+        stop(manager)

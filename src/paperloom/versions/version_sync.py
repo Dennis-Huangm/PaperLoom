@@ -25,7 +25,7 @@ from ..integrations.zotero import ZoteroClient
 
 STEP_LABELS = {"download": "元数据与 PDF", "library": "文献库", "report": "阅读报告",
                "zotero": "Zotero", "obsidian": "Obsidian"}
-STATUS_LABELS = {"succeeded": "已完成", "failed": "失败，可重试", "degraded": "摘要级回退，可重试",
+STATUS_LABELS = {"succeeded": "已完成", "failed": "失败，可重试", "degraded": "部分完成，可重试",
                  "running": "处理中", "interrupted": "已中断，可重试", "skipped": "无需更新",
                  "partial": "部分完成，可重试"}
 
@@ -234,8 +234,12 @@ class PaperVersionSync:
                 auto_sync_obsidian=False,  # Exports have their own durable stages.
             )
         metadata = read_json(path.with_name("metadata.json"), {})
-        return {"path": path.relative_to(self.output_root).as_posix(),
-                "status": "succeeded" if metadata.get("report_quality") == "full" else "degraded"}
+        result = {"path": path.relative_to(self.output_root).as_posix(), "status": "succeeded"}
+        if metadata.get("report_delivery") == "fact_draft":
+            result.update(status="degraded", error="已交付事实底稿，可在报告库仅重跑精读改写")
+        elif metadata.get("report_quality") != "full":
+            result.update(status="degraded", error="仅生成摘要级结果，修复模型或解析器后可重试")
+        return result
 
     def _report_path(self, step):
         if not step.get("path"):

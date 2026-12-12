@@ -7,7 +7,7 @@
   <label for="comparison-search">筛选本地论文</label><input id="comparison-search" type="search" placeholder="按标题或 arXiv ID 筛选">
   <p>同一论文只选一个版本。优先使用该版本的完整报告和原文摘录；没有报告时仅使用摘要，证据不足的维度留待核对。提交时固定所用资料，不自动下载或生成单篇报告。</p>
   <div class="comparison-choices">
-  {% for item in choices %}<label class="comparison-choice" data-search="{{ (item.paper.title ~ ' ' ~ item.key)|lower }}"><input type="checkbox" name="papers" value="{{ item.key }}" data-paper-id="{{ item.paper.arxiv_id }}"><span><strong>{{ item.paper.title }}</strong><small>{{ item.key }} · {% if item.quality == 'full' %}全文报告{% elif item.quality == 'abstract' %}摘要级报告{% elif item.quality == 'metadata' %}仅摘要/元数据{% else %}历史报告，质量未记录{% endif %}</small></span></label>
+  {% for item in choices %}<label class="comparison-choice" data-search="{{ (item.paper.title ~ ' ' ~ item.key)|lower }}"><input type="checkbox" name="papers" value="{{ item.key }}" data-paper-id="{{ item.paper.arxiv_id }}"><span><strong>{{ item.paper.title }}</strong><small>{{ item.key }} · {% if item.report_delivery == 'fact_draft' %}事实底稿（精读改写未完成）{% elif item.quality == 'full' %}全文报告{% elif item.quality == 'abstract' %}摘要级报告{% elif item.quality == 'metadata' %}仅摘要/元数据{% else %}历史报告，质量未记录{% endif %}</small></span></label>
   {% else %}<p>当前没有带可靠版本号的本地论文。先从推荐页收藏论文或生成阅读报告。</p>{% endfor %}
   </div>
   <label for="comparison-question">比较关注点（可选，会发送给配置的模型）</label><textarea id="comparison-question" name="question" rows="2" maxlength="1000" placeholder="例如：对比反馈机制、实验数据和推理成本"></textarea>

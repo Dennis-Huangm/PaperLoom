@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 import math
 import re
@@ -77,8 +77,13 @@ class LLMConfig:
     analysis_workers: int = 4
     report_output_limit: int | None = None
     figure_model_preset_id: str = ""
+    report_review: bool = True
+    # Accept old settings and job snapshots without persisting the retired experiment.
+    compact_writing: InitVar[bool | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, compact_writing=None) -> None:
+        if type(self.report_review) is not bool:
+            raise ValueError("报告审读开关必须是布尔值")
         if self.report_output_limit is not None and (
             type(self.report_output_limit) is not int or self.report_output_limit < 1
         ):

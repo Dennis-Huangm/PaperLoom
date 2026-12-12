@@ -12,6 +12,13 @@ from .model_connection import connection_values
 from .settings import save_config_settings, settings_transaction, update_dotenv
 
 
+def resolve_figure_endpoint(config: LLMConfig, project_root: Path | None):
+    """Use the main connection when the optional figure preset is unavailable."""
+    if project_root is None or not config.figure_model_preset_id:
+        return None
+    return ModelPresets(project_root / "config.yaml").resolve_endpoint(config.figure_model_preset_id)
+
+
 class ModelPresets:
     def __init__(self, config_path: Path):
         self.config_path = config_path

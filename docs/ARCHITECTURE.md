@@ -426,25 +426,23 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   matrix. Publication remains immutable and does not rewrite old comparisons.
   The guards add no model requests. Prompt changes flow through existing exact
   prompt signatures, invalidating incompatible report checkpoints on retry.
-- `scripts/evaluate_quality.py` runs fixed synthetic text/responses from
-  `tests/fixtures/quality/cases.json`, emitting a corpus hash and case outcomes.
-  Pytest additionally exercises real local PDF parsing, long reports, truncation,
-  precision, malformed output and artifact persistence. No credentials, personal
-  material or live model endpoint is required; results are guard regression data,
-  not a model quality benchmark.
+- `reports/prose_review.py` makes at most one independent review request to
+  the main model after a complete draft passes structural checks and the
+  dossier has evidence that resolves against the same PDF. The reviewer can
+  suggest local edits to prose. The application checks the target line,
+  quoted evidence and new numbers before applying an edit. These checks
+  cannot establish that a comparison uses the correct denominator.
+  Failed or incomplete reviews leave the draft available for publication.
 - Report synthesis additionally receives bounded, uncompressed first-page text
   (5,000 characters) and up to 12 URL contexts (500 characters each), drawn from
   physical page text and parser text. These remain untrusted paper material;
   links are not fetched, resolved or automatically classified as project resources.
   This bypasses lossy chunk notes without introducing a new model request.
-- The optional local maintenance script `scripts/maintenance/evaluate_real_quality.py`
-  snapshots five existing report/PDF pairs into
-  a separate evaluation profile, with source hashes and no original writes.
-  Default operation is offline. Explicit `--live` uses a bounded request budget
-  for one text-only report and two comparisons (or comparisons only), records
-  prompts/responses and declared response model IDs, and never invokes delivery
-  or integrations. Credentials are referenced by environment variable names,
-  not saved values. This is a targeted audit harness, not an accuracy benchmark.
+- `scripts/maintenance/experiment_regression.py` replays recorded requests
+  against three pinned local PDFs and checks prompts, drafts, tables and
+  citation locations. Use `--review` to include the review stage. Only
+  `--live` contacts the configured model and records a new run outside the
+  library. The script leaves the original reports untouched.
 - `comparisons/<date>-<profile>-<uuid>/` holds independent report, matrix, source
   snapshot and metadata files. Jobs deduplicate on the frozen snapshot and question;
   stale-profile submissions fail at the HTTP boundary. The GUI and CLI share the

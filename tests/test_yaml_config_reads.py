@@ -1,4 +1,5 @@
 """Configuration reads remain fresh and independent after parsing is reused."""
+from dataclasses import asdict
 import os
 
 import pytest
@@ -17,6 +18,20 @@ def workspace(tmp_path):
                   'source': {'reference_papers': [{'title': 'Original'}]}})
     manager.active_path.write_text('alpha', encoding='utf-8')
     return config, manager
+
+
+def test_retired_writing_option_is_readable_but_not_saved_in_job_snapshots(tmp_path):
+    from paperloom.runtime.jobs.job_requests import restore_config
+
+    path = tmp_path / 'config.yaml'
+    path.write_text('llm:\n  compact_writing: true\n  report_review: false\n', encoding='utf-8')
+    config = load_config(path)
+    snapshot = asdict(config)
+    assert 'compact_writing' not in snapshot['llm']
+    snapshot['llm']['compact_writing'] = True
+    restored = restore_config({'version': 1, 'kind': 'report', 'config': snapshot}, tmp_path)
+    assert restored.llm == config.llm and not restored.llm.report_review
+    assert 'compact_writing' not in asdict(restored.llm)
 
 
 def test_configuration_reads_do_not_share_mutable_values(tmp_path):

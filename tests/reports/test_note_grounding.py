@@ -80,7 +80,7 @@ def test_early_and_late_quotes_bind_to_their_pages_and_preserve_formula():
     assert report.strip() == f'[1](paper.pdf#page=1)\n\n{formula} [2](paper.pdf#page=100)'
 
 
-def test_auto_generation_promotes_chunk_quotes_without_an_extra_model_call():
+def test_grounding_without_review_promotes_chunk_quotes_without_an_extra_model_call():
     parsed = ParsedPaper(QUOTE, [QUOTE])
     calls = []
     def chat(system, user):
@@ -96,7 +96,7 @@ def test_auto_generation_promotes_chunk_quotes_without_an_extra_model_call():
             f'A 91.2% [[证据ID:{key}]]\n\n## 局限性\n局限。'
         )
     paper = Paper.from_dict({'arxiv_id': '2506.15903', 'title': 'Paper', 'version': 1})
-    raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(
+    raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig(report_review=False)).generate(
         paper, VerifiedMetadata(), parsed, None)
     _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     assert len(calls) == 2

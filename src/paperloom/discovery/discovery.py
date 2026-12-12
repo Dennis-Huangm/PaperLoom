@@ -89,10 +89,12 @@ def admit_candidates(config, result, papers, today):
 class DiscoveryService:
     """Coordinate independent discovery sources and hydrate their merged candidates."""
 
-    def __init__(self, config, arxiv, alphaxiv, output_root: Path | None = None, *, conferences=None, refresh_conferences=False):
+    def __init__(self, config, arxiv, alphaxiv, output_root: Path | None = None, *,
+                 conferences=None, refresh_conferences=False, conference_cache_root: Path | None = None):
         self.config, self.arxiv, self.alphaxiv = config, arxiv, alphaxiv
         self.conferences = conferences
-        self.output_root = output_root
+        # Drafts share the directory/association budget without publishing paper metadata.
+        self.conference_cache_root = conference_cache_root or output_root
         self.refresh_conferences = refresh_conferences
         self.resolver = PaperResolver(config, arxiv, alphaxiv, output_root)
 
@@ -113,7 +115,7 @@ class DiscoveryService:
             client_context = nullcontext(self.conferences)
         with client_context as client:
             task_subprogress("正在检索会议论文候选…", 78)
-            papers, states = client.discover(self.config, self.arxiv, self.output_root, excluded_ids or set(),
+            papers, states = client.discover(self.config, self.arxiv, self.conference_cache_root, excluded_ids or set(),
                 **({'refresh': True} if self.refresh_conferences else {}))
         result.sources.update(states)
         merged = {base_id(p.arxiv_id): p for p in [*result.papers, *result.leads]}

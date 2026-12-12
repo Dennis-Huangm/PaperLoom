@@ -127,7 +127,13 @@ class ReadingReferences:
                     temporary = cache / f'{source_id}-{uuid.uuid4().hex}.tmp'
                     try:
                         temporary.write_bytes(data)
-                        temporary.replace(target)
+                        try:
+                            temporary.replace(target)
+                        except PermissionError:
+                            # Another session can publish the identical hash first
+                            # and have it open for reading on Windows.
+                            if not target.is_file():
+                                raise
                     finally:
                         temporary.unlink(missing_ok=True)
                 material['source_id'] = source_id

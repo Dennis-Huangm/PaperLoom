@@ -522,3 +522,20 @@ def test_split_caption_prefix_keeps_all_panels_and_full_caption(tmp_path, split_
     assert image.width > 880
     assert image.pixel(850, 50) == (204, 204, 204)  # Rightmost panel is retained.
     assert image.height > 400
+
+
+def test_experiment_float_uses_its_discussion_across_pages(tmp_path):
+    pdf = tmp_path / 'floated.pdf'
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((70, 80), '4 Experiments', fontsize=14)
+        page.insert_text((70, 120), '4.2 Comparison at Fixed Rounds', fontsize=13)
+        page.insert_text((70, 150), 'Figure 6 shows all four methods after five rounds.')
+        page = doc.new_page()
+        page.insert_text((70, 80), '4.3 Experimental Setup', fontsize=14)
+        page.draw_rect(fitz.Rect(70, 150, 400, 280))
+        page.insert_text((70, 300), 'Figure 6: Every round of every method.')
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    assert figure.page == 2 and figure.role == 'experiment'
+    assert figure.section == '4.2 Comparison at Fixed Rounds'

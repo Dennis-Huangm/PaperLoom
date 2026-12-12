@@ -26,10 +26,11 @@ from ..runtime.model_access.llm import (
 )
 from ..utils import read_json, write_json
 
-_PARSED_VERSION = 6
+_PARSED_VERSION = 7
 _SELECTION_VERSION = 2
 TABLE_ORGANIZATION_STAGE = "table-organization-v2"
 REWRITE_STAGE = "report-rewrite"
+REVIEW_STAGE = "report-review"
 
 
 class CheckpointWriteError(RuntimeError):
@@ -50,10 +51,12 @@ _REQUEST_STAGE: ContextVar[str] = ContextVar("report_request_stage", default="mo
 
 
 def report_text_stage(key: str) -> bool:
-    return key in {"report", REWRITE_STAGE, TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
+    return key in {"report", REWRITE_STAGE, REVIEW_STAGE, TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
 
 
 def role_for_stage(key: str) -> ModelRole:
+    if key == REVIEW_STAGE:
+        return "review"
     if key == TABLE_ORGANIZATION_STAGE:
         return "table_org"
     if key in {REWRITE_STAGE, "report"}:
@@ -91,7 +94,7 @@ def bind_report_checkpoint(checkpoint):
 
 
 class ReportCheckpoint:
-    def __init__(self, output_root, config, paper, resume=None):
+    def __init__(self, output_root, config, paper, resume=None, *, revision=False):
         base = Path(output_root).resolve() / ".jobs" / "report-work"
         identity = fingerprint({"version": 1, "profile": config.profile_id,
                                 "paper": paper.to_dict()})
@@ -119,7 +122,8 @@ class ReportCheckpoint:
         self.state = {"parsed": False, "chunks_done": 0, "chunks_total": 0,
                       "report_ready": False, "resumable": True}
         task_checkpoint_data("report_work", {"id": self.root.name})
-        self.publish()
+        if not revision:
+            self.publish()
 
     @staticmethod
     def _write(path, value):
@@ -252,6 +256,7 @@ class ReportCheckpoint:
         # Omitting the new field also preserves identities from older versions.
         model_config.pop("request_timeout_seconds", None)
         model_config.pop("analysis_workers", None)
+        model_config.pop("report_review", None)
         model_config.pop("report_output_limit", None)
         model_config.pop("figure_model_preset_id", None)
         identity = fingerprint([model_config, str(getattr(getattr(llm, "client", None), "base_url", "")), self.source])

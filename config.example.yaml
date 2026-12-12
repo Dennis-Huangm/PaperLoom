@@ -58,6 +58,8 @@ llm:
   request_timeout_seconds: 600
   # Concurrent figure/chunk analysis tasks per report (positive integer; 1 = serial).
   analysis_workers: 4
+  # 精读成文后使用主模型审读一次，按原文证据局部修订。关闭可节省这次调用。
+  report_review: true
   # 完整阅读报告的正文分片、表格整理和最终整合。留空使用模型服务默认值。
   report_output_limit: null
   # 可选：为方法图与实验图解读单独指定模型预设 ID；留空沿用当前主模型。

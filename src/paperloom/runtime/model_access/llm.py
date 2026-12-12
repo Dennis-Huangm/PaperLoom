@@ -28,15 +28,15 @@ from ...papers.models import Paper
 from ...utils import env, extract_json_object, normalize_space
 from ..jobs.task_runtime import task_checkpoint, task_subprogress
 from .model_budget import current_model_budget
-from .model_connection import connection_address, verify_report_connection
+from .model_connection import connection_address, figure_address, verify_report_connection
 from .paper_batches import BatchPaperIds, paper_prompt_batches
 
 
 logger = logging.getLogger(__name__)
 
-ModelRole = Literal["general", "vision", "extraction", "table_org", "writing"]
-REPORT_ROLES = frozenset({"vision", "extraction", "table_org", "writing"})
-LOW_REASONING_ROLES = frozenset({"vision", "extraction", "table_org"})
+ModelRole = Literal["general", "vision", "extraction", "table_org", "writing", "review"]
+REPORT_ROLES = frozenset({"vision", "extraction", "table_org", "writing", "review"})
+LOW_REASONING_ROLES = frozenset({"vision", "extraction", "table_org", "review"})
 VISION_MAX_TOKENS = 4096
 
 AttemptCallback = Callable[[dict[str, Any]], None]
@@ -132,6 +132,8 @@ def current_model_call_context() -> dict[str, Any]:
 
 
 def _stage_label(role: ModelRole, stage: str) -> str:
+    if role == "review":
+        return "精读审读"
     if role == "table_org":
         return "表格整理"
     if role == "writing":
@@ -201,7 +203,10 @@ def _completion_fields(response: ChatCompletion):
     return choice.message.content or "", choice.finish_reason, response.usage
 
 
-def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, requires_stop: bool, stage_label: str):
+def _read_completion(
+    client, kwargs, *, stream: bool, include_usage: bool, requires_stop: bool, stage_label: str,
+    mark_stream_time: Callable[[str], None] | None = None,
+):
     if not stream:
         return _completion_fields(client.chat.completions.create(**kwargs))
     stream_kwargs = dict(kwargs)
@@ -223,12 +228,16 @@ def _read_completion(client, kwargs, *, stream: bool, include_usage: bool, requi
                     return _completion_fields(ChatCompletion(**events.response.json()))
                 except (ValueError, ValidationError) as exc:
                     raise APIError("模型服务返回了无效的 JSON 响应", events.response.request, body=None) from exc
-            for event in events:
+            for index, event in enumerate(events):
+                if index == 0 and mark_stream_time is not None:
+                    mark_stream_time("first_event_seconds")
                 task_checkpoint()
                 usage = getattr(event, "usage", None) or usage
                 for choice in getattr(event, "choices", ()) or ():
                     if choice.index == 0:
                         if choice.delta and choice.delta.content:
+                            if not parts and mark_stream_time is not None:
+                                mark_stream_time("first_content_seconds")
                             parts.append(choice.delta.content)
                         reason = choice.finish_reason or reason
         except (httpx.TransportError, APIError) as exc:
@@ -394,7 +403,7 @@ class LLMClient:
         base_url = env(config.base_url_env)
         self.enabled = bool(api_key or base_url)
         address = base_url or connection_address(config)
-        verify_report_connection(config.model, address)
+        verify_report_connection(config.model, address, vision_endpoint)
         timeout = httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0)
         self.client = (
             OpenAI(
@@ -410,7 +419,7 @@ class LLMClient:
         self._vision_client = (
             OpenAI(
                 api_key=vision_endpoint.api_key or "ollama",
-                base_url=vision_endpoint.base_url or "https://api.openai.com/v1",
+                base_url=figure_address(vision_endpoint),
                 max_retries=0,
                 timeout=timeout,
             )
@@ -569,6 +578,11 @@ class LLMClient:
                 "role": request.role,
                 "output_limit": effective_limit,
             }
+
+            def mark_stream_time(name: str) -> None:
+                # Elapsed since this attempt started. An event can precede visible JSON.
+                diagnostics[name] = round(time.monotonic() - started, 3)
+
             try:
                 content, reason, usage = _read_completion(
                     raw_client,
@@ -577,9 +591,15 @@ class LLMClient:
                     include_usage=include_usage,
                     requires_stop=requires_stop,
                     stage_label=stage_label,
+                    mark_stream_time=mark_stream_time if request.role == "review" else None,
                 )
                 completion_tokens = getattr(usage, "completion_tokens", None) if usage is not None else None
                 diagnostics.update(finish_reason=reason, completion_tokens=completion_tokens)
+                details = getattr(usage, "completion_tokens_details", None)
+                for name, source in (("prompt_tokens", usage), ("reasoning_tokens", details)):
+                    count = getattr(source, name, None)
+                    if type(count) is int and count >= 0:
+                        diagnostics[name] = count
                 if (
                     not content.strip()
                     and reason in {"stop", None}

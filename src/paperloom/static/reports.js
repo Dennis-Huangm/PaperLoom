@@ -43,6 +43,7 @@
       if (!button) return;
       const row = button.closest('.report-row');
       form.reset();
+      if (button.dataset.stage) fields.stage.value = button.dataset.stage;
       fields.arxiv_id.value = button.dataset.paperId;
       fields.report_id.value = row.dataset.reportId;
       revision.querySelector('#revision-paper').textContent = row.querySelector('h2').textContent.trim();

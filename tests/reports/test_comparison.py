@@ -155,3 +155,14 @@ def test_five_paper_comparison_reads_each_metadata_once(service, tmp_path, monke
     second = service.prepare([ids[0] + "v2", ids[1] + "v1"])
     assert second["sources"][0]["paper"]["version"] == 2
     assert "New revision" in str(second["sources"][0]["evidence"])
+
+
+def test_comparison_labels_fact_drafts_without_discarding_pdf_citations(service, tmp_path):
+    path = add_report(tmp_path, 'a', paper(), '## 核心方法\nFull text evidence')
+    metadata = path.with_name('metadata.json')
+    write_json(metadata, dict(read_json(metadata), report_delivery='fact_draft'))
+    snapshot = service.prepare(['2407.05600v1', '2407.05601v1'])
+    source = snapshot['sources'][0]
+    assert source['quality'] == 'full' and source['report_delivery'] == 'fact_draft'
+    assert any(row['kind'] == 'quote' for row in source['evidence'])
+    assert '事实底稿' in service.generate(snapshot).read_text(encoding='utf-8')

@@ -60,8 +60,10 @@ def comparison_choices(output: Path, profile_id: str) -> list[dict]:
     for item in choices:
         paper = item["paper"]
         report = preferred.get((paper["arxiv_id"], paper["version"]))
-        item["quality"] = (report["report_quality"] if report and report["profile_id"] == (profile_id or "default")
-                           else "metadata")
+        if report and report["profile_id"] == (profile_id or "default"):
+            item.update(quality=report["report_quality"], report_delivery=report["report_delivery"])
+        else:
+            item["quality"] = "metadata"
     return choices
 
 
@@ -174,6 +176,7 @@ def _bounded_comparison_input(sources: list[dict], total_budget: int = _COMPARIS
                 "id": source["id"],
                 "paper": compact_paper,
                 "quality": source["quality"],
+                "report_delivery": source.get("report_delivery"),
                 "evidence": selected,
                 "report_numeric_issues": source.get("report_numeric_issues", 0),
             }
@@ -226,6 +229,7 @@ class ComparisonService:
                 if payload.get("profile_id") == (self.config.profile_id or "default"):
                     report = path.read_text(encoding="utf-8")
                     source.update(quality=payload.get("report_quality", "unknown"),
+                                  report_delivery=payload.get("report_delivery"),
                                   report_id=path.with_suffix(".html").relative_to(self.output_root).as_posix(),
                                   report_sha256=hashlib.sha256(report.encode("utf-8")).hexdigest())
                     audit = ((payload.get("evidence") or {}).get("numeric_audit") or {})
@@ -393,8 +397,10 @@ class ComparisonService:
                  "## 论文与材料"]
         for source in sources:
             paper = source["paper"]
+            label = ("事实底稿（精读改写未完成）" if source.get("report_delivery") == "fact_draft"
+                     else QUALITY_LABELS.get(source["quality"], "质量未记录"))
             lines.append(f"- **{source['id']}** [{literal(paper['title'] or paper['arxiv_id'])}](https://arxiv.org/abs/{quote(source['key'], safe='/')})"
-                         f" · {literal(source['key'])} · {QUALITY_LABELS.get(source['quality'], '质量未记录')}")
+                         f" · {literal(source['key'])} · {label}")
         lines.append("## 比较矩阵")
         table = ["| 维度 | " + " | ".join(s["id"] for s in sources) + " |", "|---|" + "---|" * len(sources)]
         for dimension in DIMENSIONS:

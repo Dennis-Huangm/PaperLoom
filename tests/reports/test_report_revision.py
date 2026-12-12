@@ -165,6 +165,7 @@ def test_rewrite_revision_upgrades_legacy_draft_and_prefers_saved_fact_draft(sav
     revised_text = revised_path.read_text(encoding='utf-8')
     revised_dir = revised_path.parent
 
+    assert read_json(revised_dir / 'metadata.json')['report_delivery'] == 'readable'
     assert seen_inputs == [legacy_draft]
     assert '先建立直觉再看细节' in revised_text
     assert '## 论文速记卡' in revised_text
@@ -217,7 +218,7 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
     paper = dict(arxiv_id='2610.09218', version=1, metadata_status='complete', title='RLDiscover',
                  authors=[{'name': 'Haoran Li'}])
     write_json(folder / 'metadata.json', dict(paper=paper, verified=VerifiedMetadata(title='RLDiscover').to_dict(),
-                                             profile_id='', report_quality='full'))
+                                             profile_id='', report_quality='full', report_delivery='fact_draft'))
     (folder / 'report.md').write_text('# RLDiscover\n\n## 核心方法\nBody', encoding='utf-8')
     (folder / 'report.html').write_text('<html></html>', encoding='utf-8')
 
@@ -234,6 +235,7 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
     with TestClient(create_app(cfg)) as client:
         page = client.get('/reports?direction=').text
         assert 'value="rewrite"' in page and '精读改写' in page
+        assert '事实底稿' in page and 'data-stage="rewrite"' in page
         app = client.app
         def _submit(detail, req, identity=''):
             captured.append(req)
@@ -279,15 +281,84 @@ def test_retry_failed_rewrite_revision_applies_updated_output_limit(tmp_path, mo
         while manager.get(failed.id).status not in {'failed', 'succeeded'}:
             assert time.monotonic() < deadline
             time.sleep(0.01)
-        updated = LLMConfig(model='new-model', report_output_limit=65536)
+        updated = LLMConfig(model='new-model', report_output_limit=65536, report_review=False)
         retried = manager.retry(failed.id, 'alpha', llm=updated)
         deadline = time.monotonic() + 5
         while manager.get(retried.id).status not in {'failed', 'succeeded'}:
             assert time.monotonic() < deadline
             time.sleep(0.01)
         assert seen_limits == [65536]
+        assert manager.requests[retried.id]['config']['llm']['report_review'] is False
     finally:
         manager.close()
         manager.executor.shutdown(wait=True)
 
 
+
+
+def test_local_rewrite_can_cite_saved_pdf_and_upgrades_only_the_copy(saved):
+    import fitz
+    import re
+    from paperloom.reports.report import ReportGenerator
+    from paperloom.reports.tables import ReportTables
+
+    metadata = read_json(saved / 'metadata.json')
+    write_json(saved / 'metadata.json', dict(metadata, parsed_pages=2, report_delivery='fact_draft'))
+    (saved / 'report-fact-draft.md').write_text('# Paper\n\n## 核心方法\n旧方法。', encoding='utf-8')
+    write_json(saved / 'tables.json', ReportTables(()).to_dict())
+    with fitz.open() as doc:
+        for text in ['Front matter', 'Ablation: removing memory reduces accuracy by 7 points.',
+                     'Limitations: omitted page outside the original scope.']:
+            doc.new_page().insert_text((50, 50), text)
+        doc.save(saved / 'paper.pdf')
+    calls = []
+
+    def chat(system, user, **kwargs):
+        calls.append(user)
+        assert 'removing memory' in user and 'omitted page' not in user
+        token = re.search(r'\[\[证据ID:S1-[\da-f]+-2-\d+-\d+\]\]', user)[0]
+        return '# Paper\n\n## 核心方法\n加入记忆模块。\n\n## 关键结果\n去掉记忆后准确率下降。' + token
+
+    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat, client=None), AppConfig().llm)
+    revised = revise(saved, 'rewrite', SimpleNamespace(reporter=generator))
+    assert len(calls) == 1 and 'paper.pdf#page=2' in revised.read_text(encoding='utf-8')
+    assert read_json(revised.with_name('metadata.json'))['report_delivery'] == 'readable'
+    assert read_json(saved / 'metadata.json')['report_delivery'] == 'fact_draft'
+
+
+def test_interrupted_local_rewrite_reuses_completed_writing_and_review(saved, monkeypatch):
+    import fitz
+    from paperloom.reports import report_revision
+    from paperloom.reports.report import ReportGenerator
+    from paperloom.reports.tables import ReportTables
+    from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
+    from paperloom.runtime.model_access.llm import ModelResponse
+    from paperloom.sources.source_spans import source_spans
+
+    with fitz.open() as doc:
+        doc.new_page().insert_text((50, 50), 'The main experiment used 95% confidence intervals.')
+        doc.save(saved / 'paper.pdf')
+    key = next(iter(source_spans(report_revision._source_text(saved))))
+    article = f'## 核心方法\n主实验采用 95% 区间。[[证据ID:{key}]]'
+    (saved / 'report-fact-draft.md').write_text(article, encoding='utf-8')
+    write_json(saved / 'tables.json', ReportTables(()).to_dict())
+    calls, state = [], {}
+
+    def complete(request, **kwargs):
+        calls.append(request.role)
+        return ModelResponse(article if request.role == 'writing' else '{"edits":[]}', 'stop')
+
+    def fail_save(*args, **kwargs):
+        raise OSError('disk full')
+
+    model = SimpleNamespace(enabled=True, complete=complete, endpoint_identity=lambda role: 'test')
+    clients = SimpleNamespace(reporter=ReportGenerator(model, AppConfig().llm))
+    hooks = TaskHooks(lambda *a: None, lambda *a: None, lambda: False, state.__setitem__)
+    with bind_task_hooks(hooks):
+        with monkeypatch.context() as patch:
+            patch.setattr(report_revision, 'save_report_files', fail_save)
+            with pytest.raises(OSError, match='disk full'):
+                revise(saved, 'rewrite', clients)
+        assert calls == ['writing', 'review'] and 'report_progress' not in state
+        assert revise(saved, 'rewrite', clients, resume=state['report_work']).is_file()
+        assert calls == ['writing', 'review']

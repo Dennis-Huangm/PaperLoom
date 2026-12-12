@@ -9,7 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from ...config import AppConfig
-from ..model_access.model_connection import bind_report_connection, connection_address, connection_id
+from ..model_access.model_connection import bind_report_connection, connection_address, figure_address, report_connections
+from ..model_access.model_presets import resolve_figure_endpoint
 
 
 RECOVERABLE = {"report", "digest", "weekly", "compare", "version-batch", "direction-overview"}
@@ -20,31 +21,55 @@ def full_report(request):
     return request["kind"] == "report" and request["parameters"].get("stage", "full") == "full"
 
 
-def report_retry_plan(request, llm):
-    address = connection_address(llm)
-    identity = connection_id(llm.model, address)
-    limit = llm.report_output_limit
-    budget = f"{limit:,} tokens" if limit else "服务默认值"
+def _public_address(address, identity):
     endpoint = urlsplit(address)
     # Custom gateway paths may contain a credential. Distinguish routes without exposing it.
     route = endpoint.path if endpoint.path.rstrip("/") in {"", "/v1"} else f"/…（连接 {identity[:8]}）"
-    public_address = urlunsplit((endpoint.scheme, endpoint.netloc.rsplit("@", 1)[-1], route, "", ""))
-    message = f"本次使用 {llm.model}（{public_address}），报告输出上限为{budget}。"
-    if request.get("report_connection") == identity:
-        message += "复用已正常结束且输入兼容的分片，继续未完成步骤。"
-    elif not request.get("report_connection") and request["config"]["llm"]["model"] == llm.model:
-        message += "旧任务缺少连接记录，将校验已保存材料，重新生成缺少结束记录的分片和整合。连接变化时也会重做模型图解。"
+    return urlunsplit((endpoint.scheme, endpoint.netloc.rsplit("@", 1)[-1], route, "", ""))
+
+
+def report_retry_plan(request, llm):
+    address = connection_address(llm)
+    endpoint_config = resolve_figure_endpoint(llm, Path(request["project_root"]))
+    identity, figure = report_connections(llm.model, address, endpoint_config)
+    figure_model = endpoint_config.model if endpoint_config else llm.model
+    figure_limit = endpoint_config.report_output_limit if endpoint_config else llm.report_output_limit
+    limit = llm.report_output_limit
+    budget = f"{limit:,} tokens" if limit else "服务默认值"
+    message = f"本次使用 {llm.model}（{_public_address(address, identity)}），报告输出上限为{budget}。"
+    if llm.figure_model_preset_id and not endpoint_config:
+        message += "图示预设不可用，回退到主模型。"
+    figure_route = _public_address(figure_address(endpoint_config), figure) if endpoint_config else "沿用主连接"
+    message += f"图示模型：{figure_model}（{figure_route}）。"
+    original = request.get("report_connection")
+    previous_figure = request.get("figure_connection")
+    if not previous_figure and not request["config"]["llm"].get("figure_model_preset_id"):
+        previous_figure = original  # Legacy jobs without a preset always used the main model.
+    if original == identity:
+        message += "校验原文解析，复用已正常结束且输入兼容的正文分片和精读改写。"
+        if previous_figure == figure:
+            message += "图示解读按输入兼容性复用。"
+        elif previous_figure:
+            message += "图示连接已切换，有图片的步骤将重新生成图示解读。"
+        else:
+            message += "旧任务缺少图示连接记录，图示解读需逐项校验。"
+    elif not original and request["config"]["llm"]["model"] == llm.model:
+        message += "旧任务缺少连接记录，将校验已保存材料，重新生成不兼容的分片、改写和图示解读。"
     else:
-        message += "模型或服务已切换，将校验原文解析，重新生成模型图解、正文分片和最终整合。"
-    return {"message": message, "connection": identity,
-            "token": sha256(f"{identity}:{limit}".encode()).hexdigest()}
+        message += "主模型或服务已切换，将校验原文解析，重新生成图示解读、正文分片和精读改写。"
+    return {"message": message, "connection": identity, "figure_connection": figure,
+            "requires_preview": (original, previous_figure) != (identity, figure),
+            "token": sha256(f"{identity}:{limit}:{figure}:{figure_limit}".encode()).hexdigest()}
 
 
 def capture_request(kind, config, project_root, **parameters):
     request = {"version": 1, "kind": kind, "config": asdict(config),
                "project_root": str(project_root.resolve()), "parameters": deepcopy(parameters)}
     if full_report(request):
-        request["report_connection"] = connection_id(config.llm.model, connection_address(config.llm))
+        vision = resolve_figure_endpoint(config.llm, project_root)
+        request["report_connection"], request["figure_connection"] = report_connections(
+            config.llm.model, connection_address(config.llm), vision
+        )
     return request
 
 
@@ -118,12 +143,14 @@ def request_runner(request, output_root, checkpoint=None):
             from ...papers.models import Paper
             from ...reports.report_builder import PaperReportBuilder
             snapshot = checkpoint.get("paper") or params.get("snapshot")
-            with bind_report_connection(request.get("report_connection")), PaperReportBuilder(config, root) as service:
+            connections = bind_report_connection(request.get("report_connection"), request.get("figure_connection"))
+            with connections, PaperReportBuilder(config, root) as service:
                 if params.get("stage", "full") != "full":
                     from ...reports.report_revision import revise_report
                     return revise_report(output_root, config, service.clients, params["arxiv_id"],
                                          params["report_id"], params["stage"], params["revision_id"],
-                                         params["revision_date"], params.get("figure", 0))
+                                         params["revision_date"], params.get("figure", 0),
+                                         resume=checkpoint.get("report_work"))
                 options = {"snapshot": Paper.from_dict(snapshot) if snapshot else None}
                 if checkpoint.get("report_work"):
                     options["resume"] = checkpoint["report_work"]

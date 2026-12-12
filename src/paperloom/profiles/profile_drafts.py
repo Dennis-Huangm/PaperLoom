@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from .profiles import ProfileGenerator, DraftConflict
@@ -118,7 +119,9 @@ class ProfileDraftWorkflow:
             raise ValueError("试搜范围必须为 1–365 天")
         references_only = action == "references"
         def run():
-            preview = preview_profile(draft, self.config, references_only=references_only, lookback_days=days)
+            # Resolve relative output paths against the project, not the launch directory.
+            config = replace(self.config, output_dir=str(self.jobs.output_root))
+            preview = preview_profile(draft, config, references_only=references_only, lookback_days=days)
             self.profiles.save_preview(draft["id"], preview, references_only=references_only)
         return self.jobs.submit("profile-preview",
             f"{draft['name']} · {'参考检查' if references_only else '试搜'}", run,

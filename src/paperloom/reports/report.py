@@ -149,8 +149,12 @@ class ReportGenerator:
         tables: ReportTables | None = None,
         figures: list[FigureCandidate] | None = None,
         metadata: VerifiedMetadata | None = None,
+        parsed: ParsedPaper | None = None,
     ) -> str:
         """Run Stage 2 sole prose writer on a compact FactDossier or legacy draft."""
+        checkpoint = current_report_checkpoint()
+        if checkpoint:
+            checkpoint.configure_model(self.config, self.llm)
         cues = figure_cues(list(figures or ()))
         synthesis = ReportSynthesis(self._gateway(bounded=False), workers=self.config.analysis_workers)
         result = synthesis.write_report(
@@ -159,7 +163,9 @@ class ReportGenerator:
             metadata=metadata,
             tables=tables,
             figure_cues=cues,
+            parsed=parsed,
             allow_fallback=False,
+            review=self.config.report_review,
         )
         return result.draft
 
@@ -245,12 +251,14 @@ class ReportGenerator:
                 metadata=metadata,
                 tables=dossier.tables,
                 figure_cues=cues,
+                parsed=parsed,
                 allow_fallback=True,
+                review=self.config.report_review,
             )
 
             # Join background figures ONLY after Stage 2 completes (or run serially when workers == 1).
             if figure_futures:
-                task_progress("精读正文已完成，正在汇合后台图示解读…", 86)
+                task_progress("正文处理结束，正在汇合后台图示解读…", 86)
                 pending = set(figure_futures)
                 while pending:
                     task_checkpoint()
@@ -258,7 +266,7 @@ class ReportGenerator:
                     for fut in done:
                         fut.result()
             elif report_figures and workers == 1:
-                task_progress("精读正文已完成，正在完成图示解读…", 86)
+                task_progress("正文处理结束，正在完成图示解读…", 86)
                 for idx, fig in enumerate(report_figures):
                     task_checkpoint()
                     read_figure(idx, paper, fig, parsed, gateway)
@@ -268,11 +276,12 @@ class ReportGenerator:
                 figure_executor.shutdown(wait=True, cancel_futures=True)
 
         if checkpoint:
-            checkpoint.publish(report_ready=True)
+            checkpoint.publish(report_ready=not result.used_fallback)
         report = expand_experiment_groups(result.draft, report_figures)
         report = normalize_grouped_source_ids(report)
         report = normalize_report_title(report, paper.title)
-        return GeneratedReport(report, result.tables, result.draft, fact_draft=result.fact_draft)
+        return GeneratedReport(report, result.tables, result.draft, fact_draft=result.fact_draft,
+                               used_fallback=result.used_fallback)
 
     def _extractive_report(
         self,

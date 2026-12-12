@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from paperloom.config import LLMConfig
-from paperloom.reports.report_citations import attach_citations
+from paperloom.reports.report_citations import attach_citations, strip_tokens
 from paperloom.papers.models import Author, Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_publication import finalize_report_structure
@@ -27,6 +27,20 @@ def test_grouped_ids_expand_but_unknown_ids_never_become_valid_sources():
 
 
 SOURCE = "Model CLIP DINOv2 MSE Invalid\nBaseline – no edit 0.9634 0.9011 10488 0\nGPT-4o mini 0.9040 0.8058 8526 14"
+
+
+def test_escaped_markers_produce_clickable_links_and_preserve_math():
+    from markdown_it import MarkdownIt
+    parsed = ParsedPaper(SOURCE, [SOURCE])
+    key = next(iter(source_spans(parsed)))
+    prefix = r"\[x = 8526\] "
+    draft = prefix + rf"\[[证据ID:{key}]]\[[证据ID:invented]]。"
+    report, evidence = attach_citations(draft, parsed, pdf_available=True, full_report=True)
+    assert report == prefix + '[1](paper.pdf#page=1)。'
+    assert '<a href="paper.pdf#page=1">' in MarkdownIt().render(report)
+    assert evidence['rejected_citations'] == 1
+    assert strip_tokens(draft) == prefix + '。'
+    assert strip_tokens(rf"\\[[证据ID:{key}]]") == "\\\\"
 
 
 def paper():
@@ -97,6 +111,8 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
         if len(calls) == 1:
             assert '[P1-S1]' in user
             return 'GPT-4o mini MSE 8526 ' + marker.format(key='P1-S1')
+        if len(calls) == 3:
+            return '{"edits":[]}'
         key = re.search(r'Q1-[a-f0-9]{24}-\d+-\d+-\d+', user)[0]
         return (
             '# Wrong title\n\n| 字段 | 内容 |\n| --- | --- |\n'
@@ -106,7 +122,7 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
         )
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
     final, evidence = attach_citations(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
-    assert len(calls) == 2
+    assert len(calls) == 3 and '待审报告' in calls[2] and '8526' in calls[2]
     assert 'Marek Kadlčík' in final and 'K駆lcík' not in final
     assert '机构（论文摘录，未核实） | Masaryk University' in final
     assert final.startswith('# VectorEdits')

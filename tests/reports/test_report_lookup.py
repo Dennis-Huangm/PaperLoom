@@ -159,3 +159,19 @@ def test_invalid_encoding_retains_existing_reading_and_catalog_error_policies(tm
     assert matching_report(tmp_path, "alpha", {"arxiv_id": "2609.00001", "version": 2}) == valid / "report.md"
     with pytest.raises(UnicodeDecodeError):
         report_library(tmp_path)
+
+
+def test_readable_report_wins_over_newer_fact_draft_for_same_revision(tmp_path):
+    from paperloom.utils import read_json
+
+    draft = add_report(tmp_path, 'late', mtime=3000, generated='2026-09-01T16:00:00+00:00')
+    meta = draft / 'metadata.json'
+    write_json(meta, {**read_json(meta), 'report_delivery': 'fact_draft'})
+    assert comparison_choices(tmp_path, 'alpha')[0]['report_delivery'] == 'fact_draft'
+    readable = add_report(tmp_path, 'early', mtime=1000)
+    meta = readable / 'metadata.json'
+    write_json(meta, {**read_json(meta), 'report_delivery': 'readable'})
+    reports = report_library(tmp_path)
+    assert grouped_report_library(reports)[0]['report_path'] == readable / 'report.html'
+    assert matching_report(tmp_path, 'alpha', {'arxiv_id': '2609.00001', 'version': 2}) == readable / 'report.md'
+    assert comparison_choices(tmp_path, 'alpha')[0]['report_delivery'] == 'readable'

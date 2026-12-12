@@ -261,6 +261,7 @@ class GeneratedReport:
     tables: ReportTables | None = None
     draft: str = ""
     fact_draft: str = ""
+    used_fallback: bool = False
 
 
 @dataclass(frozen=True)

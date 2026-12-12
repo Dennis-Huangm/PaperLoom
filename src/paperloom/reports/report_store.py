@@ -15,7 +15,9 @@ from ..papers.reading_state import _locked
 
 
 def quality_rank(metadata: dict) -> int:
-    ranks: dict[Any, int] = {"full": 2, "abstract": 0}
+    if metadata.get("report_quality") == "full" and metadata.get("report_delivery") == "fact_draft":
+        return 2
+    ranks: dict[Any, int] = {"full": 3, "abstract": 0}
     return ranks.get(metadata.get("report_quality"), 1)
 
 
@@ -188,6 +190,7 @@ def preferred_html_reports(records: Iterable[StoredReport], profile_id: str, pap
         candidates.append({"arxiv_id": aid, "version": version, "report_path": path,
                            "profile_id": payload.get("profile_id", ""),
                            "report_quality": payload.get("report_quality", "unknown"),
+                           "report_delivery": payload.get("report_delivery"),
                            "date": record.date,
                            "generated_at": payload.get("generated_at"), "updated_at": modified.isoformat(timespec="minutes")})
     candidates.sort(key=catalog_order, reverse=True)

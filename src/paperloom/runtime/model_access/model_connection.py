@@ -1,4 +1,4 @@
-"""Small, non-persistent connection probe for the settings page."""
+"""Connection identity, queued report guards and non-persistent settings probe."""
 from __future__ import annotations
 
 import os
@@ -21,21 +21,37 @@ def connection_id(model, address):
     return sha256(f"{model}\n{normalized}".encode()).hexdigest()
 
 
-_EXPECTED_CONNECTION: ContextVar[str | None] = ContextVar("expected_report_connection", default=None)
+def figure_address(vision_endpoint):
+    return vision_endpoint.base_url or "https://api.openai.com/v1"
+
+
+def report_connections(model, address, vision_endpoint):
+    main = connection_id(model, address)
+    vision = (connection_id(vision_endpoint.model, figure_address(vision_endpoint))
+              if vision_endpoint else main)
+    return main, vision
+
+
+_EXPECTED_CONNECTION: ContextVar[tuple[str | None, str | None]] = ContextVar(
+    "expected_report_connection", default=(None, None)
+)
 
 
 @contextmanager
-def bind_report_connection(identity):
-    token = _EXPECTED_CONNECTION.set(identity)
+def bind_report_connection(identity, figure_identity=None):
+    token = _EXPECTED_CONNECTION.set((identity, figure_identity))
     try:
         yield
     finally:
         _EXPECTED_CONNECTION.reset(token)
 
 
-def verify_report_connection(model, address):
+def verify_report_connection(model, address, vision_endpoint=None):
     expected = _EXPECTED_CONNECTION.get()
-    if expected and expected != connection_id(model, address):
+    if not any(expected):
+        return
+    actual = report_connections(model, address, vision_endpoint)
+    if any(old and old != new for old, new in zip(expected, actual)):
         raise ValueError("排队期间模型连接已变化，请重新查看连接后继续全文分析。")
 
 

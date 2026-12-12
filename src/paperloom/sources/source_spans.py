@@ -231,9 +231,29 @@ _ANCHOR_ID_TOKEN = re.compile(
 _GROUPED_ANCHOR_BLOCK = re.compile(
     r"\[\s*(\[证据ID:\s*P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*\s*\](?:\s*[,，、]\s*\[证据ID:\s*P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*\s*\])+)\s*\]"
 )
+# Some extractors emit [[P1-S2]] next to [[证据ID:P1-S1]]. Resolve only
+# explicit short tags, not Markdown links, escaped brackets or arbitrary IDs.
+_DOUBLE_ANCHOR_TOKEN = re.compile(
+    r"(?<![\[\\])\[\[\s*(P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*)\s*\]\](?![\](:])"
+)
 _BARE_ANCHOR_TOKEN = re.compile(
     r"(?<![\[\\])\[(P\d+-S\d+(?:\s*[,，、]\s*P\d+-S\d+)*)\](?![\](:\[])"
 )
+
+
+_SENTENCE_END = re.compile(r"""(?:[。！？]|[.!?](?=["'”’）)]*(?:\s|$)))["'”’）)]*\s*""")
+_ABBREVIATION = re.compile(r'(?i)\b(?:figs?|eqs?|tab|sec|ref|dr|prof|vs|al|e\.g|i\.e|[a-z])\.$')
+
+
+def sentence_ends(page: str) -> list[int]:
+    """Physical offsets, not normalized text: a PDF line wrap need not end a claim."""
+    ends = []
+    for match in _SENTENCE_END.finditer(page):
+        pos = match.start()
+        if page[pos] == '.' and _ABBREVIATION.search(page, max(0, pos - 12), pos + 1):
+            continue
+        ends.append(match.end())
+    return ends
 
 
 def _segment_page_text(page: str, *, target_nfkc: int = 420, max_nfkc: int = 550) -> list[tuple[int, int, bool]]:
@@ -245,32 +265,31 @@ def _segment_page_text(page: str, *, target_nfkc: int = 420, max_nfkc: int = 550
         for ch in page
     ]
     n = len(page)
+    ends = sentence_ends(page)
     segments: list[tuple[int, int, bool, int]] = []  # (start, end, anchored, nfkc_count)
     start = 0
     while start < n:
         cursor = start
         count = 0
-        soft_end = start
         while cursor < n and count < max_nfkc and (cursor - start) < 3400:
+            if count and count + weights[cursor] > max_nfkc:
+                break
             count += weights[cursor]
             cursor += 1
-            if count >= target_nfkc and soft_end == start:
-                soft_end = cursor
         end = cursor
         if end < n:
             search_lo = start + max(1, (end - start) // 2)
-            # Prefer paragraph, then line, then whitespace boundary inside [search_lo, end].
-            split = page.rfind("\n\n", search_lo, end)
-            if split > start:
-                end = split + 2
+            # Prefer the last complete sentence. A table, equation or very
+            # long sentence can still fall back to the old line/word cuts.
+            last = bisect_right(ends, end) - 1
+            if last >= 0 and ends[last] >= search_lo:
+                end = ends[last]
             else:
                 split = page.rfind("\n", search_lo, end)
-                if split > start:
-                    end = split + 1
-                elif soft_end > start:
+                if split < 0 and count >= target_nfkc:
                     split = page.rfind(" ", search_lo, end)
-                    if split > start:
-                        end = split + 1
+                if split >= 0:
+                    end = split + 1
             count = sum(weights[start:end])
         if count < 20:
             if segments and segments[-1][2] and (segments[-1][3] + count) <= 580 and (end - segments[-1][0]) <= 3800:
@@ -492,11 +511,15 @@ class SourceMaterial:
             _parsed=parsed,
         )
 
-    def resolve_citations(self, text: str) -> str:
+    def resolve_citations(self, text: str, *, shard: SourceShard | None = None) -> str:
         """Deterministically expand compact [P3-S4] anchors into canonical Q1 IDs and ground legacy quotes."""
         if not text:
             return text
         anchor_map = self.anchor_map
+        if shard is not None:
+            # A valid page number is not permission to cite an unseen shard.
+            supplied = set(re.findall(r'(?m)^\[(P\d+-S\d+)\] ', shard.prompt_text))
+            anchor_map = {tag: anchor_map[tag] for tag in supplied if tag in anchor_map}
 
         def expand_list(raw_list: str) -> str:
             tags = [item.strip() for item in re.split(r"[,，、]", raw_list) if item.strip()]
@@ -518,6 +541,7 @@ class SourceMaterial:
                 chunk,
             )
             chunk = _ANCHOR_ID_TOKEN.sub(lambda m: expand_list(m[1]), chunk)
+            chunk = _DOUBLE_ANCHOR_TOKEN.sub(lambda m: expand_list(m[1]), chunk)
             chunk = _BARE_ANCHOR_TOKEN.sub(lambda m: expand_list(m[1]) or m[0], chunk)
             return chunk
 

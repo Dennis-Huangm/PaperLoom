@@ -213,7 +213,7 @@ const renderJob = (job) => {
   if (job.report_progress && Object.keys(job.report_progress).length) {
     const steps = document.createElement('p');
     const state = job.report_progress;
-    steps.textContent = `全文进度：解析${state.parsed ? '已保存' : '未完成'} · 分片 ${state.chunks_done}/${state.chunks_total || '待确定'} · 整合${state.report_ready ? '已保存' : '未完成'}；恢复时校验兼容性`;
+    steps.textContent = `全文进度：解析${state.parsed ? '已保存' : '未完成'} · 分片 ${state.chunks_done}/${state.chunks_total || '待确定'} · 精读${state.fact_draft ? '未完成（已交付事实底稿）' : state.report_ready ? '已保存' : '未完成'}；恢复时校验兼容性`;
     copy.append(steps);
   }
   if (job.submitted_detail) {

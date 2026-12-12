@@ -1,8 +1,9 @@
-"""Read-only preview orchestration, with independent artifacts and fixed limits."""
+"""Preview drafts with a shared conference cache but no paper or ranking writes."""
 from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from ..config import DiscoveryConfig, RankingConfig
 from ..discovery.candidate_selection import evaluate_candidates
@@ -42,6 +43,7 @@ def preview_profile(draft, config, *, references_only=False, lookback_days=90):
         else:
             try:
                 result = DiscoveryService(discovery, clients.arxiv, clients.alphaxiv,
+                    conference_cache_root=Path(config.output_dir),
                     conferences=clients.conferences if discovery.mode != "latest" else None).discover()
             except DiscoveryError as exc:
                 return {"revision": draft["revision"], "status": "failed", "error": str(exc),
