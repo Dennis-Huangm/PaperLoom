@@ -78,10 +78,13 @@ class LLMConfig:
     report_output_limit: int | None = None
     figure_model_preset_id: str = ""
     report_review: bool = True
+    overview_text_chars: int = 30000
     # Accept old settings and job snapshots without persisting the retired experiment.
     compact_writing: InitVar[bool | None] = None
 
     def __post_init__(self, compact_writing=None) -> None:
+        if type(self.overview_text_chars) is not int or not 4000 <= self.overview_text_chars <= 100000:
+            raise ValueError("方向小综述原文摘录总字符数必须在 4000 到 100000 之间")
         if type(self.report_review) is not bool:
             raise ValueError("报告审读开关必须是布尔值")
         if self.report_output_limit is not None and (

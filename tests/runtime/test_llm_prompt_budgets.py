@@ -109,7 +109,10 @@ def test_direction_overview_bounds_select_and_draft_prompts(tmp_path: Path) -> N
     ]
     search.remaining = 0
     gen._draft(profile, heavy_sources, [], search)
-    assert len(prompts[1]) <= 28_000
+    evidence = json.loads(prompts[1].split("文献材料：")[1].splitlines()[0])
+    text_chars = sum(len(item["text"]) for item in evidence)
+    assert 11_000 < text_chars <= 30_000
+    assert len(prompts[1]) - text_chars <= 17_000
 
 
 def test_version_tracker_diff_bounds_two_version_prompt(tmp_path: Path, monkeypatch) -> None:

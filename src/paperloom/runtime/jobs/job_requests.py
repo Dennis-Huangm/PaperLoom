@@ -95,7 +95,7 @@ def recovery_note(kind, request=None):
             return "复用已保存的事实底稿和冻结表格，重新执行精读改写并生成独立修订副本。"
         return "按提交时选择的范围重新处理这份本地报告，复用已保存的正文和图表。"
     if kind == "direction-overview":
-        return "按提交时的主题与参考论文重新检索并生成小综述；已有文章继续保留。"
+        return "按提交时的配置继续，校验后复用检索、选材、原文、写作输入、初稿及实验核对进度。已有文章继续保留。"
     if kind == "version-batch":
         return "继续原批次，复用已成功的同步步骤。"
     note = "按保存的配置重新执行，可能再次调用模型及已配置的同步。"
@@ -138,6 +138,8 @@ def request_runner(request, output_root, checkpoint=None):
         if kind == "direction-overview":
             from ...profiles.direction_overview import OverviewGenerator
             with OverviewGenerator(config, root) as service:
+                if checkpoint.get("overview_review"):
+                    return service.generate(params["profile"], resume=checkpoint["overview_review"])
                 return service.generate(params["profile"])
         if kind == "report":
             from ...papers.models import Paper

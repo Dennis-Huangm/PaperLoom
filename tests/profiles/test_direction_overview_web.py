@@ -113,6 +113,29 @@ def test_existing_direction_can_generate_read_and_download_overview(workspace):
     assert app.state.profiles.get("svg") == original
 
 
+def test_overview_job_result_serves_only_the_published_article(workspace):
+    client, app = workspace
+    job = client.post("/api/direction-overviews/svg").json()
+    overview = wait_overview(client, "svg")
+    assert overview["status"] == "ready"
+    result_url = client.get(f"/api/jobs/{job['id']}").json()["result_url"]
+    folder = f"direction-overviews/svg/{overview['article']['id']}"
+    assert result_url == f"/artifacts/{folder}/report.html"
+    page = client.get(result_url)
+    assert page.status_code == 200
+    assert "SVG 编辑涉及控制点优化" in page.text
+    markdown = client.get(f"/artifacts/{folder}/report.md")
+    assert markdown.status_code == 200
+    assert markdown.text.splitlines() == overview["markdown"].splitlines()
+
+    materials = app.state.output_root / folder / "materials"
+    materials.mkdir(exist_ok=True)
+    (materials / "report.html").write_text("private", encoding="utf-8")
+    for name in ("metadata.json", "sources.json", "materials/report.html"):
+        assert client.get(f"/artifacts/{folder}/{name}").status_code == 404
+    assert client.get("/artifacts/direction-overviews/svg/state.json").status_code == 404
+
+
 def test_new_draft_starts_overview_and_can_be_activated_before_completion(workspace, monkeypatch):
     client, app = workspace
     entered, release = threading.Event(), threading.Event()
@@ -201,8 +224,11 @@ def test_failed_overview_can_be_retried_from_task_page_without_losing_old_articl
 
     class Model(OverviewModel):
         fail = True
+        selections = 0
 
         def chat(self, *args, **kwargs):
+            if "文献编辑" in args[0]:
+                self.selections += 1
             if self.fail and not kwargs.get("json_mode"):
                 raise RuntimeError("模型暂时不可用")
             return super().chat(*args, **kwargs)
@@ -214,10 +240,16 @@ def test_failed_overview_can_be_retried_from_task_page_without_losing_old_articl
     assert failed["status"] == "failed"
     assert "SVG 编辑涉及控制点优化" in failed["markdown"]
     assert client.get(f"/api/jobs/{job['id']}").json()["recoverable"] is True
+    assert model.selections == 1
     model.fail = False
     response = client.post(f"/api/jobs/{job['id']}/retry")
     assert response.status_code == 202
     assert wait_overview(client, "svg")["status"] == "ready"
+    assert model.selections == 1
+    # The direction page starts a new selection even for an unchanged topic.
+    assert client.post("/api/direction-overviews/svg").status_code == 202
+    assert wait_overview(client, "svg")["status"] == "ready"
+    assert model.selections == 2
 
 
 def test_unavailable_overview_storage_does_not_block_creating_or_opening_draft(workspace):

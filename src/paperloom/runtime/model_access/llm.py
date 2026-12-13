@@ -132,6 +132,10 @@ def current_model_call_context() -> dict[str, Any]:
 
 
 def _stage_label(role: ModelRole, stage: str) -> str:
+    if stage == "overview-draft":
+        return "方向小综述写作"
+    if stage == "overview-review":
+        return "方向小综述实验核对"
     if role == "review":
         return "精读审读"
     if role == "table_org":
@@ -271,6 +275,11 @@ def _unsupported_parameter(exc: APIError, kwargs: dict[str, Any]) -> str | None:
         message,
     )
     if unsupported:
+        messages = kwargs.get("messages") or []
+        if (message.strip().rstrip(".") == "system messages are not allowed"
+                and len(messages) == 2 and messages[0].get("role") == "system"
+                and isinstance(messages[1].get("content"), str)):
+            return "system_role"
         # Match stream_options before stream so stripping stream_options keeps streaming enabled.
         candidates = (
             ("stream_options", r"\bstream_options\b|include_usage"),
@@ -464,7 +473,11 @@ class LLMClient:
         _, _, _, ep_id = self._endpoint_for_role(role)
         return ep_id
 
-    def _build_messages(self, request: ModelRequest) -> list[dict[str, Any]]:
+    def _build_messages(self, request: ModelRequest, *, single_user=False) -> list[dict[str, Any]]:
+        if request.image_path is None and single_user:
+            # Some text gateways accept only a single user message. Preserve the
+            # full task and delimit the untrusted payload rather than dropping it.
+            return [{"role": "user", "content": request.system + "\n\n---\n以下是本次任务的输入数据：\n" + request.user}]
         if request.image_path is None:
             return [
                 {"role": "system", "content": request.system},
@@ -500,7 +513,7 @@ class LLMClient:
         ctx = current_model_call_context()
         effective_observer = on_attempt if on_attempt is not None else ctx.get("on_attempt")
         stage = request.stage or request.cache_key or str(ctx.get("stage") or "") or request.role
-        requires_stop = request.requires_stop
+        requires_stop = request.requires_stop or stage == "overview-draft"
         stage_label = _stage_label(request.role, stage)
         kind = "figure" if request.role == "vision" else "text"
 
@@ -510,7 +523,7 @@ class LLMClient:
 
         kwargs: dict[str, Any] = {
             "model": model_name,
-            "messages": self._build_messages(request),
+            "messages": self._build_messages(request, single_user="system_role" in known_unsupported),
         }
         temperature = self.config.temperature if request.temperature is None else request.temperature
         if "temperature" not in known_unsupported:
@@ -526,7 +539,7 @@ class LLMClient:
             effective_limit = (
                 min(endpoint_limit, VISION_MAX_TOKENS) if endpoint_limit is not None else VISION_MAX_TOKENS
             )
-        elif requires_stop:
+        elif request.requires_stop:
             effective_limit = endpoint_limit
         else:
             effective_limit = None
@@ -613,9 +626,13 @@ class LLMClient:
                 else:
                     if requires_stop:
                         if reason == "length":
+                            if stage == "overview-draft":
+                                raise ReportOutputError("方向小综述达到输出上限，未发布截断稿。请从任务页继续。")
                             hint = "" if request.role in {"vision", "table_org"} else "，请调整报告输出上限后继续全文分析。"
                             raise ReportOutputError(f"{stage_label}达到输出上限{hint}")
                         if reason != "stop" or not content.strip():
+                            if stage == "overview-draft" and not reason:
+                                raise ReportOutputError("方向小综述写作未收到完整正文或结束标记，请从任务页继续。")
                             if stream and content and not reason:
                                 raise ReportOutputError(
                                     f"{stage_label}未收到结束标记，已收到部分正文。可手动继续全文分析。"
@@ -654,7 +671,7 @@ class LLMClient:
                     if include_usage:
                         sent["stream_options"] = {"include_usage": True}
                 parameter = _unsupported_parameter(exc, sent)
-                is_optional_hint = parameter in {"stream_options", "reasoning_effort", "stream"}
+                is_optional_hint = parameter in {"stream_options", "reasoning_effort", "stream", "system_role"}
                 if parameter and (is_optional_hint or request.retry_on_error):
                     if is_optional_hint and opt_param_probes < 3:
                         opt_param_probes += 1
@@ -664,7 +681,9 @@ class LLMClient:
                         raise
                     with param_lock:
                         unsupported_map.setdefault(ep_id, set()).add(parameter)
-                    if parameter == "stream_options":
+                    if parameter == "system_role":
+                        kwargs["messages"] = self._build_messages(request, single_user=True)
+                    elif parameter == "stream_options":
                         include_usage = False
                     elif parameter == "stream":
                         stream = False
@@ -677,7 +696,9 @@ class LLMClient:
                 transient = isinstance(exc, APIConnectionError) or (
                     status is not None and (status in {408, 409, 429} or status >= 500)
                 )
-                if not transient or (transient_retries + compat_retries) >= max_retries:
+                # The overview owns its cancellable stage-specific backoff.
+                if (stage in {"overview-draft", "overview-editor"} or not transient
+                        or (transient_retries + compat_retries) >= max_retries):
                     raise
                 if not isinstance(exc, (APIConnectionError, APIStatusError)):
                     raise

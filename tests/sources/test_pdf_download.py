@@ -6,6 +6,32 @@ from paperloom.sources.pdf_download import download_with_curl
 from paperloom.runtime.jobs.task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 
 
+def test_503_switches_to_complete_pdf_without_mixing_bytes(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    monkeypatch.setattr("paperloom.sources.pdf_download.shared_rate_limit", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr("paperloom.sources.pdf_download.time.sleep", lambda _: pytest.fail("unexpected backoff"))
+    payload = b"%PDF-" + b"x" * 11000
+    commands = []
+
+    class Process:
+        def __init__(self, command, **kw):
+            commands.append(command)
+            self.returncode = 22 if len(commands) == 1 else 0
+            response = "503 Unavailable" if self.returncode else f"200 OK\nContent-Length: {len(payload)}"
+            Path(command[command.index("--dump-header")+1]).write_text(f"HTTP/2 {response}\n\n")
+            Path(command[command.index("--output")+1]).write_bytes(b"error" if self.returncode else payload)
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr("paperloom.sources.pdf_download.subprocess.Popen", Process)
+    target = tmp_path / "paper.pdf"
+    download_with_curl("https://arxiv.org/pdf/testv1", target, "testv1", 1)
+    assert len(commands) == 2 and commands[0][-1] == commands[1][-1]
+    assert "--range" in commands[0] and "--range" not in commands[1]
+    assert target.read_bytes() == payload
+
+
 @pytest.mark.parametrize("bad_response", [None, "offset", "length", "modified", "html", "retry"])
 def test_curl_validates_ranges_and_preserves_destination(tmp_path, monkeypatch, bad_response):
     from contextlib import nullcontext
@@ -64,6 +90,52 @@ def test_curl_validates_ranges_and_preserves_destination(tmp_path, monkeypatch, 
         if bad_response == "retry":
             assert calls[1][calls[1].index("--range") + 1] == calls[2][calls[2].index("--range") + 1]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["paper.pdf"]
+
+
+@pytest.mark.parametrize("fallback", ["complete", "short", "partial", "html"])
+def test_curl_restarts_from_zero_when_range_validator_changes(tmp_path, monkeypatch, fallback):
+    from contextlib import nullcontext
+    monkeypatch.setattr("paperloom.sources.pdf_download.shared_rate_limit", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr("paperloom.sources.pdf_download.time.sleep", lambda _: None)
+    destination = tmp_path / "paper.pdf"
+    destination.write_bytes(b"old")
+    size = 1024 * 1024
+    pdf = b"%PDF-1.7\n" + b"b" * (size + 10000) + b"\n%%EOF\n"
+    calls = []
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            calls.append(command)
+            assert command[-1] == "https://arxiv.org/pdf/testv2"
+            if len(calls) <= 2:
+                start = (len(calls) - 1) * size
+                body = pdf[start:start + size].replace(b"b", b"a")
+                headers = (f"206 Partial Content\nContent-Range: bytes {start}-{start+len(body)-1}/{len(pdf)}"
+                           f"\nLast-Modified: stamp-{len(calls)}")
+            else:
+                assert "--range" not in command and not any(s.startswith("If-Range:") for s in command)
+                body = pdf[:-5] if fallback == "short" else pdf
+                if fallback == "html":
+                    body = b"<html>" + pdf[6:]
+                status = "206 Partial Content" if fallback == "partial" else "200 OK"
+                headers = f"{status}\nContent-Length: {len(pdf)}\nLast-Modified: stamp-2"
+            Path(command[command.index("--output") + 1]).write_bytes(body)
+            Path(command[command.index("--dump-header") + 1]).write_text(f"HTTP/1.1 {headers}\n\n")
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr("paperloom.sources.pdf_download.subprocess.Popen", Process)
+    if fallback == "complete":
+        download_with_curl("https://arxiv.org/pdf/testv2", destination, "testv2", 1)
+        assert destination.read_bytes() == pdf
+    else:
+        with pytest.raises(RuntimeError, match="校验失败"):
+            download_with_curl("https://arxiv.org/pdf/testv2", destination, "testv2", 1)
+        assert destination.read_bytes() == b"old"
+    assert len(calls) == 3 and list(tmp_path.iterdir()) == [destination]
 
 
 def test_curl_cancellation_terminates_process_and_cleans_files(tmp_path, monkeypatch):

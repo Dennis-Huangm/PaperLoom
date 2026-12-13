@@ -301,6 +301,13 @@ class ArxivClient:
                     elif retry_range:
                         headers["Range"] = "bytes=0-"
                     with self.client.stream("GET", url, headers=headers) as response:
+                        if response.status_code == 503 and attempt < self.max_retries:
+                            retry_range = "Range" not in headers
+                            mode = "范围" if retry_range else "整份"
+                            task_progress(f"PDF 下载遇到 HTTP 503，改用同版本{mode}请求…", 27)
+                            total_size, validator = None, None
+                            temporary.unlink(missing_ok=True)
+                            continue
                         response.raise_for_status()
                         identity = response.headers.get("Content-Encoding", "identity") == "identity"
                         if response.status_code == 206:

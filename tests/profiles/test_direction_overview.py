@@ -476,10 +476,11 @@ def test_overview_finishes_critical_lookup_before_accepting_prose(tmp_path, outc
     result = OverviewStore(tmp_path / "run").read(direction())
     expected_queries = [] if outcome == "broad" else [title, "PaperBench"]
     if outcome == "budget":
-        for i in range(4):
-            query = f"Missing benchmark {i}"
-            expected_queries.extend([query, ("topic", query)])
-        assert "剩余额度不足" in model.last_prompt
+        # Two unsuccessful batches of three, leaving the author free to investigate.
+        expected_queries.extend(["Missing benchmark 0", "Missing benchmark 1",
+                                 ("topic", "Missing benchmark 0"), ("topic", "Missing benchmark 1"),
+                                 "Missing benchmark 2"])
+        assert "连续两轮未补充新证据" in model.last_prompt
     assert queries == expected_queries
     if outcome in {"fulltext", "rediscovered"}:
         assert "原文评分细节" in result["markdown"]

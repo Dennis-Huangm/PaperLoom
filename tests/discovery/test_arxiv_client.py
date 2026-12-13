@@ -21,6 +21,51 @@ ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 </feed>"""
 
 
+def test_503_retries_same_revision_with_range(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARXIV_PDF_BACKEND", "httpx")
+    requests = []
+    payload = b"%PDF-" + b"x" * 12000
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(503)
+        return httpx.Response(206, content=payload, headers={"Content-Range": f"bytes 0-{len(payload)-1}/{len(payload)}"})
+
+    client = ArxivClient(max_retries=1, min_interval=0)
+    client.client.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client.client = transport
+        client.download_pdf(parse_feed(ATOM)[0], tmp_path / "paper.pdf")
+    assert (tmp_path / "paper.pdf").read_bytes() == payload
+    assert len(requests) == 2 and requests[0].url == requests[1].url
+    assert "Range" not in requests[0].headers and requests[1].headers["Range"] == "bytes=0-"
+
+
+def test_503_during_resume_restarts_same_revision_without_appending(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARXIV_PDF_BACKEND", "httpx")
+    requests = []
+    payload = b"%PDF-" + b"x" * 12000
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, content=b"partial", headers={"Content-Length": str(len(payload)), "ETag": "v2"})
+        if len(requests) == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, content=payload)
+
+    client = ArxivClient(max_retries=2, min_interval=0, retry_base_delay=0)
+    client.client.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client.client = transport
+        client.download_pdf(parse_feed(ATOM)[0], tmp_path / "paper.pdf")
+    assert (tmp_path / "paper.pdf").read_bytes() == payload
+    assert len({r.url for r in requests}) == 1
+    assert [r.headers.get("Range") for r in requests] == [None, "bytes=7-", None]
+    assert "If-Range" not in requests[-1].headers
+
+
 def test_parse_feed() -> None:
     papers = parse_feed(ATOM)
     assert len(papers) == 1

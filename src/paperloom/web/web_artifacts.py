@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from ..profiles.profiles import PROFILE_ID_RE
 from ..reports.render import report_document
 from ..reports.markdown_rendering import ReportRenderError
 from ..reports.report_visits import ReportVisitStore
@@ -54,6 +55,14 @@ def is_allowed_artifact_path(path: str) -> bool:
         # Standalone single-report directory mounts serve rendered report/media files only.
         return Path(parts[0]).suffix.casefold() in _ALLOWED_SINGLE_FILE_SUFFIXES
     root = parts[0]
+    if root == "direction-overviews":
+        # Each run also contains private search data and downloaded materials.
+        return (
+            len(parts) == 4
+            and PROFILE_ID_RE.fullmatch(parts[1]) is not None
+            and re.fullmatch(r"[0-9a-f]{32}", parts[2]) is not None
+            and parts[3] in {"report.html", "report.md"}
+        )
     return bool(_DATE_DIR_RE.fullmatch(root) or root in _ALLOWED_ARTIFACT_ROOTS)
 
 

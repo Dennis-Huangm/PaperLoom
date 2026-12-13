@@ -248,6 +248,10 @@ class JobManager:
 
     def _checkpoint_data(self, job_id, key, value):
         with self.lock:
+            if self.jobs[job_id].kind == "direction-overview" and key == "overview_review":
+                self.checkpoints[job_id][key] = copy.deepcopy(value)
+                self._save(self.jobs[job_id])
+                return
             # A nested daily/version workflow must not replace a report request.
             if self.jobs[job_id].kind == "report" and key in {"paper", "report_work", "report_progress"}:
                 self.checkpoints[job_id][key] = copy.deepcopy(value)

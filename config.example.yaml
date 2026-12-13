@@ -54,6 +54,8 @@ llm:
   base_url_env: LLM_BASE_URL
   temperature: 0.1
   max_chunk_chars: 100000
+  # 每次撰写方向小综述时，所有原文和本地报告摘录共用的字符上限。摘要另计。
+  overview_text_chars: 30000
   # Read inactivity timeout per attempt; transport + compatibility share 2 attempts.
   request_timeout_seconds: 600
   # Concurrent figure/chunk analysis tasks per report (positive integer; 1 = serial).

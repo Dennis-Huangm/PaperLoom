@@ -239,6 +239,7 @@
         <input type="hidden" name="llm_api_key_env" value="{{ config.llm.api_key_env }}">
         <input type="hidden" name="llm_base_url_env" value="{{ config.llm.base_url_env }}">
         <label>报告单遍/分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="200000" value="{{ config.llm.max_chunk_chars }}"><small>常规论文（≤100,000 字符）单遍直读，超长论文自动切分。</small></label>
+        <label>方向小综述原文摘录总字符数<input type="number" name="overview_text_chars" min="4000" max="100000" value="{{ config.llm.overview_text_chars }}"><small>每次写作时所有原文和本地报告共享，摘要另计。调高可保留更多实验细节，也会增加模型输入费用。此项不控制成文长度。</small></label>
         <label>报告分析并发数<input type="number" name="analysis_workers" min="1" max="16" value="{{ config.llm.analysis_workers }}"><small>后台看图与超长分片的最大并发请求数。</small></label>
         <label>图示解读模型预设<select name="figure_model_preset_id">
           <option value="" {% if not config.llm.figure_model_preset_id %}selected{% endif %}>沿用当前主模型</option>
