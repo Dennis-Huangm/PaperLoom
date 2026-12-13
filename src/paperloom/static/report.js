@@ -19,16 +19,16 @@ for (const link of document.querySelectorAll('.report-article a[href]')) {
   stylesheet.href = url;
   document.head.append(stylesheet);
   const occurrences = new Map();
-  const refreshers = [];
+  const defaultPercent = 65;
   images.forEach((img, index) => {
     const source = img.getAttribute('src');
     const occurrence = occurrences.get(source) || 0;
     occurrences.set(source, occurrence + 1);
     const key = `paperloom.reportImage.v1:${location.pathname}:${source}:${occurrence}`;
-    let preferred = null;
+    let displayed = defaultPercent;
     try {
       const saved = Number(localStorage.getItem(key));
-      if (Number.isFinite(saved) && saved >= 1 && saved <= 100) preferred = saved;
+      if (Number.isFinite(saved) && saved >= 1 && saved <= 100) displayed = saved;
     } catch { /* Storage is optional, including for file:// reports. */ }
     const frame = document.createElement('span');
     frame.className = 'report-image';
@@ -61,28 +61,20 @@ for (const link of document.querySelectorAll('.report-article a[href]')) {
     controls.append(minus, slider, plus, value, reset);
     controls.hidden = true;
     frame.append(controls);
-    let displayed = 100;
     function refresh() {
-      const width = frame.clientWidth;
-      if (!width || !img.naturalWidth || !img.naturalHeight) return;
-      const topbar = document.querySelector('.report-topbar')?.offsetHeight || 0;
-      const availableHeight = Math.max(80, window.innerHeight - topbar - 120);
-      const defaultWidth = Math.min(width, img.naturalWidth, availableHeight * img.naturalWidth / img.naturalHeight);
-      const desiredWidth = preferred === null ? defaultWidth : width * preferred / 100;
-      img.style.setProperty('--report-image-width', `${desiredWidth}px`);
-      displayed = Math.max(1, Math.min(100, Math.round(desiredWidth / width * 100)));
+      img.style.setProperty('--report-image-width', `${displayed}%`);
       slider.value = String(displayed);
       value.textContent = `${displayed}%`;
-      slider.setAttribute('aria-valuetext', `${displayed}% 正文可用宽度${preferred === null ? '，自动适应' : ''}`);
+      slider.setAttribute('aria-valuetext', `${displayed}% 正文可用宽度`);
       minus.disabled = displayed <= 1;
       plus.disabled = displayed >= 100;
-      controls.hidden = false;
+      controls.hidden = !img.naturalWidth;
     }
     function choose(percent) {
-      preferred = percent === null ? null : Math.max(1, Math.min(100, percent));
+      displayed = percent === null ? defaultPercent : Math.max(1, Math.min(100, percent));
       try {
-        if (preferred === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, String(preferred));
+        if (percent === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, String(displayed));
       } catch { /* Reading and resizing remain available without storage. */ }
       refresh();
     }
@@ -91,11 +83,8 @@ for (const link of document.querySelectorAll('.report-article a[href]')) {
     plus.addEventListener('click', () => choose(displayed + 5));
     reset.addEventListener('click', () => choose(null));
     img.addEventListener('load', refresh);
-    new ResizeObserver(refresh).observe(frame);
-    refreshers.push(refresh);
     refresh();
   });
-  window.addEventListener('resize', () => refreshers.forEach(refresh => refresh()));
 })();
 (() => {
   const sidebar = document.querySelector('.report-sidebar');

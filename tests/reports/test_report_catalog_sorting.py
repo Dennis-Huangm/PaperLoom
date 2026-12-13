@@ -43,6 +43,18 @@ def catalog(tmp_path):
         yield client
 
 
+def test_history_opens_each_saved_copy_in_generation_order(catalog):
+    page = BeautifulSoup(catalog.get("/reports").text, "html.parser")
+    history, = page.select(".report-history")
+    assert "共 3 份" in history.summary.get_text()
+    links = history.select("li a")
+    assert [link["href"].split("/")[-2] for link in links] == ["a-regenerated", "a-new", "a-old"]
+    assert "2026-10-20 08:00:00" in links[0].get_text()
+    assert "默认" in links[1].get_text() and "beta" in links[1].get_text()
+    assert links[1]["href"] == history.find_parent("article").select_one("h2 a")["href"]
+    assert all(catalog.get(link["href"]).status_code == 200 for link in links)
+
+
 @pytest.mark.parametrize(("order", "expected"), [
     ("added_asc", [2, 3, 4, 1]),
     ("added_desc", [1, 4, 3, 2]),

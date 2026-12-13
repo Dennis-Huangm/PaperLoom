@@ -25,9 +25,13 @@ const fs = require('node:fs');
     }
     await page.waitForSelector('.report-image-controls:not([hidden])');
     assert.equal(await frames.count(), 3);
-    assert((await metrics()).height <= 900, 'default fits viewport height');
+    for (const frame of await frames.all()) {
+      assert.equal(await frame.locator('input').inputValue(), '65');
+      assert.equal(await frame.locator('.report-image-size').textContent(), '65%');
+      const ratio = await frame.evaluate(el => el.querySelector('img').getBoundingClientRect().width / el.getBoundingClientRect().width);
+      assert(Math.abs(ratio - .65) < .002, 'each image defaults to 65% of its frame');
+    }
     assert((await metrics()).centered, 'default centered');
-    assert((await frames.nth(2).locator('img').boundingBox()).width <= 120, 'small image not enlarged');
     const secondWidth = (await frames.nth(1).locator('img').boundingBox()).width;
     const initialHeight = (await metrics()).height;
     const initialCaptionY = (await page.locator('.report-image + em').first().boundingBox()).y;
@@ -65,14 +69,17 @@ const fs = require('node:fs');
     await page.emulateMedia({media: 'screen'});
     assert.equal(await slider.inputValue(), '10');
     await frames.first().getByRole('button', {name: '恢复图片默认大小'}).click();
+    assert.equal(await slider.inputValue(), '65');
     assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('paperloom.reportImage.v1:')).length), 0);
     await page.reload();
     await page.waitForSelector('.report-image-controls:not([hidden])');
-    assert((await metrics()).height <= 900, 'reset survives reload');
+    assert.equal(await slider.inputValue(), '65', 'reset survives reload');
     fs.mkdirSync('work/report-qa', {recursive: true});
     await image.scrollIntoViewIfNeeded();
     await page.screenshot({path: 'work/report-qa/images-desktop.png'});
     await page.setViewportSize({width: 390, height: 900});
+    const mobile = await metrics();
+    assert(Math.abs(mobile.width / mobile.available - .65) < .002, 'default follows mobile width');
     await page.screenshot({path: 'work/report-qa/images-mobile.png'});
     // Unavailable storage must not prevent resizing.
     await page.addInitScript(() => {
@@ -82,6 +89,7 @@ const fs = require('node:fs');
     });
     await page.reload();
     await page.waitForSelector('.report-image-controls:not([hidden])');
+    assert.equal(await slider.inputValue(), '65', 'default without storage');
     await slider.fill('50');
     assert.equal(await slider.inputValue(), '50');
     assert.deepEqual(errors, []);

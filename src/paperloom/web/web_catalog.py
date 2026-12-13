@@ -277,11 +277,22 @@ def grouped_report_library(reports: list[dict[str, Any]],
             chosen["attempt_ids"].extend(incomplete_attempts.get(arxiv_id, ()))
         chosen["delete_token"] = deletion_token(chosen["attempt_ids"])
         chosen["report_count"] = len(attempts)
-        generation_times = (
-            _catalog_datetime(attempt.get("generated_at")) or _catalog_datetime(attempt["date"])
-            for attempt in attempts
-        )
-        latest = max((date for date in generation_times if date is not None), default=None)
+        history = []
+        for attempt in attempts:
+            generated = _catalog_datetime(attempt.get("generated_at"))
+            history.append({
+                "generated": generated or _catalog_datetime(attempt["date"]),
+                "label": generated.isoformat(" ", timespec="seconds") if generated else attempt["date"],
+                "direction": directions[str(attempt.get("profile_id") or "__legacy__")],
+                "version": attempt.get("version"),
+                "model": attempt.get("model"),
+                "url": attempt["report_url"],
+                "is_default": attempt["report_id"] == chosen["report_id"],
+            })
+        history.sort(key=lambda entry: entry["generated"] or datetime.min.replace(tzinfo=timezone.utc),
+                     reverse=True)
+        chosen["history"] = history
+        latest = history[0]["generated"]
         chosen["latest_generated_at"] = latest.isoformat() if latest else ""
         if not chosen.get("published_at"):
             chosen["published_at"] = next((attempt["published_at"] for attempt in attempts

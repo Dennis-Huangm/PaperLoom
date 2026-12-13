@@ -531,3 +531,8 @@ body:has(.revision-dialog[open]) { overflow: hidden; }
   .report-row .report-actions { flex-wrap: wrap; justify-content: flex-start; }
   .report-row .report-actions :is(a, button, .saved-status) { white-space: normal; }
 }
+.report-history ol{margin:6px 0 0;padding:0;list-style:none;max-height:18rem;overflow:auto}
+.report-history li a{display:block;padding:6px 8px;border-left:2px solid var(--line);font-size:var(--text-xs);color:var(--accent);overflow-wrap:anywhere}
+.report-history li a:is(:hover,:focus-visible){border-color:currentColor;text-decoration:underline}
+.report-history li span{display:block;color:var(--muted)}
+.report-history strong{margin-left:4px}
