@@ -69,15 +69,13 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}.re
 .report-metadata-details{margin-top:6px;border-top:1px dashed var(--line);padding-top:8px}
 .report-metadata-details>summary{cursor:pointer;font-size:.82em;font-weight:600;color:var(--accent)}
 .report-metadata-details[open]>summary{margin-bottom:10px}
-.report-cite{display:inline-block;font-size:.72em;line-height:1;vertical-align:super;margin:0 .12em;padding:1px 4px;border-radius:3px;color:var(--muted);background:transparent;text-decoration:none;transition:color .15s,background .15s}
-.report-cite:hover,.report-cite:focus-visible{color:var(--accent);background:var(--accent-soft);text-decoration:none}
 .report-mermaid{margin:20px 0 24px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface-subtle);overflow-x:auto}
 .report-mermaid-svg{display:flex;justify-content:center}
 .report-mermaid-svg svg{max-width:100%;height:auto}
 .report-mermaid-fallback pre{margin:0}
 @media(max-width:760px){.report-article .report-metadata th:first-child,.report-article .report-metadata td:first-child{width:8em}}
 @media print{.report-topbar,.report-sidebar{display:none!important}.report-shell{display:block;padding:0}.report-article{border:0;padding:0}.report-article h2{break-after:avoid}.report-article img,.math-block,.report-mermaid{break-inside:avoid}}
-"""
+""" + (PACKAGE_ROOT / "static" / "report-citations.css").read_text(encoding="utf-8")
 
 def clean_report_html(fragment: str, allowed_links: set[str] | None = None) -> str:
     # Generated/external Markdown is content, never application code. Allow
@@ -286,13 +284,28 @@ def _decorate_front_metadata(tree: BeautifulSoup) -> None:
 
 
 def _decorate_citations(tree: BeautifulSoup) -> None:
-    """Style numeric PDF citation anchors as lightweight inline superscripts."""
+    """Mark PDF page citations and numbered links matching the overview bibliography."""
+    references = {}
+    heading = tree.find('h2', string='参考文献')
+    bibliography = heading.find_next_sibling() if heading else None
+    if bibliography and bibliography.name == 'ol':
+        for number, item in enumerate(bibliography.find_all('li', recursive=False), 1):
+            link = item.find('a', href=True)
+            if link and link['href'].startswith('https://arxiv.org/abs/'):
+                references[str(number)] = link
     for anchor in tree.find_all('a', href=True):
-        href = str(anchor['href'])
-        if not re.match(r'^(?:\./)?paper\.pdf#page=\d+$', href):
+        number = anchor.get_text(strip=True)
+        if not re.fullmatch(r'\d+', number):
             continue
-        if re.fullmatch(r'\d+', anchor.get_text(strip=True)):
-            _add_css_class(anchor, 'report-cite')
+        href = anchor['href']
+        if not re.fullmatch(r'(?:\./)?paper\.pdf#page=\d+', href):
+            reference = references.get(number)
+            if reference is None or reference is anchor or reference['href'] != href:
+                continue
+            anchor['title'] = f"参考文献 {number} · {reference.get_text(strip=True)}"
+            anchor['target'] = '_blank'
+            anchor['rel'] = 'noopener noreferrer'
+        _add_css_class(anchor, 'report-cite')
 
 
 def _decorate_mermaid(tree: BeautifulSoup) -> None:
@@ -307,6 +320,14 @@ def _decorate_mermaid(tree: BeautifulSoup) -> None:
         wrapper = tree.new_tag('div', attrs={'class': 'report-mermaid'})
         pre.replace_with(wrapper)
         wrapper.append(pre)
+
+
+def overview_content(markdown_text: str) -> str:
+    """Decorate citations without applying single-paper report cleanup to an overview."""
+    body, _ = markdown_with_math(markdown_text)
+    tree = BeautifulSoup(body, 'html.parser')
+    _decorate_citations(tree)
+    return str(tree)
 
 
 def report_content(markdown_text: str, image_root: Path | None = None) -> tuple[str, str]:

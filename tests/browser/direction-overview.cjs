@@ -19,6 +19,16 @@ const fs = require('node:fs');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overflow at ${width}`);
       assert.match(await page.locator('.overview-article').textContent(), /入门阅读顺序/);
       assert.ok(await page.locator('.overview-article a[href="https://arxiv.org/abs/2401.00001v2"]').count());
+      const pair = page.locator('.overview-article a.report-cite + a.report-cite');
+      assert.equal(await pair.count(), 1);
+      assert.ok(await pair.evaluate(second => {
+        const first = second.previousElementSibling;
+        const style = getComputedStyle(second);
+        return first.textContent === '2' && second.textContent === '3' && first.href !== second.href
+          && style.verticalAlign === 'super' && style.textDecorationLine === 'none'
+          && parseFloat(style.fontSize) < parseFloat(getComputedStyle(second.parentElement).fontSize)
+          && first.getBoundingClientRect().right < second.getBoundingClientRect().left;
+      }), `separate superscripts at ${width}`);
       await page.screenshot({path: `work/overview-qa/reading-${width}.png`, fullPage: true});
     }
     await page.goto(base + '/profiles/versioned/edit');
@@ -52,11 +62,13 @@ const fs = require('node:fs');
     assert.match(await topics.textContent(), /controllable SVG generation/);
 
     await page.goto(base + '/profiles/svg/overview');
+    assert.equal(await page.locator('[data-overview-read]').count(), 0);
     const downloadEvent = page.waitForEvent('download');
     await page.getByRole('link', {name: '下载 Markdown'}).click();
     assert.match((await downloadEvent).suggestedFilename(), /svg-overview\.md/);
     await page.getByRole('button', {name: '重新生成小综述'}).click();
     await page.waitForFunction(() => document.querySelector('[data-overview-panel]').dataset.overviewStatus === 'ready');
+    assert.equal(await page.locator('[data-overview-read]').count(), 0);
     // A background completion must not discard unsaved direction edits.
     await page.request.post(base + '/api/direction-overviews/versioned');
     await page.goto(base + '/profiles/versioned/edit');

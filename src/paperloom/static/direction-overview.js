@@ -38,7 +38,7 @@
           if (progress) {
             progress.textContent = data.error || (data.article ? '可在新标签页阅读，当前修改仍可保存。' : '保存修改后可刷新页面。');
           }
-          if (data.article) {
+          if (data.article && !panel.closest('.overview-workspace')) {
             let link = panel.querySelector('[data-overview-read]');
             if (!link) {
               link = document.createElement('a');

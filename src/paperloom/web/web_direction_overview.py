@@ -5,7 +5,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from ..profiles.direction_overview import OverviewStore, submit_overview
-from ..reports.render import markdown_with_math
+from ..reports.render import overview_content
 
 
 def register_overview_routes(app, profiles, current_config, templates, context, jobs, project_root):
@@ -88,7 +88,7 @@ def register_overview_routes(app, profiles, current_config, templates, context, 
     def read_overview(request: Request, profile_id: str, source: str = "saved"):
         profile = profile_for(profile_id, source)
         overview = overview_for(profile)
-        body, _ = markdown_with_math(overview["markdown"])
+        body = overview_content(overview["markdown"])
         return templates.TemplateResponse(request, "direction_overview.html", context(request, "profiles",
             overview_profile=profile, overview=overview, overview_source=source, overview_body=body))
 

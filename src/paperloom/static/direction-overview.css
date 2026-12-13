@@ -33,12 +33,12 @@
 }
 .overview-article h3 { font-size: 1.0625rem; }
 .overview-article p { margin: 1em 0; }
-.overview-article a {
+.overview-article a:not(.report-cite) {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.overview-article a:hover { color: var(--accent-hover); }
+.overview-article a:not(.report-cite):hover { color: var(--accent-hover); }
 .overview-article table {
   display: block;
   max-width: 100%;

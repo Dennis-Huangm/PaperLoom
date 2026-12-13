@@ -4,6 +4,7 @@ import json
 import re
 from copy import deepcopy
 
+from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 import pytest
 
@@ -104,13 +105,41 @@ def test_existing_direction_can_generate_read_and_download_overview(workspace):
     assert page.status_code == 200
     assert "SVG 编辑涉及控制点优化" in page.text
     assert "2401.00001v2" in page.text
+    assert "data-overview-read" not in page.text
+    assert "下载 Markdown" in page.text and "重新生成小综述" in page.text
     download = client.get("/profiles/svg/overview.md?source=saved")
     assert download.status_code == 200
     assert "attachment" in download.headers["content-disposition"]
     assert "## 参考文献" in download.text
     assert "/profiles/svg/overview?source=saved" in client.get("/profiles").text
-    assert "方向小综述" in client.get("/profiles/svg/edit").text
+    assert "data-overview-read" in client.get("/profiles/svg/edit").text
     assert app.state.profiles.get("svg") == original
+
+
+def test_overview_citations_match_on_reader_task_result_and_saved_html(workspace):
+    from paperloom.profiles.direction_overview import OverviewStore
+
+    client, app = workspace
+    store = OverviewStore(app.state.output_root)
+    run = store.start(app.state.profiles.get("svg"))
+    urls = [f"https://arxiv.org/abs/2501.{n:05d}v2" for n in range(1, 13)]
+    markdown = (f"## 结果\n\n空间知识（待核对）。[12]({urls[11]})[11]({urls[10]})\n\n"
+                f"| 指标 | 结果 |\n| --- | --- |\n| A | 45.5[1]({urls[0]}) |\n\n"
+                f"[普通链接]({urls[0]}) [2]({urls[0]})\n\n## 参考文献\n\n"
+                + "".join(f"{n}. [Paper {n}]({url})\n" for n, url in enumerate(urls, 1)))
+    path = store.publish(run, markdown, [], [])
+    reader = client.get("/profiles/svg/overview").text
+    assert "空间知识（待核对）" in reader
+    for page in (reader,
+                 client.get(f"/artifacts/direction-overviews/svg/{run['id']}/report.html").text,
+                 path.with_suffix(".html").read_text(encoding="utf8")):
+        tree = BeautifulSoup(page, "html.parser")
+        cites = tree.select("a.report-cite")
+        assert [a.text for a in cites] == ["12", "11", "1"]
+        assert [a["href"] for a in cites] == [urls[11], urls[10], urls[0]]
+        assert all(a["target"] == "_blank" and "Paper " + a.text in a["title"] for a in cites)
+        assert not tree.select("ol a.report-cite")
+    assert client.get("/profiles/svg/overview.md").text.splitlines() == markdown.splitlines()
 
 
 def test_overview_job_result_serves_only_the_published_article(workspace):

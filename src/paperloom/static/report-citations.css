@@ -1,0 +1,19 @@
+a.report-cite {
+  display: inline-block;
+  font-size: .72em;
+  line-height: 1;
+  vertical-align: super;
+  margin: 0 .12em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: var(--muted);
+  background: transparent;
+  text-decoration: none;
+  transition: color .15s, background .15s;
+}
+a.report-cite:hover,
+a.report-cite:focus-visible {
+  color: var(--accent);
+  background: var(--accent-soft);
+  text-decoration: none;
+}
