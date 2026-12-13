@@ -138,6 +138,20 @@ DailyPipeline and feature orchestrators
   edited branches remain exact. Discovery retains branch provenance during merge
   and records the executed queries in the selection audit. Recent-interest requests
   retain their independent supplemental allowance.
+- Daily active search allows ten distinct attempts and plans up to two at once.
+  Each empty topic result can use one remaining attempt for a relaxed query.
+  Concept groups, synonyms and the relaxed query are recorded with the attempt.
+  A terminal Semantic Scholar 429 disables both graph tools for that search.
+  Daily scoring binds a per-run concurrency limit (default five) around the
+  structured and legacy scoring paths. Workers inherit task hooks and model
+  budgets. The coordinator merges results in input order, reports completed
+  batches and switches pending work to serial after a model 429. Other callers
+  of the same evaluators stay serial. A fully scored shortlist below the
+  selection target can draw up to 16 more eligible papers once. Both rounds
+  share limits and final ranking. Supplemental candidates require valid scores.
+  Up to one quarter of the shortlist is reserved for active-only papers.
+  Recent and alphaXiv-only discoveries share the remaining reserved capacity
+  (up to a fifth each). All reservations together are capped at half.
 
 ## Persistent data contract
 
@@ -333,6 +347,12 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   read-only feedback page resolves run IDs from an exact profile filename match
   and verifies the payload profile. The optional `arxiv_queries` map records
   the attempted base queries, their status and counts, including failed runs.
+  Each new recommendation carries its audit UUID in `selection_id`. Legacy
+  snapshots require a unique same-day match on the ordered paper identities
+  and scores. The optional `scoring` object records batch counts, worker limit,
+  throttling, elapsed time and, when applicable, first-round, additional and
+  additional selected paper counts. Local results join `search_log` hits with the
+  audited active routes and selected IDs. The email omits this search trace.
   The audit cannot explain individual papers absent from all sources. The UI
   lists the latest 100 runs; older files remain.
 - `reports/report_citations.py` owns quote validation and PDF location links. Model output uses

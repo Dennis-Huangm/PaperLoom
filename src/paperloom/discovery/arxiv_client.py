@@ -94,6 +94,26 @@ def valid_query_phrase(term: str) -> bool:
     return isinstance(term, str) and bool(term.strip()) and not re.search(r'["\\\[\]():]', term)
 
 
+def query_signature(groups):
+    """Ignore spelling case and order within AND/OR groups."""
+    return frozenset(frozenset(normalize_space(t).casefold() for t in group) for group in groups)
+
+
+def _search_results(response: httpx.Response) -> list[Paper]:
+    """Only a successful, parseable search may trigger a broader follow-up."""
+    response.raise_for_status()
+    try:
+        root = ET.fromstring(response.text)
+        if not valid_feed(root):
+            raise ArxivUnavailable("arXiv 返回查询错误或非 Atom 响应")
+        papers = _parse_entries(root)
+    except (ET.ParseError, ValueError, LookupError) as exc:
+        raise ArxivUnavailable("arXiv 返回的检索结果无法解析") from exc
+    if not papers and root.find(ATOM + "entry") is not None:
+        raise ArxivUnavailable("arXiv 未返回可解析的论文条目")
+    return papers
+
+
 def arxiv_tls_context() -> ssl.SSLContext:
     # Match stdlib HTTPSConnection's TLS 1.3 handshake. Without this option
     # arXiv may return an empty HTTP 406 for cold queries.
@@ -216,22 +236,12 @@ class ArxivClient:
                 record_arxiv_success(response, state)
         else:
             response = self._get(url)
-        response.raise_for_status()
-        try:
-            root = ET.fromstring(response.text)
-            if not valid_feed(root):
-                raise ArxivUnavailable("arXiv 返回查询错误或非 Atom 响应")
-            papers = _parse_entries(root)
-        except (ET.ParseError, ValueError, LookupError) as exc:
-            raise ArxivUnavailable("arXiv 返回的检索结果无法解析") from exc
-        if not papers and root.find(ATOM + "entry") is not None:
-            raise ArxivUnavailable("arXiv 未返回可解析的论文条目")
-        return papers
+        return _search_results(response)
 
     def search_literature(self, categories: list[str], query_groups: list[list[str]], *,
                           date_from: datetime | None = None, date_to: datetime | None = None,
                           max_results: int = 30) -> list[Paper]:
-        """Bounded topic retrieval for introductions, independent of daily recency."""
+        """Bounded topic retrieval for overviews and daily active searches."""
         if not query_groups or any(not group for group in query_groups):
             raise ValueError("综述检索需要非空主题概念组")
         groups = []
@@ -249,8 +259,7 @@ class ArxivClient:
         params = {"search_query": " AND ".join(parts), "start": 0, "max_results": min(30, max(1, max_results)),
                   "sortBy": "relevance", "sortOrder": "descending"}
         response = self._get(f"https://export.arxiv.org/api/query?{urlencode(params)}")
-        response.raise_for_status()
-        return parse_feed(response.text)
+        return _search_results(response)
 
     def find_by_titles(self, titles: list[str]) -> list[Paper]:
         """Fetch candidates for one alphaXiv batch. The caller checks full titles."""

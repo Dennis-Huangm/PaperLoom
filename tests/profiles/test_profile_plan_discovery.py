@@ -163,6 +163,15 @@ def test_recall_uses_confirmed_aliases_without_weakening_the_anchor():
     assert anchor == ["spatial reasoning"]
 
 
+def test_single_core_uses_only_explicit_single_word_aliases():
+    from paperloom.profiles.profile_plan import recall_branches
+    plan = sparse_plan().search_plan
+    plan["branches"] = [{"id": "core", "groups": [["3D synthetic data"]]}]
+    assert recall_branches(plan) == []
+    plan["conditions"][0]["aliases"].extend(["3D", "synthetic", "AI"])
+    assert recall_branches(plan)[0]["groups"] == [["3D synthetic data", "3D", "synthetic"]]
+
+
 def test_arxiv_compiles_grouped_literals_and_rejects_raw_query_syntax():
     from paperloom.discovery.arxiv_client import ArxivClient
     queries = []

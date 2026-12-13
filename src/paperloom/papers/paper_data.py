@@ -33,6 +33,43 @@ def base_id(value: str) -> str:
     return re.sub(r"v\d+$", "", value.strip(), flags=re.I)
 
 
+def daily_search_summary(audit: dict) -> dict:
+    """Attribute each new candidate to its first successful search, counting overlaps once."""
+    items = audit.get("items", [])
+    if not isinstance(items, list) or not isinstance(audit.get("search_log", []), list):
+        return {}
+    items = [r for r in items if isinstance(r, dict) and isinstance(r.get("paper"), dict)
+             and isinstance(r["paper"].get("arxiv_id"), str)]
+    papers = {base_id(row["paper"]["arxiv_id"]): row["paper"] for row in items}
+    selected = {base_id(row["paper"]["arxiv_id"]) for row in items if row.get("selected")}
+    active = {aid for aid, p in papers.items() if "active" in (p.get("discovery_routes") or [])}
+    found = set()
+    actions = []
+    for entry in audit.get("search_log", []):
+        if not isinstance(entry, dict):
+            continue
+        ids = {base_id(aid) for aid in (entry.get("found") or []) if isinstance(aid, str)}
+        added = (ids - found) & active
+        found.update(ids)
+        actions.append({**entry, "added": len(added), "selected": len(ids & selected),
+                        "unique_selected": len(added & selected)})
+    unique_selected = active & selected & found
+    scoring = audit.get("scoring", {})
+    if audit.get("partially_cleared") and scoring.get("extra"):
+        scoring = {**scoring, "extra_selected": sum(
+            bool(papers[aid].get("ranking_explanation", {}).get("supplemental")) for aid in selected)}
+    return {
+        "partially_cleared": audit.get("partially_cleared", False),
+        "actions": actions,
+        "attempts": sum(bool(a.get("query")) for a in actions),
+        "found": len(found),
+        "added": len(found & active),
+        "selected": len(found & selected),
+        "unique_selected": [p for aid, p in papers.items() if aid in unique_selected],
+        "scoring": scoring,
+    }
+
+
 def requested_version(value: str) -> int | None:
     match = re.search(r"v(\d+)$", value, re.I)
     return int(match[1]) if match else None

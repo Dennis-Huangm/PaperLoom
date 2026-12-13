@@ -1,5 +1,5 @@
 {% if search_log %}
-<details class="audit-row">
+<details class="audit-row"{% if show_actions %} open{% endif %}>
   <summary>{{ log_title or '查看检索记录' }}</summary>
   <ul>
     {% for row in search_log %}
@@ -8,9 +8,11 @@
         {% if row.reason %}（{{ row.reason }}）{% endif %}
         {% if row.passage %} · {{ row.passage }}{% endif %}
       {% elif row.tool %}{{ row.tool }}{% endif %}
+      {% if row.relaxed %} · 零命中后放宽{% endif %}
       {% if row.groups %} · 检索式 {% for group in row.groups %}({{ group|join(' OR ') }}){% if not loop.last %} AND {% endif %}{% endfor %}{% endif %}
       {% if row.error %} · 请求未完成（{{ row.error }}）{% endif %}
       {% if row.found is defined %} · 找到 {{ row.found|length }} 篇{% endif %}
+      {% if row.added is defined and row.found is defined %} · 新增 {{ row.added }} 篇候选 · 命中入选 {{ row.selected }} 篇（独立贡献 {{ row.unique_selected }} 篇）{% endif %}
       {% if row.leads is defined %} · 找到 {{ row.leads|length }} 条网页线索{% endif %}
       {% if row.result %} · {{ row.result }}{% endif %}
       {% for name, status in (row.sources or {}).items() %} · {{ name }}（{{ status }}）{% endfor %}

@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from ...papers.feedback import FeedbackStore, VERDICTS
 from ...papers.library import PaperLibraryStore
 from ...papers.reading_state import ReadingConflict
-from ...papers.paper_data import base_id
+from ...papers.paper_data import base_id, daily_search_summary
 from ...integrations.obsidian import ObsidianError, ObsidianExporter
 from ...utils import read_json
 
@@ -103,7 +103,8 @@ def register_routes(
                 raise HTTPException(status_code=404, detail="筛选记录不属于当前方向")
         return templates.TemplateResponse(request, "feedback.html", context(
             request, "dashboard", feedback_entries=sorted(entries.values(), key=lambda e: e.get("updated_at", ""), reverse=True),
-            audit_runs=runs, selected_audit=selected, selection_audit=payload))
+            audit_runs=runs, selected_audit=selected, selection_audit=payload,
+            daily_search=daily_search_summary(payload)))
 
     @app.post("/api/feedback/undo", response_class=JSONResponse)
     def undo_feedback(arxiv_id: str = Form(...), expected_updated_at: str = Form("")):

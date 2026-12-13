@@ -30,6 +30,7 @@ from ..jobs.task_runtime import task_checkpoint, task_subprogress
 from .model_budget import current_model_budget
 from .model_connection import connection_address, figure_address, verify_report_connection
 from .paper_batches import BatchPaperIds, paper_prompt_batches
+from .scoring import score_batches, scoring_rate_limited
 
 
 logger = logging.getLogger(__name__)
@@ -665,6 +666,8 @@ class LLMClient:
             except APIError as exc:
                 outcome = type(exc).__name__
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
+                if status == 429:
+                    scoring_rate_limited()
                 sent = dict(kwargs)
                 if stream:
                     sent["stream"] = True
@@ -788,33 +791,32 @@ class LLMClient:
             max_papers=_RERANK_BATCH_MAX_PAPERS,
             max_chars=_RERANK_BATCH_MAX_CHARS,
         )
-        total_batches = max(1, len(batches))
-        for batch_index, batch in enumerate(batches, start=1):
-            task_subprogress(
-                f"正在模型精排候选论文（第 {batch_index}/{total_batches} 批，共 {len(papers)} 篇）…",
-                round(85 * (batch_index - 1) / total_batches),
-            )
-            try:
-                batch_scored = _apply_rerank_batch(self, header, batch)
-                scored_ids.update(batch_scored)
-                if len(batch_scored) < len(batch) and (batch_scored or len(batch) > 1):
-                    omitted_candidates.extend(
-                        paper for paper, _ in batch if paper.arxiv_id not in batch_scored
-                    )
-            except Exception as exc:
-                errors.append(exc)
+
+        def score(batch):
+            return _apply_rerank_batch(self, header, batch)
+
+        results = score_batches(batches, score, "正在模型精排候选论文", len(papers))
+        for batch, batch_scored in zip(batches, results, strict=True):
+            if isinstance(batch_scored, Exception):
+                errors.append(batch_scored)
+                continue
+            scored_ids.update(batch_scored)
+            if len(batch_scored) < len(batch) and (batch_scored or len(batch) > 1):
+                omitted_candidates.extend(
+                    paper for paper, _ in batch if paper.arxiv_id not in batch_scored
+                )
         if omitted_candidates:
-            task_subprogress(f"正在补齐模型漏评的 {len(omitted_candidates)} 篇候选…", 90)
-            for retry_batch in paper_prompt_batches(
+            retries = paper_prompt_batches(
                 omitted_candidates, _rerank_paper_block,
                 overhead_chars=overhead,
                 max_papers=_RERANK_RETRY_MAX_PAPERS,
                 max_chars=_RERANK_RETRY_MAX_CHARS,
-            ):
-                try:
-                    scored_ids.update(_apply_rerank_batch(self, header, retry_batch))
-                except Exception as exc:
-                    errors.append(exc)
+            )
+            for result in score_batches(retries, score, "正在补齐模型漏评的候选", len(omitted_candidates), retry=True):
+                if isinstance(result, Exception):
+                    errors.append(result)
+                else:
+                    scored_ids.update(result)
         task_subprogress("模型候选精排完成", 100)
         if not scored_ids and errors:
             raise errors[0]

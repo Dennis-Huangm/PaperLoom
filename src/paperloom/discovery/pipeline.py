@@ -13,6 +13,7 @@ from .arxiv_client import offline_demo_papers
 from ..config import AppConfig
 from ..integrations.emailer import send_digest
 from ..papers.feedback import FeedbackStore
+from ..papers.paper_data import daily_search_summary
 from .recent_interest import (
     RecentInterest,
     build_recent_interest,
@@ -27,6 +28,7 @@ from .ranker import count_matched_concept_groups, rank_papers, finish_explanatio
 from .plan_selection import evaluate_plan, selectable
 from ..reports.render import render_recommendations
 from ..runtime.research_clients import ResearchClients
+from ..runtime.model_access.scoring import daily_scoring
 from ..utils import read_json, write_json
 from ..reports.weekly import WeeklySynthesizer
 from ..versions.version_tracker import VersionTracker
@@ -43,6 +45,9 @@ class DailyPipeline:
         self.clients = clients if clients is not None else ResearchClients(config, project_root=project_root)
         self._owns_clients = clients is None
         self._search_log: list[dict] = []
+        self._scoring = {}
+        self._daily_search = {}
+        self._prefiltered_count = 0
         self._discovery_paths: dict[str, str] = {}
 
     def __enter__(self):
@@ -58,6 +63,8 @@ class DailyPipeline:
         date_label = now.date().isoformat()
         self._run_date = date_label
         self._search_log = []
+        self._scoring = {}
+        self._prefiltered_count = 0
         self._discovery_result = None
         self._discovery_paths = {}
         run_dir = self.output_root / date_label
@@ -66,13 +73,14 @@ class DailyPipeline:
         candidates = self._rank_candidates(run_dir, demo, force=force)
         task_progress(f"候选评估完成，正在筛选最终推荐名单（{len(candidates)} 篇候选）…", 68)
         selected, processed, state_path = self._select_candidates(candidates, force)
-        self._save_selection_audit(run_dir, candidates, selected)
+        selection_id = self._save_selection_audit(run_dir, candidates, selected)
         discovery_result = getattr(self, "_discovery_result", None) if not demo else None
         if discovery_result:
             write_json(self._discovery_manifest, {
                 "profile_id": self.config.profile_id, **discovery_result.to_dict(),
                 "search_log": self._search_log,
-                "prefiltered_count": len(candidates), "selected_count": len(selected),
+                "prefiltered_count": self._prefiltered_count, "selected_count": len(selected),
+                "scoring": self._scoring,
                 "selection_status": "selected" if selected else "no_eligible_new_papers",
             })
         if not selected and discovery_result and self.config.discovery.mode == "latest" and discovery_result.sources.get("arxiv", {}).get("status") == "failed":
@@ -82,6 +90,8 @@ class DailyPipeline:
         task_progress(f"已选出 {len(selected)} 篇论文，正在核验元数据…", 70)
         verified_metadata = self._verify_selected(selected, demo)
         recommendations = self._recommendation_payload(selected, verified_metadata)
+        for item in recommendations:
+            item["selection_id"] = selection_id
         if not demo:
             task_progress("正在准备中文摘要与推荐依据…", 80)
             with task_progress_span(80, 91):
@@ -156,42 +166,7 @@ class DailyPipeline:
             f"候选池共 {len(eligible)} 篇，已预筛前 {len(candidates)} 篇准备模型评估…",
             46,
         )
-        candidate_ids = {paper.arxiv_id for paper in candidates}
-        for paper in eligible:
-            if paper.arxiv_id in candidate_ids:
-                continue
-            finish_explanation(paper)
-            self._selection_audit.append({"paper": paper.to_dict(), "reasons": [{"reason": "超出预筛数量"}]})
-        if new_plan:
-            with task_progress_span(48, 66):
-                candidates, rejected = evaluate_plan(candidates, self.config, self.clients.llm, self._interest_description())
-            self._selection_audit.extend(rejected)
-            if rejected:
-                task_warning("研究条件", f"{len(rejected)} 篇候选不满足或无法验证明确条件，已保留筛选依据。")
-        elif self.config.ranking.llm_rerank and self.clients.llm.enabled:
-            try:
-                with task_progress_span(48, 66):
-                    self.clients.llm.rerank(candidates, self._interest_description())
-                scored = sum(paper.llm_score is not None for paper in candidates)
-                if candidates and scored < len(candidates):
-                    task_warning(
-                        "LLM 精排",
-                        f"模型只返回了 {scored}/{len(candidates)} 篇候选的有效评分；"
-                        "未评分论文将按关键词结果处理。",
-                    )
-                candidates.sort(
-                    key=lambda item: (item.final_score, item.published_sort_key), reverse=True
-                )
-            except Exception as exc:
-                task_warning(
-                    "LLM 精排",
-                    "候选论文的模型精排失败，已回退到关键词排序；推荐质量可能明显下降。"
-                    f"请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
-                )
-                (run_dir / "rerank-error.txt").write_text(
-                    f"LLM 精排失败，已回退到关键词排序：{type(exc).__name__}: {exc}",
-                    encoding="utf-8",
-                )
+        candidates = self._evaluate_shortlist(eligible, candidates, run_dir, new_plan, demo)
         self._annotate_feedback_reasons(candidates)
         for paper in candidates:
             finish_explanation(paper)
@@ -205,7 +180,70 @@ class DailyPipeline:
         write_json(run_dir / f"candidates-{suffix}.json", [paper.to_dict() for paper in candidates])
         return candidates
 
-    def _save_selection_audit(self, run_dir: Path, candidates, selected) -> None:
+    def _evaluate_shortlist(self, eligible, candidates, run_dir, new_plan, demo):
+        """Keep one scoring session and one audit entry per paper across both rounds."""
+        initial_ids = {paper.arxiv_id for paper in candidates}
+        remaining = [p for p in eligible if p.arxiv_id not in initial_ids]
+        workers = self.config.llm.scoring_workers
+        with daily_scoring(workers) as self._scoring:
+            with task_progress_span(48, 61 if remaining else 66):
+                accepted = self._score_round(candidates, run_dir, new_plan)
+            shortfall = self.config.discovery.recommendation_count - sum(
+                selectable(p, self.config) for p in accepted)
+            # Only spend more when a complete first pass shows a genuine shortfall.
+            if (shortfall > 0 and remaining and candidates and not demo
+                    and self.config.ranking.llm_rerank and self.clients.llm.enabled
+                    and all(p.llm_score is not None for p in candidates)):
+                limit = min(len(candidates), 16, max(12, 4 * shortfall))
+                extra = prefilter_candidates(remaining, limit)
+                extra_ids = {p.arxiv_id for p in extra}
+                remaining = [p for p in remaining if p.arxiv_id not in extra_ids]
+                for p in extra:
+                    p.ranking_explanation["supplemental"] = True
+                self._scoring.update(initial=len(candidates), extra=len(extra))
+                task_progress(f"首轮还差 {shortfall} 篇，正在追加评估 {len(extra)} 篇候选…", 61)
+                with task_progress_span(61, 66):
+                    additional = self._score_round(extra, run_dir, new_plan)
+                for paper in additional:
+                    if paper.llm_score is None:
+                        finish_explanation(paper)
+                        self._selection_audit.append({"paper": paper.to_dict(),
+                            "reasons": [{"reason": "追加评估未取得有效模型评分"}]})
+                    else:
+                        accepted.append(paper)
+        self._prefiltered_count = len(eligible) - len(remaining)
+        for paper in remaining:
+            finish_explanation(paper)
+            self._selection_audit.append({"paper": paper.to_dict(), "reasons": [{"reason": "超出预筛数量"}]})
+        return sorted(accepted, key=lambda p: (p.final_score, p.published_sort_key), reverse=True)
+
+    def _score_round(self, papers, run_dir, new_plan):
+        llm = self.clients.llm
+        if new_plan:
+            accepted, rejected = evaluate_plan(papers, self.config, llm, self._interest_description())
+            self._selection_audit.extend(rejected)
+            if rejected:
+                task_warning("研究条件", f"{len(rejected)} 篇候选不满足或无法验证明确条件，已保留筛选依据。")
+            return accepted
+        if self.config.ranking.llm_rerank and llm.enabled:
+            try:
+                llm.rerank(papers, self._interest_description())
+                scored = sum(p.llm_score is not None for p in papers)
+                if scored < len(papers):
+                    task_warning("LLM 精排", f"模型只返回了 {scored}/{len(papers)} 篇候选的有效评分；"
+                                 "首轮未评分论文按关键词结果处理，追加候选需有有效评分。")
+            except Exception as exc:
+                task_warning(
+                    "LLM 精排",
+                    "候选论文的模型精排失败，首轮未评分论文按关键词排序，追加候选需有有效评分。"
+                    f"请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
+                )
+                (run_dir / "rerank-error.txt").write_text(
+                    f"LLM 精排失败：{type(exc).__name__}: {exc}", encoding="utf-8",
+                )
+        return list(papers)
+
+    def _save_selection_audit(self, run_dir: Path, candidates, selected) -> str:
         selected_ids = {p.arxiv_id for p in selected}
         rows = list(getattr(self, "_selection_audit", []))
         for paper in candidates:
@@ -219,8 +257,13 @@ class DailyPipeline:
                     reasons.append({"reason": "推荐名额或历史去重限制"})
             rows.append({"paper": paper.to_dict(), "reasons": reasons, "selected": paper.arxiv_id in selected_ids})
         discovery = getattr(self, "_discovery_result", None)
-        write_selection_audit(run_dir, self.config.profile_id, datetime.now(ZoneInfo(self.config.timezone)),
-                              rows, self._search_log, discovery.sources if discovery else {})
+        if self._scoring.get("extra"):
+            self._scoring["extra_selected"] = sum(bool(p.ranking_explanation.get("supplemental")) for p in selected)
+        self._daily_search = daily_search_summary({
+            "items": rows, "search_log": self._search_log, "scoring": self._scoring,
+        })
+        return write_selection_audit(run_dir, self.config.profile_id, datetime.now(ZoneInfo(self.config.timezone)),
+                                     rows, self._search_log, discovery.sources if discovery else {}, self._scoring)
 
     def _discover_papers(self, run_dir: Path, excluded: set[str], *, blocked=None):
         manifest = run_dir / f"discovery-{self.config.profile_id or 'default'}-{uuid.uuid4().hex[:12]}.json"
@@ -409,7 +452,7 @@ class DailyPipeline:
                     VerifiedMetadata(venue=(item.get("verified") or {}).get("venue"))
                 for item in daily
             }
-            render_recommendations(daily_papers, daily_metadata, digest_path, date_label)
+            render_recommendations(daily_papers, daily_metadata, digest_path, date_label, daily_search=self._daily_search)
             if digest_path.name != "index.html":
                 shutil.copyfile(digest_path, run_dir / "index.html")
         # Email and the daily page both contain the latest batch.

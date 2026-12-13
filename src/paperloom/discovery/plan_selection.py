@@ -6,10 +6,11 @@ import math
 from typing import Any
 
 from ..runtime.model_access.paper_batches import BatchPaperIds
+from ..runtime.model_access.scoring import score_batches
 from ..profiles.profile_plan import HARD_KINDS
 from .arxiv_categories import ARXIV_CATEGORIES
 from .ranker import finish_explanation
-from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
+from ..runtime.jobs.task_runtime import task_subprogress, task_warning
 from ..utils import extract_json_object
 
 
@@ -32,31 +33,22 @@ def _evaluation_batches(papers, character_budget, max_papers=_EVALUATION_BATCH_M
         yield batch
 
 
-def _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
-    task_checkpoint()
-    ids = {p["id"] for p in batch}
-    batch_ids = BatchPaperIds(ids)
+def _request_judgment_batch(batch, request, instructions, llm):
+    batch_ids = BatchPaperIds(p["id"] for p in batch)
     prompt = instructions + json.dumps({**request, "papers": batch}, ensure_ascii=False)
-    try:
-        payload = extract_json_object(llm.chat("你是严谨的研究方向筛选助手。", prompt, json_mode=True))
-        rows = payload.get("papers") if isinstance(payload, dict) else None
-        if not isinstance(rows, list):
-            raise ValueError("模型未返回有效论文判断")
-        for item in rows:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                continue
-            matched_id = batch_ids.match(item["id"])
-            if matched_id:
-                if matched_id in by_id:
-                    by_id[matched_id] = {}  # Contradictory duplicates must not pass constraints.
-                else:
-                    by_id[matched_id] = item
-        return True
-    except Exception as exc:
-        error = f"条件判断不可用：{type(exc).__name__}: {exc}"
-        errors.update(dict.fromkeys(ids, error))
-        task_warning("研究条件", error)
-        return False
+    payload = extract_json_object(llm.chat("你是严谨的研究方向筛选助手。", prompt, json_mode=True))
+    rows = payload.get("papers") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("模型未返回有效论文判断")
+    by_id = {}
+    for item in rows:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        matched_id = batch_ids.match(item["id"])
+        if matched_id:
+            # Contradictory duplicates must not pass constraints.
+            by_id[matched_id] = {} if matched_id in by_id else item
+    return by_id
 
 
 def _model_judgments(papers, hard, config, llm, interest):
@@ -78,22 +70,27 @@ exclude 条件 satisfied 表示论文确实属于被排除主题，not_satisfied
         4000,
         _EVALUATION_PROMPT_BUDGET - len(instructions) - len(json.dumps(request, ensure_ascii=False)) - 32,
     )
-    errored_ids: set[str] = set()
-    batches = list(_evaluation_batches(papers, character_budget))
-    total_batches = max(1, len(batches))
-    for batch_index, batch in enumerate(batches, start=1):
-        task_subprogress(
-            f"正在模型评估候选论文（第 {batch_index}/{total_batches} 批，共 {len(papers)} 篇）…",
-            round(85 * (batch_index - 1) / total_batches),
-        )
-        if not _request_judgment_batch(batch, request, instructions, llm, by_id, errors):
-            errored_ids.update(p["id"] for p in batch)
-    omitted = [p for p in papers if p.arxiv_id not in by_id and p.arxiv_id not in errored_ids]
+
+    def judge(batch):
+        return _request_judgment_batch(batch, request, instructions, llm)
+
+    def evaluate(items, budget, limit, *, retry=False):
+        batches = list(_evaluation_batches(items, budget, max_papers=limit))
+        label = "正在补齐模型漏评的候选" if retry else "正在模型评估候选论文"
+        results = score_batches(batches, judge, label, len(items), retry=retry)
+        for batch, result in zip(batches, results, strict=True):
+            if isinstance(result, Exception):
+                error = f"条件判断不可用：{type(result).__name__}: {result}"
+                errors.update(dict.fromkeys((p["id"] for p in batch), error))
+                task_warning("研究条件", error)
+            else:
+                for aid, item in result.items():
+                    by_id[aid] = {} if aid in by_id else item
+
+    evaluate(papers, character_budget, _EVALUATION_BATCH_MAX_PAPERS)
+    omitted = [p for p in papers if p.arxiv_id not in by_id and p.arxiv_id not in errors]
     if omitted:
-        task_subprogress(f"正在补齐模型漏评的 {len(omitted)} 篇候选…", 90)
-        retry_budget = max(4000, min(character_budget, 12000))
-        for retry_batch in _evaluation_batches(omitted, retry_budget, max_papers=6):
-            _request_judgment_batch(retry_batch, request, instructions, llm, by_id, errors)
+        evaluate(omitted, max(4000, min(character_budget, 12000)), 6, retry=True)
     task_subprogress("模型候选评估完成", 100)
     return by_id, errors
 

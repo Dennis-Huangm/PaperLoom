@@ -1,0 +1,25 @@
+{% if daily_search and (daily_search.actions or daily_search.scoring) %}
+{% set scoring = daily_search.scoring %}
+<details class="daily-search">
+  <summary>
+    {% if daily_search.actions %}
+      <strong>Agent 主动补查</strong> · {{ daily_search.attempts }} 次 · 新增 {{ daily_search.added }} 篇候选 · 独立入选 {{ daily_search.unique_selected|length }} 篇
+    {% endif %}
+    {% if scoring %}
+      <span>模型评分 · {{ scoring.batches }} 批{% if scoring.retries %} + 补评 {{ scoring.retries }} 批{% endif %} · {{ scoring.seconds }} 秒{% if scoring.throttled %} · 遇到限流{% endif %}</span>
+    {% endif %}
+  </summary>
+  <div class="daily-search-body">
+    {% if daily_search.partially_cleared %}<p>已清除部分论文，入选篇数按当前列表统计。完整快照见<a href="/feedback">筛选记录</a>。</p>{% endif %}
+    {% if scoring %}<p>本轮评分并发上限 {{ scoring.workers }} 批{% if scoring.throttled %}，模型返回 429 后尚未提交的批次改为串行{% endif %}。耗时包含补评与重试。</p>{% endif %}
+    {% if scoring.extra %}<p>首轮评估 {{ scoring.initial }} 篇，追加评估 {{ scoring.extra }} 篇，其中 {{ scoring.extra_selected }} 篇入选。补评仅指模型漏评后重试的批次。</p>{% endif %}
+    {% if daily_search.actions %}
+    <p>补查共找到 {{ daily_search.found }} 篇不同论文，命中最终推荐 {{ daily_search.selected }} 篇。新增候选只计其他检索未发现且进入候选池的论文，重复找到时归入首次发现的查询。</p>
+    {% for paper in daily_search.unique_selected %}
+      <p><strong>独立入选</strong> · {{ paper.title }} · {{ paper.arxiv_id }}</p>
+    {% endfor %}
+    {% with search_log = daily_search.actions, log_title = '查看补查动机与每次检索结果', show_actions = true %}{% include 'active_search_log.html' %}{% endwith %}
+    {% endif %}
+  </div>
+</details>
+{% endif %}

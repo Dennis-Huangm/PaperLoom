@@ -75,6 +75,7 @@ class LLMConfig:
     max_chunk_chars: int = 100000
     request_timeout_seconds: float = 600.0
     analysis_workers: int = 4
+    scoring_workers: int = 5
     report_output_limit: int | None = None
     figure_model_preset_id: str = ""
     report_review: bool = True
@@ -93,6 +94,8 @@ class LLMConfig:
             raise ValueError("报告输出上限必须是正整数")
         if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0:
             raise ValueError("模型请求读取超时必须是正的有限秒数")
+        if type(self.scoring_workers) is not int or not 1 <= self.scoring_workers <= 8:
+            raise ValueError("推荐评分并发数必须是 1 到 8 之间的整数")
         if type(self.analysis_workers) is not int or self.analysis_workers < 1:
             raise ValueError("报告分析并发数必须是正整数")
         self.figure_model_preset_id = str(self.figure_model_preset_id or "").strip()

@@ -332,6 +332,20 @@ def test_rate_limit_obeys_retry_after_without_unbounded_wait(offline_llm, retry_
         assert len(requests) == 1 and not sleeps
 
 
+def test_daily_scoring_detects_429_even_when_gateway_retry_recovers(offline_llm):
+    from paperloom.runtime.model_access.scoring import daily_scoring, score_batches
+
+    def respond(request):
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"retry-after": "1"}, json={"error": {"message": "busy"}})
+        return completion(request)
+
+    llm, requests, sleeps = offline_llm(respond)
+    with daily_scoring(3) as stats:
+        assert score_batches(["paper"], lambda p: llm.chat("system", p), "评分", 1) == ["complete report"]
+    assert stats["throttled"] and sum(sleeps) == 1 and len(requests) == 2
+
+
 def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(offline_llm, tmp_path):
     llm, requests, _ = offline_llm(completion)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})

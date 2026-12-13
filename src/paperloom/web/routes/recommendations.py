@@ -14,7 +14,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from ...discovery.abstracts import localize_abstracts
 from ...papers.feedback import FeedbackStore
 from ...papers.library import PaperLibraryStore
-from ...papers.storage import clear_recommendations
+from ...papers.paper_data import daily_search_summary
+from ...papers.storage import clear_recommendations, published_selection
 from ...reports.report_store import iter_report_records
 from ..web_catalog import (
     DATE_DIR_RE,
@@ -43,6 +44,7 @@ def register_routes(
         )
         is_latest = bool(date_label) and bool(history) and date_label == history[0]["date"]
         feedback = FeedbackStore(output_root, current.profile_id).all()
+        audit = published_selection(output_root / date_label, current.profile_id, recommendations) if date_label else {}
         if recommendations:
             report_records = list(iter_report_records(output_root, catalog=True))
             abstracts.localize_abstracts(
@@ -81,6 +83,7 @@ def register_routes(
                 recommendation_count=len(recommendations),
                 recommendation_scope_label="今日推荐" if is_latest else "当日推荐",
                 recommendations=recommendations,
+                daily_search=daily_search_summary(audit),
                 recommendation_history=history,
                 selected_date=date_label or "",
                 is_latest=is_latest,

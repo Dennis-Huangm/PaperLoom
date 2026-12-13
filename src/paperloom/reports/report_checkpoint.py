@@ -256,6 +256,7 @@ class ReportCheckpoint:
         # Omitting the new field also preserves identities from older versions.
         model_config.pop("request_timeout_seconds", None)
         model_config.pop("analysis_workers", None)
+        model_config.pop("scoring_workers", None)
         model_config.pop("report_review", None)
         model_config.pop("report_output_limit", None)
         model_config.pop("figure_model_preset_id", None)

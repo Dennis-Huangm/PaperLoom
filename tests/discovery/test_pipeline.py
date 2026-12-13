@@ -161,6 +161,9 @@ def test_daily_explores_a_missing_route_even_with_a_full_list(tmp_path, monkeypa
     assert [r["paper"]["arxiv_id"] for r in audit["items"] if r["selected"]] == [recent.arxiv_id]
     assert old.arxiv_id not in {r["paper"]["arxiv_id"] for r in audit["items"]}
     assert audit["search_log"][0]["query"] == "latent planning"
+    page = next(tmp_path.glob("*/index-daily.html")).read_text(encoding="utf-8")
+    assert "独立入选 1 篇" in page and "寻找规划方向的近期工作" in page
+    assert "寻找规划方向的近期工作" not in next(tmp_path.glob("*/batches/daily/*/index.html")).read_text(encoding="utf-8")
     published = read_json(next(tmp_path.glob("*/recommendations-daily.json")), [])[0]["paper"]
     assert "latent planning" in published["recommendation_reason"] and "latent planning" in published["recommendation_detail"]
 
@@ -414,3 +417,53 @@ def test_fallback_does_not_publish_empty_success_when_all_candidates_are_process
 
     date_label = datetime.now(ZoneInfo(config.timezone)).date().isoformat()
     assert not (tmp_path / "run" / date_label / "recommendations-test.json").exists()
+
+
+def test_daily_graph_throttling_prompts_topic_fallback_and_skips_followup(tmp_path, monkeypatch):
+    from paperloom.discovery.active_search import ActiveSearch, explore_daily
+    from paperloom.discovery.discovery import DiscoveryResult
+
+    prompts = []
+    graph = []
+    def plan(system, prompt, **kwargs):
+        prompts.append(prompt)
+        action = lambda tool, q: {"tool": tool, "query": q, "reason": "寻找不同方法"}
+        actions = [
+            [action("citations", "2612.00001"), action("references", "2612.00002")],
+            [action("citations", "2612.00003"), action("topic", "visual reasoning")],
+            [],
+        ]
+        return json.dumps({"actions": actions[len(prompts)-1]})
+
+    def limited(*args, **kwargs):
+        graph.append(1)
+        httpx.Response(429, request=httpx.Request("GET", "https://example.org")).raise_for_status()
+
+    monkeypatch.setattr("paperloom.discovery.active_search.SemanticScholarTransport.request", limited)
+    now = datetime.now(timezone.utc)
+    paper = Paper("2612.00004", "Vision", [], "Research", ["cs.AI"], "cs.AI", now, now, "", "")
+    clients = SimpleNamespace(llm=SimpleNamespace(chat=plan),
+                              arxiv=SimpleNamespace(search_literature=lambda *a, **kw: [paper]))
+    search = ActiveSearch(AppConfig(), clients, tmp_path, overview=False)
+    result = DiscoveryResult()
+    explore_daily(search, result, "", set())
+    assert len(graph) == 1 and search.log[0]["error"] == "HTTP 429"
+    assert "不同技术路线" in prompts[0] and "Semantic Scholar 已限流" in prompts[1]
+    assert [row["tool"] for row in search.log] == ["citations", "topic"]
+    assert search.remaining == 8 and result.papers[0].discovery_routes == ["active"]
+
+
+def test_daily_search_caps_attempts_and_skips_duplicates(tmp_path):
+    from paperloom.discovery.active_search import ActiveSearch, explore_daily
+    from paperloom.discovery.discovery import DiscoveryResult
+
+    search = ActiveSearch(AppConfig(), SimpleNamespace(), tmp_path, overview=False)
+    search.lookup_papers = lambda *a: []
+    search.plan = lambda *a: {"actions": [
+        {"tool": "topic", "query": f"technique {i // 2}", "reason": "missing topic"} for i in range(24)]}
+    explore_daily(search, DiscoveryResult(), "", set())
+    assert len(search.log) == 10 and search.remaining == 0
+    # A relaxed lookup shares its original label but uses a different arXiv expression.
+    assert len({json.dumps(row["groups"]) for row in search.log}) == 10
+    assert any(row.get("relaxed") for row in search.log)
+    assert ActiveSearch(AppConfig(), SimpleNamespace(), tmp_path, overview=True).remaining == 30

@@ -13,13 +13,64 @@ from .reading_state import _locked
 
 
 def write_selection_audit(run_dir: Path, profile_id: str, created_at: datetime, rows: list,
-                          search_log: list, sources: dict) -> None:
+                          search_log: list, sources: dict, scoring: dict) -> str:
     """Keep one immutable per-attempt snapshot, including unsuccessful arXiv queries."""
     queries = {name: state for name, state in sources.items() if name.startswith("arxiv:")}
-    write_json(run_dir / f"selection-{profile_id or 'default'}-{uuid.uuid4().hex}.json", {
+    selection_id = uuid.uuid4().hex
+    write_json(run_dir / f"selection-{profile_id or 'default'}-{selection_id}.json", {
         "profile_id": profile_id, "created_at": created_at.isoformat(), "items": rows,
-        "arxiv_queries": queries, "search_log": search_log,
+        "arxiv_queries": queries, "search_log": search_log, "scoring": scoring,
     })
+    return selection_id
+
+
+def published_selection(run_dir: Path, profile_id: str, recommendations: list) -> dict:
+    """Match the published batch, never a later failed or simultaneous refresh."""
+    if not recommendations:
+        return {}
+    selection_id = recommendations[0].get("selection_id", "")
+    if any(row.get("selection_id", "") != selection_id for row in recommendations):
+        return {}
+    prefix = f"selection-{profile_id or 'default'}-"
+    if selection_id:
+        if not isinstance(selection_id, str) or not re.fullmatch(r"[0-9a-f]{32}", selection_id):
+            return {}
+        paths = [run_dir / f"{prefix}{selection_id}.json"]
+    else:
+        # Old snapshots have no identifier. Only use an unambiguous full match.
+        paths = run_dir.glob(f"{prefix}*.json")
+
+    def identity(row):
+        paper = row["paper"]
+        return tuple(paper.get(key) for key in ("arxiv_id", "version", "llm_score", "final_score", "title"))
+
+    match = {}
+    for path in paths:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            audit = read_json(path)
+            if audit.get("profile_id", "") != profile_id:
+                continue
+            selected = [identity(r) for r in audit["items"] if r.get("selected")]
+            published = [identity(r) for r in recommendations]
+            if selection_id and selected != published:
+                # Partial clearing changes the dashboard, never the saved selection audit.
+                retained = set(published)
+                if [key for key in selected if key in retained] != published:
+                    continue
+                for row in audit["items"]:
+                    if row.get("selected") and identity(row) not in retained:
+                        row["selected"] = False
+                audit["partially_cleared"] = True
+            elif selected != published:
+                continue
+            if match:
+                return {}
+            match = audit
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return match
 
 
 def clear_recommendations(output_root: Path, date_label: str, profile_id: str = "",

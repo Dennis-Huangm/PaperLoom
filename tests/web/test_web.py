@@ -885,7 +885,8 @@ def test_hybrid_settings_save_and_roundtrip_through_active_profile(tmp_path: Pat
     _write_config(config_path)
     app = create_app(config_path)
     form = _full_settings_form()
-    form.update(discovery_provider="hybrid", alphaxiv_max_candidates="12", alphaxiv_minimum_concept_groups="0")
+    form.update(discovery_provider="hybrid", alphaxiv_max_candidates="12", alphaxiv_minimum_concept_groups="0",
+                scoring_workers="2")
     with TestClient(app) as client:
         response = client.post("/settings/config", data=form, follow_redirects=False)
         assert response.status_code == 303
@@ -893,7 +894,9 @@ def test_hybrid_settings_save_and_roundtrip_through_active_profile(tmp_path: Pat
         assert config.discovery.provider == "hybrid"
         assert config.discovery.alphaxiv_max_candidates == 12
         assert config.discovery.alphaxiv_minimum_concept_groups == 0
+        assert config.llm.scoring_workers == 2
         settings = client.get("/settings").text
+        assert 'name="scoring_workers" min="1" max="8" value="2"' in settings
         assert 'value="hybrid" selected' in settings
 
 

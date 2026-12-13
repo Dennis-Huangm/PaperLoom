@@ -233,10 +233,12 @@ def test_prefilter_reserves_alphaxiv_semantic_slots_within_half_pool_cap():
     alphaxiv = [paper(f"2609.004{i:02d}", discovery_routes=["base"], discovery_sources=["alphaxiv"]) for i in range(12)]
     dual = [paper("2609.00499", discovery_routes=["base"], discovery_sources=["arxiv", "alphaxiv"])]
 
-    # With limit=48 and all three supplemental channels full: 8 + 8 + 8 = 24 reserved, 24 base.
+    # With limit=48 and all three supplemental channels full: 6 + 12 + 6 = 24 reserved, 24 base.
     selected = prefilter_candidates(base + recent + active + alphaxiv, 48)
     assert len(selected) == 48
-    assert selected == base[:24] + recent[:8] + active[:8] + alphaxiv[:8]
+    assert selected == base[:24] + recent[:6] + active[:12] + alphaxiv[:6]
+
+    assert prefilter_candidates(base + active + alphaxiv[:8], 48) == base[:28] + active + alphaxiv[:8]
 
     # Dual-source (arxiv + alphaxiv) stays in base and does not consume alphaXiv-only slots.
     selected_dual = prefilter_candidates(dual + base + alphaxiv, 48)

@@ -216,7 +216,7 @@
         <div class="config-grid six">
           <label>回溯天数<input type="number" name="lookback_days" min="1" max="365" value="{{ config.discovery.lookback_days }}"></label>
           <label>最大候选数<input type="number" name="max_candidates" min="1" max="5000" value="{{ config.discovery.max_candidates }}"></label>
-          <label>LLM 预筛数量<input type="number" name="prefilter_count" min="1" max="5000" value="{{ config.discovery.prefilter_count }}"></label>
+          <label>LLM 预筛数量<input type="number" name="prefilter_count" min="1" max="5000" value="{{ config.discovery.prefilter_count }}"><small>每日推荐首轮评估上限。达标论文不足时，最多再评估 16 篇，可能增加模型用量。</small></label>
           <label>每日推荐数<input type="number" name="recommendation_count" min="1" max="50" value="{{ config.discovery.recommendation_count }}"></label>
           <label>最低总分<input type="number" name="min_score" min="0" max="100" step="0.1" value="{{ config.discovery.min_score }}"></label>
           <label>至少命中概念组<input type="number" name="minimum_concept_groups" {% if config.discovery.search_plan %}readonly{% endif %} min="0" max="20" value="{{ config.discovery.minimum_concept_groups }}"></label>
@@ -265,6 +265,7 @@
         <input type="hidden" name="llm_base_url_env" value="{{ config.llm.base_url_env }}">
         <label>报告单遍/分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="200000" value="{{ config.llm.max_chunk_chars }}"><small>常规论文（≤100,000 字符）单遍直读，超长论文自动切分。</small></label>
         <label>方向小综述原文摘录总字符数<input type="number" name="overview_text_chars" min="4000" max="100000" value="{{ config.llm.overview_text_chars }}"><small>每次写作时所有原文和本地报告共享，摘要另计。调高可保留更多实验细节，也会增加模型输入费用。此项不控制成文长度。</small></label>
+        <label>推荐评分并发数<input type="number" name="scoring_workers" min="1" max="8" value="{{ config.llm.scoring_workers }}"><small>每次每日推荐同时评估的批次数，设为 1 可串行评分。模型限流后剩余批次改为串行。</small></label>
         <label>报告分析并发数<input type="number" name="analysis_workers" min="1" max="16" value="{{ config.llm.analysis_workers }}"><small>后台看图与超长分片的最大并发请求数。</small></label>
         <label>图示解读模型预设<select name="figure_model_preset_id">
           <option value="" {% if not config.llm.figure_model_preset_id %}selected{% endif %}>沿用当前主模型</option>

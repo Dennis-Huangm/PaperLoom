@@ -494,3 +494,12 @@ input:not([type=checkbox]),textarea,select{max-width:100%;width:100%;border:1px 
   .page-reports .report-paper h2,.page-library .saved-paper-card h2{font-size:1.125rem;line-height:1.5}
 }
 }
+
+.daily-search{flex:none;margin:0 0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:.875rem;overflow-wrap:anywhere}
+.daily-search>summary{padding:10px 16px;cursor:pointer;line-height:1.6}
+.daily-search>summary strong{color:var(--accent)}
+.daily-search>summary span{display:inline-block;margin-inline-start:12px}
+.daily-search-body{padding:0 16px 10px;max-height:30dvh;overflow:auto;line-height:1.65}
+.daily-search-body p,.daily-search-body li{margin:6px 0}
+.daily-search-body ul{padding-left:20px}
+.daily-search-body .audit-row{padding:8px 0}

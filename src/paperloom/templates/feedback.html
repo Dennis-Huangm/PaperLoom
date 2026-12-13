@@ -26,8 +26,8 @@
   </ul>
 </details>
 {% endif %}
-{% with search_log = selection_audit.search_log %}{% include 'active_search_log.html' %}{% endwith %}
-{% for item in selection_audit.get('items', []) %}<details class="audit-row"><summary>{{ '入选' if item.selected else '未入选' }} · {{ item.paper.title }} · {{ item.paper.arxiv_id }}</summary>
+{% include 'daily_search.html' %}
+{% for item in selection_audit.get('items', []) %}<details class="audit-row"><summary>{{ '入选' if item.selected else '未入选' }} · {{ item.paper.title }} · {{ item.paper.arxiv_id }}{% if item.paper.ranking_explanation and item.paper.ranking_explanation.supplemental %} · 追加评估{% endif %}</summary>
 <ul>{% for reason in item.reasons %}<li>{{ reason.reason }}{% if reason.terms %}：{{ reason.terms|join('、') }}{% endif %}{% if reason.rule_id %}（规则来源 {{ reason.rule_id }}）{% endif %}</li>{% else %}<li>满足筛选条件并进入本次推荐名额。</li>{% endfor %}</ul>
 <p>词法分 {{ item.paper.lexical_score }} · 模型分 {{ item.paper.llm_score if item.paper.llm_score is not none else '未评分' }} · 反馈分 {{ item.paper.feedback_score }} · 综合分 {{ item.paper.final_score }}</p></details>{% endfor %}
 {% else %}<p>暂无筛选快照。升级后运行一次推荐即可查看。</p>{% endif %}</section>

@@ -219,3 +219,59 @@ def test_feedback_ui_api_scope_undo_and_readonly_history(tmp_path, monkeypatch):
         ProfileManager(tmp_path).save({"id": "beta", "name": "Beta"})
         ProfileManager(tmp_path).activate("beta")
         assert client.post("/api/feedback/undo", data=undo).status_code == 409
+
+
+def test_dashboard_shows_only_published_agent_contributions_and_scoring(tmp_path, monkeypatch):
+    from paperloom.config import load_config
+    from paperloom.papers.storage import published_selection
+
+    config = tmp_path / "config.yaml"
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
+    app = create_app(config)
+    pipeline = DailyPipeline(load_config(config), tmp_path, clients=SimpleNamespace())
+    day = tmp_path / "run/2026-09-24"
+    day.mkdir(parents=True, exist_ok=True)
+    active, overlap = paper(), paper("2407.05601")
+    active.discovery_routes = ["active"]
+    overlap.discovery_routes = ["base"]
+    chosen = [active, overlap]
+    pipeline._search_log = [
+        {"tool": "topic", "query": "medical", "reason": "<script>gap</script>",
+         "found": [active.arxiv_id, overlap.arxiv_id, "1801.00001"]},
+        {"tool": "citations", "query": "2407.05602", "found": [active.arxiv_id]},
+        {"tool": "references", "query": "2407.05603", "error": "HTTP 429"},
+    ]
+    pipeline._scoring = dict(batches=16, workers=3, retries=1, seconds=35.2, throttled=True)
+    selection_id = pipeline._save_selection_audit(day, chosen, chosen)
+    rows = [{"paper": p.to_dict(), "profile_id": "alpha", "verified": {}} for p in chosen]
+    assert published_selection(day, "alpha", rows)["search_log"] == pipeline._search_log
+    pipeline._search_log = [{"tool": "topic", "query": "unpublished"}]
+    pipeline._save_selection_audit(day, chosen, chosen)
+    assert not published_selection(day, "alpha", rows)
+    for r in rows:
+        r["selection_id"] = selection_id
+    write_json(day / "recommendations-alpha.json", rows)
+    monkeypatch.setattr("paperloom.discovery.abstracts.localize_abstracts", lambda *a, **kw: None)
+    with TestClient(app) as client:
+        body = client.get("/").text
+        assert "Agent 主动补查" in body and "独立入选 1 篇" in body
+        assert "新增 1 篇候选" in body and "命中最终推荐 2 篇" in body
+        assert "HTTP 429" in body and "unpublished" not in body
+        assert "16 批" in body and "35.2 秒" in body and "补评 1 批" in body
+        assert "&lt;script&gt;gap" in body and "<script>gap" not in body
+        write_json(day / "recommendations-alpha.json", rows[1:])
+        cleared = client.get("/").text
+        assert "已清除部分论文" in cleared and "独立入选 0 篇" in cleared
+        assert "新增 1 篇候选" in cleared and "命中最终推荐 1 篇" in cleared
+        assert "独立入选 1 篇" in client.get(f"/feedback?audit={day.name}/selection-alpha-{selection_id}.json").text
+
+
+def test_legacy_selection_requires_unique_final_score_match_across_all_runs(tmp_path):
+    from paperloom.papers.storage import published_selection, write_selection_audit
+    chosen = paper().to_dict()
+    rows = [{"paper": chosen}]
+    for i in range(12):
+        selected = {**chosen, "final_score": chosen["final_score"] + i}
+        write_selection_audit(tmp_path, "alpha", datetime.now(timezone.utc),
+                              [{"paper": selected, "selected": True}], [{"query": str(i)}], {}, {})
+    assert published_selection(tmp_path, "alpha", rows)["search_log"] == [{"query": "0"}]

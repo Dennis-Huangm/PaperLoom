@@ -36,14 +36,46 @@ def _author_keys(names):
     return keys
 
 
+_VENUE_ALIASES = {
+    "acm international conference on multimedia acm mm": "acm multimedia",
+    "international conference on language resources and evaluation": "lrec",
+    "language resources and evaluation conference lrec": "lrec",
+}
+_CONFERENCE_NAMES = {
+    "cvpr": ("computer vision and pattern recognition", "conference on computer vision and pattern recognition"),
+    "iccv": ("international conference on computer vision",),
+    "eccv": ("european conference on computer vision", "computer vision eccv"),
+    "neurips": ("nips", "advances in neural information processing systems",
+                "conference on neural information processing systems", "neural information processing systems"),
+    "icml": ("international conference on machine learning",),
+    "iclr": ("international conference on learning representations",),
+}
+
+
 def _venue_key(name):
-    aliases = {
-        "acm international conference on multimedia acm mm": "acm multimedia",
-        "international conference on language resources and evaluation": "lrec",
-        "language resources and evaluation conference lrec": "lrec",
-    }
     key = normalize_title(name)
-    return aliases.get(key, key)
+    # Some OpenAlex sources repeat the whole proceedings name on both sides of a dash.
+    short = re.sub(r"^(.+) \1$", r"\1", key)
+    short = re.sub(r"\b(?:19|20)\d{2}\b", "", short)
+    short = " ".join(short.split())
+    short = re.sub(r"^proceedings of (?:the )?", "", short).removesuffix(" proceedings")
+    short = re.sub(r"^ieee (?:computer society |cvf )?", "", short)
+    for acronym, aliases in _CONFERENCE_NAMES.items():
+        if short == acronym or short.removesuffix(" " + acronym) in aliases:
+            return acronym
+    return _VENUE_ALIASES.get(key, key)
+
+
+def _year_text(value):
+    year = str(value)
+    return year if re.fullmatch(r"(?:19|20)\d{2}", year) else ""
+
+
+def _same_venue(left, right):
+    # Match only complete aliases. Never collapse workshops or conflicting editions.
+    left_years = set(re.findall(r"\b(?:19|20)\d{2}\b", left))
+    right_years = set(re.findall(r"\b(?:19|20)\d{2}\b", right))
+    return (not left_years or not right_years or left_years == right_years) and _venue_key(left) == _venue_key(right)
 
 
 KNOWN_VENUE_RE = re.compile(
@@ -110,7 +142,8 @@ class MetadataVerifier:
         if openalex:
             self._merge_openalex(result, openalex, paper)
         if semantic:
-            self._merge_semantic(result, semantic, paper)
+            year = openalex.get("publication_year") if openalex and not openalex.get("publication_date") else None
+            self._merge_semantic(result, semantic, paper, openalex_year=year)
         venue_conflict = any(note.startswith("会议/期刊来源冲突") for note in result.conflicts)
         if result.doi and (result.venue or venue_conflict):
             self._resolve_publication(result, paper)
@@ -215,8 +248,12 @@ class MetadataVerifier:
             result.venue = venues[-1]
             result.venue_status = "verified_metadata"
             result.sources.append("Crossref")
-            result.conflicts = [note for note in result.conflicts if not note.startswith("会议/期刊来源冲突")
-                                and not (result.publication_date and note.startswith("正式发表日期来源冲突"))]
+            result.conflicts = [
+                note + "（已采用 Crossref 出版记录）"
+                if note.startswith("会议/期刊来源冲突") or (
+                    result.publication_date and note.startswith("正式发表日期来源冲突"))
+                else note for note in result.conflicts
+            ]
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             return
 
@@ -253,7 +290,8 @@ class MetadataVerifier:
         if _similar_title(paper.title, item.get("title", "")) < 0.95:
             result.conflicts.append("OpenAlex 标题与 arXiv 标题不完全一致")
 
-    def _merge_semantic(self, result: VerifiedMetadata, item: dict[str, Any], paper: Paper) -> None:
+    def _merge_semantic(self, result: VerifiedMetadata, item: dict[str, Any], paper: Paper, *,
+                        openalex_year=None) -> None:
         arxiv = (item.get("externalIds") or {}).get("ArXiv")
         if arxiv and re.sub(r"v\d+$", "", str(arxiv), flags=re.I).casefold() != paper.arxiv_id.casefold():
             result.conflicts.append("Semantic Scholar 的 arXiv ID 不匹配，已忽略该记录")
@@ -271,20 +309,24 @@ class MetadataVerifier:
         venue = venue_obj.get("name") or item.get("venue")
         is_preprint = venue and ("arxiv" in venue.casefold() or venue.strip().casefold() == "corr")
         if venue and not is_preprint:
-            if result.venue and _venue_key(result.venue) != _venue_key(venue):
+            if result.venue and not _same_venue(result.venue, venue):
                 result.conflicts.append(f"会议/期刊来源冲突：OpenAlex={result.venue}；Semantic Scholar={venue}")
                 result.venue = result.publication_date = None
                 result.venue_status = "unverified"
             else:
+                prior_venue = result.venue
                 result.venue = venue
                 result.venue_status = "verified_metadata"
                 # A preprint date (or a rejected, conflicting venue's date)
                 # must not become the report's formal publication date.
                 date = item.get("publicationDate")
                 preprint_date = paper.published and paper.published.date().isoformat()
-                if (date and date != preprint_date and result.publication_date
-                        and not (date.startswith(result.publication_date) or result.publication_date.startswith(date))):
-                    result.conflicts.append(f"正式发表日期来源冲突：OpenAlex={result.publication_date}；Semantic Scholar={date}")
+                # Compare year-only evidence without turning a preprint year into a formal date.
+                left = result.publication_date or _year_text(openalex_year)
+                right = date or _year_text(item.get("year"))
+                if (prior_venue and left and right and right != preprint_date
+                        and not (right.startswith(left) or left.startswith(right))):
+                    result.conflicts.append(f"正式发表日期来源冲突：OpenAlex={left}；Semantic Scholar={right}")
                     result.publication_date = None
                 elif date != preprint_date:
                     result.publication_date = result.publication_date or date

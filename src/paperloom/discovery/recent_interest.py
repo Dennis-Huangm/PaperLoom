@@ -193,10 +193,11 @@ def prefilter_candidates(papers: list, limit: int) -> list:
     alphaxiv_ids = {p.arxiv_id for p in alphaxiv}
     reserved_ids = recent_ids | active_ids | alphaxiv_ids
     base = [p for p in papers if p.arxiv_id not in reserved_ids]
-    recent_reserve, active_reserve, alphaxiv_reserve = _allocate_reserved_slots(
-        [len(recent), len(active), len(alphaxiv)],
+    active_reserve = min(len(active), limit // 4)
+    recent_reserve, alphaxiv_reserve = _allocate_reserved_slots(
+        [len(recent), len(alphaxiv)],
         per_channel_cap=limit // 5,
-        total_cap=limit // 2,
+        total_cap=limit // 2 - active_reserve,
     )
     total_reserved = recent_reserve + active_reserve + alphaxiv_reserve
     chosen = (

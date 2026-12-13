@@ -464,11 +464,44 @@ def render_digest(artifacts: list[ReportArtifact], destination: Path, date_label
     return page
 
 
+def _daily_search_html(summary: dict) -> str:
+    if not summary or not (summary.get("actions") or summary.get("scoring")):
+        return ""
+    parts, details = [], []
+    if summary["actions"]:
+        parts.append(f"Agent 主动补查 · {summary['attempts']} 次 · 新增 {summary['added']} 篇候选"
+                     f" · 独立入选 {len(summary['unique_selected'])} 篇")
+        details.append(f"<p>去重后找到 {summary['found']} 篇，命中最终推荐 {summary['selected']} 篇。</p>")
+        for paper in summary["unique_selected"]:
+            details.append(f"<p>独立入选 · {html.escape(paper['title'])}</p>")
+        for row in summary["actions"]:
+            text = " · ".join(str(row[k]) for k in ("tool", "query", "reason", "error") if row.get(k))
+            if row.get("groups"):
+                text += " · " + " AND ".join("(" + " OR ".join(g) + ")" for g in row["groups"])
+            if "found" in row:
+                text += f" · 找到 {len(row['found'])} 篇 · 新增 {row['added']} 篇候选 · 独立贡献 {row['unique_selected']} 篇"
+            if "leads" in row:
+                text += f" · 找到 {len(row['leads'])} 条网页线索"
+            details.append(f"<p>{html.escape(text)}</p>")
+    if scoring := summary.get("scoring"):
+        if scoring.get("extra"):
+            details.append(f"<p>首轮评估 {scoring['initial']} 篇，追加评估 {scoring['extra']} 篇，"
+                           f"其中 {scoring['extra_selected']} 篇入选。</p>")
+        retry = f" + 补评 {scoring['retries']} 批" if scoring['retries'] else ""
+        parts.append(f"模型评分 · {scoring['batches']} 批{retry} · {scoring['seconds']} 秒")
+        details.append(f"<p>并发上限 {scoring['workers']} 批 · 补评 {scoring['retries']} 批"
+                       + (" · 遇到限流" if scoring["throttled"] else "") + "</p>")
+    return ("<main><details style='overflow-wrap:anywhere'><summary>" + " · ".join(parts)
+            + "</summary>" + "".join(details) + "</details></main>")
+
+
 def render_recommendations(
     papers: list[Paper],
     metadata: dict[str | tuple[str, int | None], VerifiedMetadata],
     destination: Path,
     date_label: str,
+    *,
+    daily_search: dict | None = None,
 ) -> str:
     cards: list[str] = []
     escaped_date = html.escape(str(date_label))
@@ -496,6 +529,6 @@ def render_recommendations(
 <div class='score'>{paper.final_score:.1f}</div></main>"""
         )
     body = "\n".join(cards) or "<main><p>本次没有符合条件的新论文。</p></main>"
-    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 每日推荐 {escaped_date}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 每日推荐 · {escaped_date}</h1><p>深度阅读报告不会自动生成；需要时请使用 arXiv ID 主动生成并保存在本地。</p>{body}</body></html>"
+    page = f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>arXiv 每日推荐 {escaped_date}</title><link rel='icon' href='{_local_asset_base(destination)}/app-icon.ico' sizes='any'><style>{STYLE}</style><body><h1>arXiv 每日推荐 · {escaped_date}</h1><p>深度阅读报告不会自动生成；需要时请使用 arXiv ID 主动生成并保存在本地。</p>{_daily_search_html(daily_search or {})}{body}</body></html>"
     atomic_write_text(destination, page)
     return page

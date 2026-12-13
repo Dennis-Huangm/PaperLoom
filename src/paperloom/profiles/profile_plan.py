@@ -8,7 +8,7 @@ from dataclasses import asdict
 
 from ..config import DiscoveryConfig, RankingConfig
 from ..discovery.arxiv_categories import ARXIV_CATEGORIES
-from ..discovery.arxiv_client import valid_query_phrase
+from ..discovery.arxiv_client import query_signature, valid_query_phrase
 
 KINDS = {"topic": "主题线索", "prefer": "提高优先级", "demote": "降低优先级",
          "required": "必要条件", "exclude": "明确排除条件"}
@@ -160,11 +160,13 @@ def recall_branches(plan):
         terms = list(group)
         original = {t.casefold() for t in group}
         synonyms = set().union(*(aliases.get(t, set()) for t in original))
-        min_words = 2 if len(core) == 1 else 1
         for key, term in topics.items():
             if len(terms) >= 16:
                 break
-            if key in original or not min_words <= len(key.split()) <= 3:
+            if key in original or len(key.split()) > 3:
+                continue
+            # A standalone one-word query needs an explicitly confirmed alias.
+            if len(core) == 1 and len(key.split()) == 1 and key not in synonyms:
                 continue
             if key not in synonyms and not any(contains(t, key) for t in original):
                 continue
@@ -178,12 +180,9 @@ def recall_branches(plan):
     if len(core) > 1 and all(len(t.split()) >= 2 for t in anchor):
         alternatives.append(("relax", [anchor]))
 
-    def signature(groups):
-        return frozenset(frozenset(t.casefold() for t in group) for group in groups)
-
-    original = {signature(b["groups"]) for b in branches}
+    original = {query_signature(b["groups"]) for b in branches}
     return [{"id": name, "label": BRANCH_LABELS[name], "groups": groups} for name, groups in alternatives
-            if signature(groups) not in original]
+            if query_signature(groups) not in original]
 
 
 def _reconcile_branches(draft):

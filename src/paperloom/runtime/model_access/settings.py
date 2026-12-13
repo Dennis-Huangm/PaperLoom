@@ -195,6 +195,11 @@ def build_config_update(form: Any) -> dict[str, Any]:
                 else {}
             ),
             **(
+                {"scoring_workers": _int_value(form, "scoring_workers", 1, 8)}
+                if "scoring_workers" in form
+                else {}
+            ),
+            **(
                 {"analysis_workers": _int_value(form, "analysis_workers", 1, 16)}
                 if "analysis_workers" in form
                 else {}
