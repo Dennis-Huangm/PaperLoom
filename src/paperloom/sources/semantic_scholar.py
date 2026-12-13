@@ -14,7 +14,8 @@ import httpx
 
 from .. import __version__
 from ..runtime.jobs.task_runtime import task_checkpoint
-from ..runtime.model_access.rate_limit import defer_rate_limit, shared_rate_limit
+from ..runtime.model_access.rate_limit import defer_rate_limit, retry_after_seconds, shared_rate_limit
+from .arxiv_response import record_arxiv_success
 
 SEMANTIC_SCHOLAR_BASE = "https://api.semanticscholar.org/graph/v1/paper/"
 
@@ -55,10 +56,16 @@ class SemanticScholarTransport:
                 # Release the shared service lock before backoff or cancellation.
                 service = "arxiv-api" if arxiv_client is not None else "semantic-scholar"
                 interval = 3.0 if arxiv_client is not None else self.config.citations.min_interval
-                with shared_rate_limit(service, interval, task_checkpoint):
+                with shared_rate_limit(service, interval, task_checkpoint) as timing:
                     task_checkpoint()
                     client = arxiv_client if arxiv_client is not None else self.client
                     response = client.request(method, url, params=params, json=payload, headers=headers)
+                    if arxiv_client is not None:
+                        if response.status_code == 429:
+                            requested = retry_after_seconds(response.headers.get("Retry-After", ""))
+                            defer_rate_limit(service, max(10 * 2**attempt, requested))
+                        else:
+                            record_arxiv_success(response, timing)
                 response.raise_for_status()
                 return parse_response(response) if parse_response is not None else response.json()
             except httpx.HTTPStatusError as exc:

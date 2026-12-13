@@ -3,12 +3,10 @@ from __future__ import annotations
 import re
 import time
 import uuid
-import math
 import ssl
 import os
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -16,12 +14,12 @@ import httpx
 
 from .. import __version__
 from ..papers.models import Author, Paper
-from ..runtime.model_access.rate_limit import defer_rate_limit, shared_rate_limit
-from ..runtime.jobs.task_runtime import task_checkpoint, task_progress
+from ..runtime.model_access.rate_limit import defer_rate_limit, retry_after_seconds, shared_rate_limit
+from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation
 from ..utils import normalize_space
+from ..sources.arxiv_response import ATOM, record_arxiv_success
 from ..sources.pdf_download import reusable_pdf, validate_pdf
 
-ATOM = "{http://www.w3.org/2005/Atom}"
 ARXIV = "{http://arxiv.org/schemas/atom}"
 
 
@@ -45,7 +43,10 @@ def _arxiv_version(abs_url: str) -> int:
 
 
 def parse_feed(xml_text: str) -> list[Paper]:
-    root = ET.fromstring(xml_text)
+    return _parse_entries(ET.fromstring(xml_text))
+
+
+def _parse_entries(root: ET.Element) -> list[Paper]:
     papers: list[Paper] = []
     for entry in root.findall(f"{ATOM}entry"):
         abs_url = _text(entry, f"{ATOM}id")
@@ -87,6 +88,15 @@ class ArxivUnavailable(RuntimeError):
     """The API exhausted its transport or service-level retries."""
 
 
+def arxiv_tls_context() -> ssl.SSLContext:
+    # Match stdlib HTTPSConnection's TLS 1.3 handshake. Without this option
+    # arXiv may return an empty HTTP 406 for cold queries.
+    tls = httpx.create_ssl_context()
+    if ssl.HAS_TLSv1_3:
+        tls.post_handshake_auth = True
+    return tls
+
+
 class ArxivClient:
     def __init__(
         self,
@@ -100,18 +110,11 @@ class ArxivClient:
         self.retry_base_delay = max(0.0, retry_base_delay)
         self.min_interval = max(0.0, min_interval)
         self.rate_limit_key = rate_limit_key
-        # Match the TLS 1.3 capability advertised by stdlib HTTPSConnection and
-        # urllib3. arXiv cold queries returned empty HTTP 406 with httpx's default
-        # handshake, while this single option allowed the identical request.
-        # Keep httpx's CA environment handling and certificate verification.
-        tls = httpx.create_ssl_context()
-        if ssl.HAS_TLSv1_3:
-            tls.post_handshake_auth = True
         self.client = httpx.Client(
             timeout=timeout,
             follow_redirects=True,
             headers={"User-Agent": f"PaperLoom/{__version__} (personal research use)"},
-            verify=tls,
+            verify=arxiv_tls_context(),
         )
 
     def _get(self, url: str) -> httpx.Response:
@@ -120,22 +123,13 @@ class ArxivClient:
         for attempt in range(attempts):
             delay = 0.0
             try:
-                with shared_rate_limit(self.rate_limit_key, self.min_interval):
+                checkpoint = task_checkpoint if task_supports_cancellation() else None
+                with shared_rate_limit(self.rate_limit_key, self.min_interval, checkpoint) as timing:
                     response = self.client.get(url)
+                    record_arxiv_success(response, timing)
                     if response.status_code == 429:
                         retry_after = response.headers.get("Retry-After", "")
-                        try:
-                            requested_delay = float(retry_after)
-                        except (TypeError, ValueError):
-                            try:
-                                deadline = parsedate_to_datetime(retry_after)
-                                if deadline.tzinfo is None:
-                                    deadline = deadline.replace(tzinfo=timezone.utc)
-                                requested_delay = (deadline - datetime.now(timezone.utc)).total_seconds()
-                            except (TypeError, ValueError, OverflowError):
-                                requested_delay = 0.0
-                        if not math.isfinite(requested_delay):
-                            requested_delay = 0.0
+                        requested_delay = retry_after_seconds(retry_after, datetime.now(timezone.utc))
                         delay = max(
                             requested_delay,
                             10.0 * (2**attempt),
@@ -233,6 +227,27 @@ class ArxivClient:
         response = self._get(f"https://export.arxiv.org/api/query?{urlencode(params)}")
         response.raise_for_status()
         return parse_feed(response.text)
+
+    def find_by_titles(self, titles: list[str]) -> list[Paper]:
+        """Fetch candidates for one alphaXiv batch. The caller checks full titles."""
+        phrases = []
+        for title in titles[:15]:
+            words = re.findall(r"\w+", title)
+            if words:
+                phrase = " ".join(words[:10])[:100]
+                phrases.append(f'ti:"{phrase}"')
+        if not phrases:
+            return []
+        params = {"search_query": " OR ".join(phrases), "max_results": 60, "sortBy": "relevance"}
+        response = self._get(f"https://export.arxiv.org/api/query?{urlencode(params)}")
+        response.raise_for_status()
+        root = ET.fromstring(response.content)
+        papers = _parse_entries(root)
+        # A second paper with the same title could be on the next page.
+        total = _text(root, "{http://a9.com/-/spec/opensearch/1.1/}totalResults")
+        if total != str(len(papers)) or len(root.findall(ATOM + "entry")) != len(papers):
+            raise ValueError("arXiv 标题查询结果不完整，无法确认唯一匹配")
+        return papers
 
     def find_by_title(self, title: str) -> list[Paper]:
         """Find association candidates without a submission-date constraint."""

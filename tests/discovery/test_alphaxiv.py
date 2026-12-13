@@ -175,3 +175,20 @@ def test_unrecognized_result_is_an_error_not_an_empty_search(monkeypatch):
     monkeypatch.setattr(client, "_call_tool", lambda *_args: {"text": "unexpected server output"})
     with pytest.raises(AlphaXivError, match="格式无法识别"):
         client.discover(keywords=["agent"], question="test", published_after="2026-09-01")
+
+
+def test_structured_handles_only_use_explicit_arxiv_ids_or_paper_urls(monkeypatch):
+    client = AlphaXivClient(api_key="test")
+    monkeypatch.setattr(client, "_call_tool", lambda *_: {"papers": [
+        {"id": "2612.native-2612.01234", "title": "Native"},
+        {"id": "2612.native-2612.01234", "title": "Native"},
+        {"id": "10.64898/2026.09.01.748513", "title": "Preprint"},
+        {"doi": "https://doi.org/10.1000/2612.11111", "title": "Journal"},
+        {"id": "2612.other", "abs_url": "https://arxiv.org/abs/2612.01235v3?ref=mcp", "title": "Official"},
+        {"url": "https://www.alphaxiv.org/abs/2612.slug?ref=2612.11111", "title": "Another"},
+        {"arxivId": "arXiv:hep-th/9901001v2", "title": "Legacy"},
+    ]})
+    titles = []
+    papers = client.discover(keywords=["agent"], question="test", published_after="2026-09-01", native_titles=titles)
+    assert titles == ["Native", "Preprint", "Journal", "Another"]
+    assert [(p.arxiv_id, p.version) for p in papers] == [("2612.01235", 3), ("hep-th/9901001", 2)]

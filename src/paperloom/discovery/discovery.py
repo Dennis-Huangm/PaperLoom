@@ -9,8 +9,9 @@ import time
 import httpx
 
 from ..papers.models import Paper
-from ..papers.paper_data import PaperResolver, alpha_enabled, base_id, merge_candidate, with_sources
+from ..papers.paper_data import PaperResolver, alpha_enabled, base_id, is_base_arxiv_id, merge_candidate, with_sources
 from ..runtime.jobs.task_runtime import task_subprogress
+from ..utils import normalize_space
 from .arxiv_client import ArxivUnavailable
 from .recent_interest import RecentInterest
 
@@ -136,6 +137,47 @@ class DiscoveryService:
             raise DiscoveryError("所选检索来源均不可用，请查看来源状态后重试", result)
         return result
 
+    def _discover_alpha(self, *, keywords, question, cutoff, limit, excluded_ids, arxiv_unavailable):
+        titles: list[str] = []
+        papers = self.alphaxiv.discover(
+            keywords=keywords, question=question, published_after=cutoff.isoformat(), limit=limit,
+            difficulty=self.config.alphaxiv_difficulty, excluded_ids=excluded_ids, native_titles=titles,
+        )
+        state = {"status": "ok", "count": len(papers)}
+        limit = max(1, min(15, limit))
+        if not titles or len(papers) >= limit:
+            return papers, state
+
+        # A handle may refer to a paper published only on alphaXiv. Never invent an arXiv URL.
+        titles = titles[:15]
+        if arxiv_unavailable:
+            state.update(status="partial", error="arXiv 暂时不可用，未能按标题核实 alphaXiv 候选")
+            return papers, state
+        try:
+            candidates = self.arxiv.find_by_titles(titles)
+        except Exception as exc:
+            # Keep standard IDs usable even if the supplemental feed is malformed.
+            detail = f"（{exc}）" if isinstance(exc, ArxivUnavailable) else ""
+            state.update(status="partial", error=f"按标题查询 arXiv 失败{detail}，已保留有 arXiv 编号的候选")
+            return papers, state
+
+        seen = excluded_ids | {p.arxiv_id for p in papers}
+        matched = 0
+        for title in titles:
+            matches = {p.arxiv_id: p for p in candidates if is_base_arxiv_id(p.arxiv_id)
+                       and normalize_space(p.title).casefold() == title.casefold()}
+            if len(matches) != 1:
+                continue
+            matched += 1
+            paper = next(iter(matches.values()))
+            if (paper.arxiv_id in seen or len(papers) >= limit
+                    or (paper.published and paper.published.date() < cutoff)):
+                continue
+            papers.append(paper)
+            seen.add(paper.arxiv_id)
+        state.update(count=len(papers), title_matched=matched, title_unmatched=len(titles) - matched)
+        return papers, state
+
     def _discover_recent(self, excluded_ids: set[str] | None = None, *, recent_interest: RecentInterest | None = None) -> DiscoveryResult:
         config = self.config
         if config.provider not in {"auto", "arxiv", "hybrid"}:
@@ -205,23 +247,18 @@ class DiscoveryService:
             task_subprogress("正在检索 alphaXiv 候选论文…", 52)
             started = time.monotonic()
             try:
-                alpha_papers = self.alphaxiv.discover(
+                alpha_papers, result.sources["alphaxiv"] = self._discover_alpha(
                     keywords=config.positive_keywords + config.arxiv_query_terms,
                     question=(f"研究主题：{config.interest_description}。关键词：{', '.join(config.positive_keywords)}。"
                               f"降低优先级：{', '.join(config.negative_keywords)}。种子论文：{', '.join(config.seed_papers)}。"),
-                    published_after=cutoff.isoformat(),
+                    cutoff=cutoff,
                     limit=config.alphaxiv_max_candidates,
-                    difficulty=config.alphaxiv_difficulty,
+                    arxiv_unavailable=arxiv_unavailable,
                     excluded_ids=excluded_ids,
                 )
-                result.sources["alphaxiv"] = {"status": "ok", "count": len(alpha_papers)}
             except Exception as exc:
                 result.sources["alphaxiv"] = {"status": "failed", "error": str(exc), "count": 0}
             result.sources["alphaxiv"]["seconds"] = round(time.monotonic() - started, 3)
-        if arxiv_error and result.sources["alphaxiv"]["status"] != "ok":
-            detail = result.sources["alphaxiv"].get("error", "未启用")
-            raise DiscoveryError(f"arXiv API 不可用：{arxiv_error}；alphaXiv：{detail}", result) from arxiv_error
-
         batches = [(arxiv_papers, "arxiv", "base"), (alpha_papers, "alphaxiv", "base")]
         # Independent supplemental calls preserve the full original retrieval pool.
         # Do not immediately retry a provider that has exhausted its base request.
@@ -239,23 +276,26 @@ class DiscoveryService:
                 result.sources["arxiv_recent"]["seconds"] = round(time.monotonic() - started, 3)
             else:
                 result.sources["arxiv_recent"] = {"status": "skipped", "count": 0}
-            if use_alpha and result.sources["alphaxiv"]["status"] == "ok":
+            if use_alpha and result.sources["alphaxiv"]["status"] in {"ok", "partial"}:
                 task_subprogress("正在按近期关注点定向检索 alphaXiv…", 73)
                 started = time.monotonic()
                 try:
-                    extra = self.alphaxiv.discover(
+                    extra, result.sources["alphaxiv_recent"] = self._discover_alpha(
                         keywords=interest.query_terms,
                         question=f"基础研究方向：{config.interest_description}。"
                                  f"重点关键词：{', '.join(config.positive_keywords)}。"
                                  f"降低优先级：{', '.join(config.negative_keywords)}。" + interest.prompt(),
-                        published_after=cutoff.isoformat(), limit=min(5, config.alphaxiv_max_candidates),
-                        difficulty=config.alphaxiv_difficulty, excluded_ids=excluded_ids,
+                        cutoff=cutoff, limit=min(5, config.alphaxiv_max_candidates),
+                        arxiv_unavailable=arxiv_unavailable, excluded_ids=excluded_ids,
                     )
                     batches.append((extra, "alphaxiv", "recent"))
-                    result.sources["alphaxiv_recent"] = {"status": "ok", "count": len(extra)}
                 except Exception as exc:
                     result.sources["alphaxiv_recent"] = {"status": "failed", "error": str(exc), "count": 0}
                 result.sources["alphaxiv_recent"]["seconds"] = round(time.monotonic() - started, 3)
+
+        if arxiv_error and not any(batch for batch, _, _ in batches) and result.sources["alphaxiv"]["status"] != "ok":
+            detail = result.sources["alphaxiv"].get("error", "未启用")
+            raise DiscoveryError(f"arXiv API 不可用：{arxiv_error}；alphaXiv：{detail}", result) from arxiv_error
 
         merged: dict[str, Paper] = {}
         for batch, source, route in batches:
@@ -263,12 +303,12 @@ class DiscoveryService:
                 aid = base_id(paper.arxiv_id)
                 previous = merged.get(aid)
                 metadata = paper
-                if previous is None and source == "alphaxiv":
+                if previous is None and source == "alphaxiv" and paper.metadata_status != "complete":
                     metadata = self.resolver.cached(aid, fresh_only=not arxiv_unavailable) or paper
                 candidate = replace(metadata, arxiv_id=aid, discovery_sources=[source],
                                     discovery_routes=list(dict.fromkeys([*paper.discovery_routes, route])))
                 merged[aid] = merge_candidate(previous, candidate) if previous else candidate
-                if source == "arxiv":
+                if paper.metadata_source == "arxiv" and paper.metadata_status == "complete":
                     self.resolver.remember(merged[aid])
 
         result.merged_count = len(merged)

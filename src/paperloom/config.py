@@ -27,7 +27,7 @@ class DiscoveryConfig:
     alphaxiv_max_candidates: int = 15
     alphaxiv_minimum_concept_groups: int = 1
     interest_description: str = ""
-    lookback_days: int = 2
+    lookback_days: int = 365
     max_candidates: int = 300
     prefilter_count: int = 48
     recommendation_count: int = 5

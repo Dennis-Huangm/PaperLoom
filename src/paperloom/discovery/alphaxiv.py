@@ -9,7 +9,7 @@ import httpx
 
 from .. import __version__
 from ..papers.models import Author, Paper
-from ..papers.paper_data import ARXIV_ID_SEARCH_RE as ARXIV_ID_RE
+from ..papers.paper_data import base_id, is_arxiv_id, requested_version
 from ..utils import extract_json_object, normalize_space
 
 
@@ -62,6 +62,7 @@ class AlphaXivClient:
         limit: int = 15,
         difficulty: int = 5,
         excluded_ids: set[str] | None = None,
+        native_titles: list[str] | None = None,
     ) -> list[Paper]:
         if not self.enabled:
             raise AlphaXivUnavailable(
@@ -82,9 +83,12 @@ class AlphaXivClient:
             "prioritize": "default",
         }
         payload = self._call_tool("discover_papers", arguments)
-        normalized = self._normalize_papers(payload)
-        if isinstance(payload, dict) and payload.get("text") and not normalized:
+        titles: list[str] = []
+        normalized = self._normalize_papers(payload, titles)
+        if isinstance(payload, dict) and payload.get("text") and not normalized and not titles:
             raise AlphaXivError("alphaXiv 返回的候选格式无法识别，未将解析失败当作空检索结果")
+        if native_titles is not None:
+            native_titles.extend(dict.fromkeys(titles))
         cutoff = self._date(published_after)
         papers = [
             paper
@@ -170,7 +174,8 @@ class AlphaXivClient:
             raise AlphaXivError("alphaXiv 返回了空的 MCP 事件流")
         return events[-1]
 
-    def _call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    def initialize(self) -> str:
+        """Negotiate the MCP session without spending a search request."""
         initialize, session_id = self._rpc(
             {
                 "jsonrpc": "2.0",
@@ -191,6 +196,10 @@ class AlphaXivClient:
         if (initialize.get("result") or {}).get("protocolVersion") != "2025-03-26":
             raise AlphaXivError("alphaXiv 协商了不支持的 MCP 协议版本")
         self._rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, session_id)
+        return session_id
+
+    def _call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        session_id = self.initialize()
         response, _session_id = self._rpc(
             {
                 "jsonrpc": "2.0",
@@ -218,6 +227,12 @@ class AlphaXivClient:
                     return {"text": text}
         return result
 
+    def check_discovery_tool(self) -> bool:
+        session = self.initialize()
+        response, _ = self._rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session)
+        tools = (response.get("result") or {}).get("tools", [])
+        return not response.get("error") and any(tool.get("name") == "discover_papers" for tool in tools)
+
     @staticmethod
     def _error_text(error: Any) -> str:
         if isinstance(error, dict):
@@ -243,7 +258,7 @@ class AlphaXivClient:
         return (result or ["AI", "multimodal", "agent"])[:4]
 
     @classmethod
-    def _normalize_papers(cls, payload: Any) -> list[Paper]:
+    def _normalize_papers(cls, payload: Any, native_titles: list[str] | None = None) -> list[Paper]:
         if isinstance(payload, dict) and payload.get("text"):
             records = cls._records_from_text(str(payload["text"]))
         else:
@@ -255,12 +270,25 @@ class AlphaXivClient:
         for record in records:
             if not isinstance(record, dict):
                 continue
-            arxiv_id = cls._extract_id(record)
-            if not arxiv_id or arxiv_id in seen:
-                continue
             title = normalize_space(str(record.get("title") or record.get("name") or ""))
             if not title:
                 continue
+            handles = [cls._handle(record.get(key)) for key in ("arxiv_id", "arxivId", "id", "url", "abs_url")]
+            ids = [handle for handle in handles if is_arxiv_id(handle)]
+            if not ids:
+                # alphaXiv-hosted papers can have a YYMM.slug handle and no arXiv ID.
+                handles.append(str(record.get("doi") or "").strip())
+                if native_titles is not None and any(
+                    re.fullmatch(r"\d{4}\.\w[\w.-]*|(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,9}/\S+", handle, re.I)
+                    for handle in handles
+                ):
+                    native_titles.append(title)
+                continue
+            arxiv_id = base_id(ids[0])
+            if arxiv_id in seen:
+                continue
+            versions = (requested_version(i) for i in ids if base_id(i) == arxiv_id)
+            version = next((v for v in versions if v is not None), None)
             published = cls._date(record.get("published") or record.get("publication_date"))
             authors = []
             for author in record.get("authors") or record.get("contributors") or []:
@@ -285,7 +313,7 @@ class AlphaXivClient:
                     updated=None,
                     abs_url=f"https://arxiv.org/abs/{arxiv_id}",
                     pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
-                    version=cls._version(record),
+                    version=version,
                     discovery_sources=["alphaxiv"],
                     metadata_source="alphaxiv",
                     metadata_status="partial",
@@ -321,28 +349,16 @@ class AlphaXivClient:
         return records
 
     @staticmethod
-    def _extract_id(record: dict[str, Any]) -> str:
-        candidates = [
-            record.get("arxiv_id"),
-            record.get("arxivId"),
-            record.get("id"),
-            record.get("url"),
-            record.get("abs_url"),
-        ]
-        for value in candidates:
-            match = ARXIV_ID_RE.search(str(value or ""))
-            if match:
-                return re.sub(r"v\d+$", "", match.group(1), flags=re.IGNORECASE)
-        return ""
-
-    @staticmethod
-    def _version(record: dict[str, Any]) -> int | None:
-        for key in ("arxiv_id", "arxivId", "id", "url", "abs_url"):
-            match = ARXIV_ID_RE.search(str(record.get(key) or ""))
-            version = re.search(r"v(\d+)$", match.group(1), re.I) if match else None
-            if version:
-                return int(version.group(1))
-        return None
+    def _handle(value: Any) -> str:
+        # Match the entire identifier, never a numeric prefix or a URL query parameter.
+        raw = str(value or "").strip()
+        match = re.fullmatch(
+            r"https?://(?:www\.|export\.)?(?:arxiv|alphaxiv)\.org/(?:abs|pdf)/([^?#]+)(?:[?#].*)?",
+            raw, re.I,
+        )
+        if match:
+            return match[1].rstrip("/").removesuffix(".pdf")
+        return re.sub(r"^arxiv:\s*", "", raw, flags=re.I)
 
     @staticmethod
     def _date(value: Any) -> datetime | None:

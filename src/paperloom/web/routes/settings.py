@@ -17,6 +17,7 @@ from ...runtime.model_access.model_connection import connection_values, probe_co
 from ...runtime.model_access.model_presets import ModelPresets
 from ...integrations.obsidian import ObsidianExporter, discover_obsidian_vaults
 from ...discovery.conference_scope import scope_from_form
+from ...discovery import network_diagnostics
 from ...runtime.model_access.settings import (
     build_config_update,
     credential_specs,
@@ -78,12 +79,21 @@ def register_routes(
                 service_instance=instance,
                 can_restart=hasattr(app.state, "request_restart"),
                 credentials=credential_specs(current),
+                network_services=[{"key": key, "label": label, **network_diagnostics.timing(key)}
+                                  for key, label in network_diagnostics.SERVICES.items()],
                 model_presets=ModelPresets(config_path).list(current.llm),
                 obsidian_connection=obsidian_connection,
                 obsidian_vaults=discover_obsidian_vaults(),
                 obsidian_open_url=obsidian_open_url,
             ),
         )
+
+    @app.post("/settings/network-check/{service}")
+    def network_check(service: str):
+        if service not in network_diagnostics.SERVICES:
+            raise HTTPException(404, "未知检索服务")
+        return JSONResponse(network_diagnostics.probe(service, current_config()),
+                            headers={"Cache-Control": "no-store"})
 
     @app.post("/settings/config")
     async def update_settings(request: Request):

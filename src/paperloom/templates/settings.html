@@ -37,6 +37,7 @@
     <div class="settings-toolbar">
     <nav class="settings-section-nav" aria-label="配置分区">
       <a href="#credentials" class="active" aria-current="location"><i class="fas fa-key" aria-hidden="true"></i>模型与 API</a>
+      <a href="#network"><i class="fas fa-heartbeat" aria-hidden="true"></i>网络诊断</a>
       <a href="#appearance"><i class="fas fa-text-height" aria-hidden="true"></i>外观</a>
       <a href="#general"><i class="fas fa-cog" aria-hidden="true"></i>常规</a>
       <a href="#discovery"><i class="fas fa-search" aria-hidden="true"></i>检索</a>
@@ -116,6 +117,30 @@
         <div class="section-save"><span>留空保持原值。</span><button class="button secondary" type="submit">{{ save_label }}</button></div>
       </details>
     </form>
+  </section>
+
+  <section class="form-section" id="network" aria-labelledby="network-heading">
+    <header class="settings-card-heading">
+      <div class="settings-card-title">
+        <span class="settings-card-icon"><i class="fas fa-heartbeat" aria-hidden="true"></i></span>
+        <div><h2 id="network-heading">网络诊断</h2><p>使用已保存的配置检测当前网络。仅在点击时联网，不生成推荐。</p></div>
+      </div>
+      <button type="button" class="button secondary" id="network-check-all"><i class="fas fa-play" aria-hidden="true"></i>检测全部</button>
+    </header>
+    <div class="network-grid network-head" aria-hidden="true"><span>服务</span><span>检测结果</span><span>耗时</span><span>最近成功</span><span></span></div>
+    {% for service in network_services %}
+    <div class="network-grid network-row" data-service="{{ service.key }}" data-retry="{{ service.retry_in }}"
+         data-success="{{ service.last_success or '' }}">
+      <strong>{{ service.label }}</strong>
+      <span class="network-result" role="status">未检测</span>
+      <span class="network-time"><span>耗时</span><span data-elapsed>—</span></span>
+      <span class="network-time"><span>最近成功</span><time>—</time></span>
+      <button class="button secondary" type="button" aria-label="检测 {{ service.label }}">检测</button>
+      {% if service.key == "arxiv-api" %}<small data-cache></small>{% endif %}
+    </div>
+    {% endfor %}
+    <p id="network-summary" role="status">可单独检测一项服务。限流后的倒计时表示本机等待时间，到期后可手动复测。</p>
+    <small>arXiv 只发起一次动态检索，超时 45 秒。超过 10 秒后成功会显示“响应较慢”。缓存响应无法确认是否限流。PDF 仅读取文件开头，alphaXiv 只检查连接和工具列表。最近成功时间由本机共用，切换节点后请重新检测。</small>
   </section>
 
   <section class="form-section" id="appearance">

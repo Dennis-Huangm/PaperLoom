@@ -5,16 +5,17 @@ import sys
 import pytest
 
 
-def test_semantic_scholar_serializes_independent_processes(tmp_path):
+@pytest.mark.parametrize("key, minimum", [("semantic-scholar", 1.15), ("arxiv-api", 2.95)])
+def test_serializes_independent_processes(tmp_path, key, minimum):
     barrier = tmp_path / 'start'
     code = '''import sys,time
 from pathlib import Path
 from paperloom.runtime.model_access.rate_limit import shared_rate_limit
 while not Path(sys.argv[1]).exists(): time.sleep(.01)
-with shared_rate_limit("semantic-scholar", 0): print(time.time(), flush=True)
+with shared_rate_limit(sys.argv[2], 0): print(time.time(), flush=True)
 '''
     env = {**os.environ, 'PAPERLOOM_RATE_LIMIT_DIR': str(tmp_path / 'limits')}
-    children = [subprocess.Popen([sys.executable, '-c', code, str(barrier)],
+    children = [subprocess.Popen([sys.executable, '-c', code, str(barrier), key],
                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 for _ in range(2)]
     barrier.touch()
@@ -24,7 +25,7 @@ with shared_rate_limit("semantic-scholar", 0): print(time.time(), flush=True)
             stdout, stderr = child.communicate(timeout=15)
             assert child.returncode == 0, stderr
             times.append(float(stdout.strip()))
-        assert abs(times[0] - times[1]) >= 1.15
+        assert abs(times[0] - times[1]) >= minimum
     finally:
         for child in children:
             if child.poll() is None:

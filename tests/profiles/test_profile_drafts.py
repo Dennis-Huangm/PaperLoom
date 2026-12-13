@@ -137,6 +137,7 @@ def test_regeneration_updates_unedited_model_name(workspace):
 def test_preview_range_is_validated_and_passed_without_editing_daily_config(workspace, monkeypatch):
     client, _, root = workspace
     draft = client.post('/api/profile-drafts', json={'name': 'Range', 'keywords': ['SVG']}).json()
+    assert draft['discovery']['lookback_days'] == 365
     calls = []
     def preview(saved, config, *, references_only=False, lookback_days=90):
         calls.append(lookback_days)

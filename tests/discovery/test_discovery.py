@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from paperloom.config import AppConfig, DiscoveryConfig
+from paperloom.discovery.alphaxiv import AlphaXivClient
 from paperloom.discovery.discovery import DiscoveryService, PaperResolver
 from paperloom.papers.models import Author, Paper
 from paperloom.discovery.pipeline import DailyPipeline
@@ -112,8 +113,94 @@ def test_unknown_dates_can_be_hydrated_but_never_pass_window_unverified(tmp_path
 
 def test_hydrated_dates_are_checked_again(tmp_path):
     s = service(tmp_path, [], [paper(partial=True)])
+    s.config.lookback_days = 2
     s.arxiv.get_many.return_value = [paper(published=datetime.now(timezone.utc) - timedelta(days=30))]
     assert s.discover().rejected_dates == 1
+
+
+def alpha_service(tmp_path, monkeypatch, text):
+    s = service(tmp_path)
+    s.alphaxiv = AlphaXivClient(api_key="test")
+    monkeypatch.setattr(s.alphaxiv, "_call_tool", lambda *_: {"text": text})
+    s.arxiv.find_by_titles = Mock(return_value=[])
+    return s
+
+
+def test_alphaxiv_native_ids_use_unique_arxiv_title_matches(tmp_path, monkeypatch):
+    s = alpha_service(tmp_path, monkeypatch, (
+        "1. [ID=2612.spatial-study] **Spatial Study** (https://www.alphaxiv.org/abs/2612.spatial-study?utm_source=mcp)\n"
+        "2. [ID=2612.other-study] **Other Study**\n"
+        "3. [ID=2612.unmatched] **Unmatched**"
+    ))
+    s.arxiv.find_by_titles.return_value = [
+        paper(title="Spatial  study"), paper("2612.01234", title="Other Study"),
+        paper("2612.01235", title="Other Study"), paper("2612.01236", title="Unmatched sequel"),
+    ]
+    result = s.discover()
+    s.arxiv.find_by_titles.assert_called_once_with(["Spatial Study", "Other Study", "Unmatched"])
+    s.arxiv.get_many.assert_not_called()
+    assert [(p.arxiv_id, p.metadata_source, p.discovery_sources) for p in result.papers] == [
+        ("2609.00001", "arxiv", ["alphaxiv"])]
+    state = result.sources["alphaxiv"]
+    assert (state["status"], state["title_matched"], state["title_unmatched"]) == ("ok", 1, 2)
+
+
+def test_alphaxiv_unmatched_native_id_is_not_a_parse_error(tmp_path, monkeypatch):
+    s = alpha_service(tmp_path, monkeypatch, "1. [ID=2612.1234-study] **Spatial Study**")
+    result = s.discover()
+    assert result.sources["alphaxiv"]["status"] == "ok"
+    assert result.sources["alphaxiv"]["title_unmatched"] == 1
+    assert not result.papers
+    s.arxiv.get_many.assert_not_called()
+
+
+def test_alphaxiv_title_failure_keeps_standard_ids(tmp_path, monkeypatch):
+    s = alpha_service(tmp_path, monkeypatch, "1. [ID=2612.study] **Study**\n2. [ID=2609.00001] **Agent Study**")
+    s.arxiv.find_by_titles.side_effect = TimeoutError()
+    s.arxiv.get_many.return_value = [paper()]
+    result = s.discover()
+    assert result.sources["alphaxiv"]["status"] == "partial"
+    assert "标题" in result.sources["alphaxiv"]["error"]
+    assert [p.arxiv_id for p in result.papers] == ["2609.00001"]
+
+
+def test_alphaxiv_skips_title_requests_during_arxiv_outage(tmp_path, monkeypatch):
+    s = alpha_service(tmp_path, monkeypatch, "1. [ID=2612.study] **Study**")
+    s.arxiv.search.side_effect = TimeoutError()
+    with pytest.raises(RuntimeError) as exc:
+        s.discover()
+    s.arxiv.find_by_titles.assert_not_called()
+    assert "标题" in exc.value.discovery_result.sources["alphaxiv"]["error"]
+
+
+@pytest.mark.parametrize("base_ids", [[], [paper()]])
+def test_partial_alpha_still_uses_recent_interest_during_arxiv_outage(tmp_path, base_ids):
+    from paperloom.discovery.recent_interest import RecentInterest
+    s = service(tmp_path)
+    s.arxiv.search.side_effect = TimeoutError()
+    def discover(**kwargs):
+        if kwargs["keywords"] == ["vision"]:
+            return [paper("2612.00002")]
+        kwargs["native_titles"].append("Study")
+        return base_ids
+    s.alphaxiv.discover.side_effect = discover
+    result = s.discover(recent_interest=RecentInterest(status="ready", query_terms=["vision"]))
+    assert result.sources["alphaxiv"]["status"] == "partial"
+    assert result.sources["alphaxiv_recent"]["count"] == 1
+    assert result.papers[-1].discovery_routes == ["recent"]
+    s.arxiv.search.assert_called_once()
+
+
+def test_alphaxiv_title_matches_respect_history_date_and_limit(tmp_path, monkeypatch):
+    s = alpha_service(tmp_path, monkeypatch, "\n".join(
+        f"{i}. [ID=2612.paper-{i}] **Title {i}**" for i in range(4)))
+    s.config.alphaxiv_max_candidates = 1
+    candidates = [paper(f"2612.0000{i}", title=f"Title {i}") for i in range(4)]
+    candidates[1].published -= timedelta(days=366)
+    s.arxiv.find_by_titles.return_value = candidates
+    result = s.discover(excluded_ids={"2612.00000"})
+    assert [p.arxiv_id for p in result.papers] == ["2612.00002"]
+    assert result.sources["alphaxiv"]["count"] == 1
 
 
 def test_partial_cache_is_repaired_once_then_reused(tmp_path):

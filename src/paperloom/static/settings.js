@@ -1,6 +1,111 @@
 (() => {
 const {scopedFetch, requestJson, readJson, toast} = window.PaperLoom;
 
+const networkAll = document.querySelector('#network-check-all');
+const networkRows = [...document.querySelectorAll('#network [data-service]')];
+const networkSummary = document.querySelector('#network-summary');
+const networkLabels = {
+  ok: '正常', limited: '限流', denied: '访问被拒绝', http_error: '服务异常',
+  unconfigured: '未配置 API Key', busy: '占用中，请稍后重试', invalid: '响应格式异常',
+  timeout: '请求超时', tls: 'TLS 连接失败', network: '网络连接失败',
+  cached: '缓存响应', slow: '响应较慢',
+  state_error: '无法读写限速记录', cooldown: '冷却中', pending: '检测中…',
+  local_error: '检测中断，请刷新重试', idle: '未检测'
+};
+const networkTimers = new Map();
+function networkTone(status) {
+  if (status === 'ok') return 'good';
+  if (['idle','pending','unconfigured'].includes(status)) return '';
+  return ['limited','cooldown','busy','slow','cached'].includes(status) ? 'warn' : 'bad';
+}
+
+function showNetworkResult(row, result) {
+  clearInterval(networkTimers.get(row));
+  const status = result.status;
+  const code = result.http_status ? ' · ' + result.http_status : '';
+  const label = networkLabels[status] + code;
+  const output = row.querySelector('.network-result');
+  const button = row.querySelector('button');
+  row.dataset.tone = networkTone(status);
+  const cacheNote = row.querySelector('[data-cache]');
+  if (cacheNote) {
+    const cache = {hit:'缓存命中 HIT', miss:'未命中 MISS', unknown:'缓存未知'};
+    const age = result.age_seconds == null ? '' : ' · Age ' + result.age_seconds + ' 秒';
+    cacheNote.textContent = result.cache ? cache[result.cache] + age : '';
+  }
+  row.querySelector('[data-elapsed]').textContent = result.elapsed_ms == null ? '—' : result.elapsed_ms + ' ms';
+  if (result.last_success) {
+    const date = new Date(result.last_success * 1000);
+    const time = row.querySelector('time');
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString('zh-CN');
+    time.textContent = date.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
+  }
+  output.textContent = label;
+  button.disabled = networkAll.disabled || status === 'pending';
+  row.dataset.cooling = String(result.retry_in > 0);
+  if (result.retry_in > 0) {
+    const until = Date.now() + result.retry_in * 1000;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      row.dataset.cooling = String(left > 0);
+      button.disabled = networkAll.disabled || left > 0;
+      output.textContent = left ? label + ' · ' + left + ' 秒' :
+        (status === 'limited' ? label + ' · 可复测' : '可重新检测');
+      if (!left) clearInterval(networkTimers.get(row));
+    };
+    networkTimers.set(row, setInterval(tick, 1000));
+    tick();
+  }
+}
+async function runNetworkChecks(rows) {
+  if (networkAll.disabled) return;
+  const ready = rows.filter(row => !row.querySelector('button').disabled);
+  if (!ready.length) {
+    networkSummary.textContent = '服务仍在冷却中，请等待倒计时结束。';
+    return;
+  }
+  networkAll.disabled = true;
+  networkRows.forEach(row => row.querySelector('button').disabled = true);
+  networkSummary.textContent = '正在检测 ' + ready.length + ' 项服务…';
+  try {
+    const results = await Promise.all(ready.map(async row => {
+      showNetworkResult(row, {status:'pending'});
+      let result;
+      try {
+        const timeout = row.dataset.service === 'arxiv-api' ? 55000 : 35000;
+        result = await requestJson('/settings/network-check/' + row.dataset.service,
+          {method:'POST', signal:AbortSignal.timeout(timeout)});
+      } catch {
+        result = {status:'local_error'};
+      }
+      showNetworkResult(row, result);
+      return result;
+    }));
+    const passed = results.filter(item => item.status === 'ok' || item.status === 'slow').length;
+    const api = results[ready.findIndex(row => row.dataset.service === 'arxiv-api')];
+    const guidance = {
+      cached:'arXiv 返回了缓存结果，限流状态未确认。',
+      slow:'动态检索已成功，响应超过 10 秒。',
+      limited:'arXiv 返回 429，请在冷却结束后再试。',
+      timeout:'arXiv 请求超时，尚无法确认是否限流。'
+    };
+    networkSummary.textContent = '本次检测 ' + results.length + ' 项，' + passed + ' 项确认可用。' +
+      (guidance[api?.status] || '') +
+      (rows.length > ready.length ? '已跳过冷却中的服务。' : '') +
+      (results.some(item => item.retry_in) ? '倒计时仅表示本机等待时间。' : '');
+  } finally {
+    networkAll.disabled = false;
+    networkRows.forEach(row => row.querySelector('button').disabled = row.dataset.cooling === 'true');
+  }
+}
+networkRows.forEach(row => {
+  const retry = Number(row.dataset.retry);
+  showNetworkResult(row, {status: retry ? 'cooldown' : 'idle', retry_in:retry, last_success:Number(row.dataset.success)});
+  row.querySelector('button').addEventListener('click', () => runNetworkChecks([row]));
+});
+networkAll?.addEventListener('click', () => runNetworkChecks(networkRows));
+
 const restartButton = document.querySelector('#restart-service');
 restartButton?.addEventListener('click', async () => {
   if (!window.confirm('重启 PaperLoom 服务？运行中的任务会中断，页面恢复后会刷新。请先保存需要保留的设置。')) return;

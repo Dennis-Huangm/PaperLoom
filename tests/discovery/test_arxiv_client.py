@@ -5,8 +5,17 @@ import ssl
 from paperloom.discovery.arxiv_client import ArxivClient, parse_feed
 
 
+@pytest.fixture(autouse=True)
+def isolated_api_timing(tmp_path, monkeypatch):
+    # Mock transports must not change real cooldowns or wait on a running GUI.
+    from paperloom.runtime.model_access import rate_limit
+    monkeypatch.setenv("PAPERLOOM_RATE_LIMIT_DIR", str(tmp_path / "limits"))
+    monkeypatch.setitem(rate_limit._INTERVALS, "arxiv-api", 0.0)
+
+
 ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <totalResults xmlns="http://a9.com/-/spec/opensearch/1.1/">1</totalResults>
   <entry>
     <id>http://arxiv.org/abs/2608.01234v2</id>
     <updated>2026-08-16T01:02:03Z</updated>
@@ -19,6 +28,46 @@ ATOM = """<?xml version="1.0" encoding="UTF-8"?>
     <arxiv:doi>10.0000/example</arxiv:doi>
   </entry>
 </feed>"""
+
+
+def test_title_batch_uses_one_bounded_query_without_raw_search_syntax(monkeypatch):
+    client = ArxivClient()
+    queries = []
+    def respond(url):
+        queries.append(httpx.URL(url).params["search_query"])
+        return httpx.Response(200, request=httpx.Request("GET", url), text=ATOM)
+    monkeypatch.setattr(client, "_get", respond)
+    with client.client:
+        assert not client.find_by_titles(["..."])
+        papers = client.find_by_titles(["A Test Paper", 'Other " OR cat:cs.AI'])
+    assert queries == ['ti:"A Test Paper" OR ti:"Other OR cat cs AI"']
+    assert [p.arxiv_id for p in papers] == ["2608.01234"]
+
+
+@pytest.mark.parametrize("total", ["61", "unknown", ""])
+def test_title_lookup_rejects_incomplete_results(monkeypatch, total):
+    client = ArxivClient()
+    body = ATOM.replace(">1</totalResults>", f">{total}</totalResults>")
+    monkeypatch.setattr(client, "_get", lambda url: httpx.Response(200, request=httpx.Request("GET", url), text=body))
+    with client.client, pytest.raises(ValueError, match="完整"):
+        client.find_by_titles(["A Test Paper"])
+
+
+@pytest.mark.parametrize("headers,body,success", [
+    ({}, ATOM, True),
+    ({"X-Cache": "MISS, HIT"}, ATOM, False),
+    ({"Age": "12"}, ATOM, False),
+    ({}, ATOM.replace(" A Test   Paper ", "Error"), False),
+    ({}, "<feed", False),
+])
+def test_search_success_requires_uncached_valid_atom(headers, body, success):
+    from paperloom.runtime.model_access.rate_limit import service_timing
+    client = ArxivClient(min_interval=0)
+    client.client.close()
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, headers=headers, text=body))) as fake:
+        client.client = fake
+        client._get("https://export.arxiv.org/api/query")
+    assert bool(service_timing("arxiv-api")["last_success"]) is success
 
 
 def test_503_retries_same_revision_with_range(tmp_path, monkeypatch):
