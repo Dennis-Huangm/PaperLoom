@@ -3,8 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const source = fs.readFileSync(path.join(__dirname, '../src/paperloom/static/settings.js'), 'utf8').replace(/\r\n/g, '\n');
-const handler = source.slice(source.indexOf("document.querySelectorAll('.credential-visibility')"), source.indexOf('\n\n', source.indexOf('\n});')));
+const source = fs.readFileSync(path.join(__dirname, '../src/paperloom/static/settings.js'), 'utf8');
 const element = () => ({
   checked: false, disabled: false, value: '', dataset: {}, listeners: {},
   addEventListener(event, callback) { this.listeners[event] = callback; },
@@ -18,11 +17,20 @@ async function check(secret) {
   button.dataset.label = 'LLM API Key';
   button.closest = () => ({querySelector: (selector) => selector === '.credential-value' ? stored : selector.includes('control') ? input : clear});
   let requests = 0;
-  vm.runInNewContext(handler, {
-    document: {querySelectorAll: () => [button]},
+  vm.runInNewContext(source, {
+    document: {
+      querySelector: () => null,
+      querySelectorAll: selector => selector === '.credential-visibility' ? [button] : [],
+    },
     FormData: class { set() {} },
-    scopedFetch: async () => { requests++; return {ok: true, json: async () => ({value: secret})}; },
-    toast: (message) => { throw new Error(message); },
+    window: {
+      addEventListener() {},
+      PaperLoom: {
+        scopedFetch: async () => { requests++; return {ok: true, json: async () => ({value: secret})}; },
+        readJson: response => response.json(),
+        toast: (message) => { throw new Error(message); },
+      },
+    },
   });
   await button.listeners.click();
   assert.equal(input.value, secret);
