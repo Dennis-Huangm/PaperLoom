@@ -244,6 +244,16 @@ def pipeline(tmp_path, profile="test"):
     return p
 
 
+def test_metadata_progress_preserves_full_title_and_position(tmp_path, monkeypatch):
+    progress = Mock()
+    monkeypatch.setattr("paperloom.discovery.pipeline.task_progress", progress)
+    title = "A Long Paper Title About Learning Spatial Relationships in Multi-View Vision Models"
+    selected = [paper(f"2612.{i:05}") for i in range(20)]
+    selected[14].title = title
+    pipeline(tmp_path)._verify_selected(selected, demo=True)
+    assert progress.call_args_list[14].args == (f"正在核验元数据（15/20）：{title}", 76)
+
+
 def test_history_filtered_before_prefilter_and_force_reincludes_it(tmp_path):
     p = pipeline(tmp_path)
     p.config.discovery.prefilter_count = 2

@@ -332,7 +332,7 @@ class DailyPipeline:
         total = len(selected)
         for index, paper in enumerate(selected, start=1):
             task_progress(
-                f"正在核验元数据（{index}/{total}）：{paper.title[:36]}",
+                f"正在核验元数据（{index}/{total}）：{paper.title}",
                 70 + round(9 * (index - 1) / max(total, 1)),
             )
             if demo:
