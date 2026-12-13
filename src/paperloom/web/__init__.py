@@ -40,6 +40,7 @@ from .routes import (
 from .. import __version__
 from ..discovery.abstracts import localize_abstracts
 from ..discovery.arxiv_client import ArxivClient
+from ..profiles.profile_plan import BRANCH_LABELS
 from ..reports.render import summary_html
 from ..reports.summary_cleaning import clean_summary_text
 from ..config import AppConfig, load_config
@@ -91,6 +92,10 @@ def create_app(config_path: Path | str) -> FastAPI:
         return hashlib.sha256(asset_path.read_bytes()).hexdigest()[:16]
 
     templates.env.globals["asset_version"] = asset_version
+    templates.env.globals["discovery_source_names"] = {
+        **{f"arxiv:{key}": label for key, label in BRANCH_LABELS.items()},
+        "arxiv": "arXiv 合计（去重前）", "alphaxiv": "alphaXiv 补充来源",
+    }
     templates.env.globals.update(conference_choices=CONFERENCES, discovery_modes=MODES,
                                  conference_current_year=datetime.now().year)
     templates.env.filters["config_dict"] = asdict

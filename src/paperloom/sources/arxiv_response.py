@@ -22,6 +22,14 @@ def cache_info(headers: httpx.Headers) -> dict:
     return {"cache": cache, "age_seconds": seconds}
 
 
+def valid_feed(feed: ET.Element) -> bool:
+    return feed.tag == ATOM + "feed" and all(
+        "/api/errors" not in entry.findtext(ATOM + "id", "")
+        and (entry.findtext(ATOM + "title", "").strip() != "Error" or "/abs/" in entry.findtext(ATOM + "id", ""))
+        for entry in feed.findall(ATOM + "entry")
+    )
+
+
 def feed_status(response: httpx.Response) -> str:
     if response.status_code != 200:
         return "invalid"
@@ -29,11 +37,7 @@ def feed_status(response: httpx.Response) -> str:
         feed = ET.fromstring(response.content)
     except (ET.ParseError, ValueError, LookupError):
         return "invalid"
-    if feed.tag != ATOM + "feed" or any(
-        "/api/errors" in entry.findtext(ATOM + "id", "")
-        or entry.findtext(ATOM + "title", "").strip() == "Error"
-        for entry in feed.findall(ATOM + "entry")
-    ):
+    if not valid_feed(feed):
         return "invalid"
     cache = cache_info(response.headers)
     return "cached" if cache["cache"] == "hit" or cache["age_seconds"] else "ok"

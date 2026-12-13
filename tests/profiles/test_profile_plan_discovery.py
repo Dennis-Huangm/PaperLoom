@@ -1,5 +1,7 @@
-from datetime import datetime, timezone
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 import pytest
 import httpx
 
@@ -33,6 +35,81 @@ def test_structured_queries_reserve_core_budget_and_merge_sources(tmp_path):
     assert result.sources["arxiv:core"]["limit"] == 5
 
 
+def sparse_plan():
+    groups = [["3D synthetic data", "synthetic 3D spatial VQA"], ["spatial reasoning"]]
+    topics = [*groups[0], *groups[1], "3D", "synthetic"]
+    conditions = [{"kind": "topic", "confirmed": True, "aliases": [t]} for t in topics]
+    conditions.extend([
+        {"kind": "topic", "confirmed": False, "aliases": ["spatial VQA"]},
+        {"kind": "exclude", "confirmed": True, "aliases": ["data"]},
+    ])
+    return DiscoveryConfig(provider="arxiv", arxiv_categories=["cs.RO"], lookback_days=365,
+                           max_candidates=12, prefilter_count=2,
+                           search_plan={"version": 2, "conditions": conditions, "branches": [
+                               {"id": "core", "groups": groups},
+                               {"id": "context", "groups": [["spatial reasoning"], ["ScanNet"]]},
+                           ]})
+
+
+def test_empty_branches_expand_confirmed_phrases_without_model_or_profile_edits(tmp_path):
+    cfg = sparse_plan()
+    before = deepcopy(cfg)
+    search = Mock(side_effect=[[], [], [paper(), paper("2609.00002")]])
+    result = DiscoveryService(cfg, SimpleNamespace(search=search), None, tmp_path).discover()
+    assert len(result.papers) == 2 and cfg == before
+    assert search.call_count == 3
+    assert all(c.args[:2] == (["cs.RO"], 365) for c in search.call_args_list)
+    first, second = search.call_args.kwargs["query_groups"]
+    assert set(first) == {"3D synthetic data", "synthetic 3D spatial VQA", "3D", "synthetic"}
+    assert second == ["spatial reasoning"]
+    assert result.sources["arxiv:expand"]["added"] == 2
+    assert result.sources["arxiv:core"]["count"] == 0
+    assert result.papers[0].discovery_routes == ["base", "base:expand"]
+
+
+def test_relax_after_duplicates_exclusions_and_invalid_dates_respects_remaining_budget(tmp_path):
+    cfg = sparse_plan()
+    cfg.max_candidates = 6
+    stale = paper("2609.00003")
+    stale.published -= timedelta(days=370)
+    search = Mock(side_effect=[[paper(), stale], [paper()], [paper("2609.00002")], [paper("2609.00004")]])
+    result = DiscoveryService(cfg, SimpleNamespace(search=search), None, tmp_path).discover({"2609.00001v2"})
+    assert search.call_count == 4
+    assert search.call_args.kwargs["query_groups"] == [["spatial reasoning"]]
+    assert search.call_args.args[2] == 2
+    assert result.sources["arxiv:relax"]["added"] == 1
+    assert result.sources["arxiv"]["count"] <= cfg.max_candidates
+    assert result.rejected_dates == 1
+
+
+@pytest.mark.parametrize("reason", ["enough", "manual", "budget", "outage"])
+def test_arxiv_does_not_widen_unnecessarily(tmp_path, reason):
+    cfg = sparse_plan()
+    responses = [[paper()], []]
+    if reason == "manual":
+        cfg.search_plan["branches_user_edited"] = True
+    if reason == "budget":
+        cfg.max_candidates = 2
+        responses[1] = [paper()]
+    if reason == "enough":
+        responses[1] = [paper("2609.00002")]
+    if reason == "outage":
+        responses[1] = TimeoutError()
+    search = Mock(side_effect=responses)
+    result = DiscoveryService(cfg, SimpleNamespace(search=search), None, tmp_path).discover()
+    assert search.call_count == 2 and result.papers
+
+
+def test_failed_expansion_retains_base_results_and_stops_on_transport_failure(tmp_path):
+    cfg = sparse_plan()
+    search = Mock(side_effect=[[paper()], [], TimeoutError("unavailable")])
+    result = DiscoveryService(cfg, SimpleNamespace(search=search), None, tmp_path).discover()
+    assert search.call_count == 3
+    assert result.sources["arxiv:expand"]["status"] == "failed"
+    assert result.sources["arxiv"]["status"] == "partial"
+    assert len(result.papers) == 1
+
+
 @pytest.mark.parametrize("budget, expected", [(1, [1]), (2, [1, 1]), (3, [2, 1])])
 def test_small_budgets_never_issue_zero_limit_requests(tmp_path, budget, expected):
     limits = []
@@ -43,6 +120,47 @@ def test_small_budgets_never_issue_zero_limit_requests(tmp_path, budget, expecte
     cfg = DiscoveryConfig(provider="arxiv", max_candidates=budget, search_plan={"version": 2, "branches": branches})
     DiscoveryService(cfg, SimpleNamespace(search=search), SimpleNamespace(enabled=False), tmp_path).discover()
     assert limits == expected
+
+
+@pytest.mark.parametrize("body", [
+    "<html>access denied</html>",
+    "<feed",
+    '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Error</title></entry></feed>',
+    '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Missing dates</title></entry></feed>',
+])
+def test_arxiv_malformed_responses_are_not_confirmed_misses(tmp_path, monkeypatch, body):
+    from paperloom.discovery.arxiv_client import ArxivClient
+    from paperloom.discovery.discovery import DiscoveryError
+
+    client = ArxivClient()
+    query = Mock(return_value=httpx.Response(200, request=httpx.Request("GET", "https://export.arxiv.org"), text=body))
+    monkeypatch.setattr(client, "_get", query)
+    with client.client, pytest.raises(DiscoveryError) as failure:
+        DiscoveryService(sparse_plan(), client, None, tmp_path).discover()
+    assert query.call_count == 1
+    assert failure.value.discovery_result.sources["arxiv:context"]["status"] == "skipped"
+
+
+def test_recall_never_repeats_existing_branch_or_uses_raw_syntax():
+    from paperloom.profiles.profile_plan import recall_branches
+    plan = sparse_plan().search_plan
+    plan["branches"][1]["groups"] = [["spatial reasoning"]]
+    plan["conditions"].append({"kind": "topic", "confirmed": True, "aliases": ["cat:cs.AI"]})
+    assert [branch["id"] for branch in recall_branches(plan)] == ["expand"]
+    plan["branches"][0]["groups"] = [["spatial reasoning"]]
+    assert recall_branches(plan) == []
+
+
+def test_recall_uses_confirmed_aliases_without_weakening_the_anchor():
+    from paperloom.profiles.profile_plan import recall_branches
+    plan = sparse_plan().search_plan
+    plan["branches"][0]["groups"][0].append("synthetic scene generation with robots")
+    plan["conditions"].append({"kind": "topic", "confirmed": True, "aliases": ["scene generation with robots"]})
+    plan["conditions"][0]["aliases"].extend(["simulated scenes", "reasoning", "cat:cs.AI"])
+    first, anchor = recall_branches(plan)[0]["groups"]
+    assert "simulated scenes" in first
+    assert "reasoning" not in first and "cat:cs.AI" not in first and "scene generation with robots" not in first
+    assert anchor == ["spatial reasoning"]
 
 
 def test_arxiv_compiles_grouped_literals_and_rejects_raw_query_syntax():

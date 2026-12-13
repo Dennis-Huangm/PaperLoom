@@ -57,7 +57,8 @@ def test_title_lookup_rejects_incomplete_results(monkeypatch, total):
     ({}, ATOM, True),
     ({"X-Cache": "MISS, HIT"}, ATOM, False),
     ({"Age": "12"}, ATOM, False),
-    ({}, ATOM.replace(" A Test   Paper ", "Error"), False),
+    ({}, ATOM.replace(" A Test   Paper ", "Error"), True),
+    ({}, ATOM.replace(" A Test   Paper ", "Error").replace("/abs/", "/api/errors/"), False),
     ({}, "<feed", False),
 ])
 def test_search_success_requires_uncached_valid_atom(headers, body, success):

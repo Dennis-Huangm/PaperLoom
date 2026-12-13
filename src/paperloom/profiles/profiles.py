@@ -473,6 +473,23 @@ class ProfileGenerator:
             draft["diagnostics"].append("模型未启用：使用用户主题线索建立基础草稿；仅有参考资料时需要补全主题。")
         return draft
 
+    def check_core(self, draft):
+        """Check restrictive generated queries once, independently of the full preview."""
+        scope = draft["discovery"]
+        if draft["status"] != "ready" or scope.get("mode") == "conference":
+            return
+        groups = next((b["groups"] for b in draft["plan"]["branches"] if b["id"] == "core"), [])
+        if not groups or (len(groups) == 1 and any(len(t.split()) <= 2 for t in groups[0])):
+            return
+        try:
+            papers = self.clients.arxiv.search(scope["arxiv_categories"], scope["lookback_days"], 1,
+                                               query_groups=groups, quick_check=True)
+            status = "matched" if papers else "empty"
+        except Exception:
+            # A busy or unavailable provider must not block saving the draft.
+            status = "unverified"
+        draft["core_check"] = {"revision": draft["revision"], "status": status}
+
     def _reference_paper(self, arxiv_id: str):
         return PaperResolver(self.config.discovery, self.clients.arxiv, self.clients.alphaxiv).resolve(arxiv_id)
 
@@ -536,6 +553,9 @@ class ProfileGenerator:
 basis 必须是单个字符串，逐字使用 input 或参考论文中提供的编号，不添加说明、不合并多个编号、不推测版本。
 别名使用上下文明确的英文表达，可包括受控单复数和缩写。
 最多三条检索分支：core、context、adjacent；组内 OR、组间 AND，所有分支包含核心主题锚点。
+arXiv 会按完整短语匹配。core 优先用一到两个概念组，每组至少给出一个文献中常见的短表达，
+并把常用缩写、短别名列入对应 topic 的 aliases。不要把研究目标拼成长句或要求所有方法、场景和数据集同时出现。
+具体数据集、训练方法和评测场景可放入 context 或 adjacent，必要条件留给后续筛选核验。
 每条分支至少有一个独立的组，该组所有短语均须逐字出自 topic 条件的 aliases 或 positive_keywords，不可仅在组内混入一个主题词。
 不要把 LLM、AI、deep learning 单独作为宽泛检索词，不要生成查询语法或数值门槛。""",
             json_mode=True,

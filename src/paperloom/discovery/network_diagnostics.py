@@ -13,7 +13,7 @@ import httpx
 from .. import __version__
 from ..config import AppConfig
 from ..runtime.model_access.rate_limit import (
-    ServiceBusy, diagnostic_slot, retry_after_seconds, service_timing,
+    ServiceBusy, diagnostic_slot, record_probe_cooldown, service_timing,
 )
 from ..sources.arxiv_response import cache_info, feed_status
 from ..sources.semantic_scholar import SEMANTIC_SCHOLAR_BASE
@@ -118,8 +118,7 @@ def _attempt(key: str, config: AppConfig, state: dict) -> dict:
     code = response.status_code if response is not None and status not in {"network", "timeout", "tls"} else None
     if code == 429:
         status = "limited"
-        delay = retry_after_seconds(response.headers.get("Retry-After", ""))
-        state["cooldown_until"] = time.time() + max(10, delay)
+        record_probe_cooldown(state, response.headers.get("Retry-After", ""))
     elif code in (401, 403):
         status = "denied"
     elif code and code >= 300:

@@ -73,6 +73,22 @@ def test_cooldown_prevents_second_request_and_preserves_success(monkeypatch, tmp
     assert json.loads(path.read_text())["cooldown_until"] > time.time() + 60
 
 
+def test_draft_check_shares_cooldown_and_never_retries():
+    calls = []
+    def limited(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "65"})
+    client = ArxivClient()
+    client.client.close()
+    with httpx.Client(transport=httpx.MockTransport(limited)) as transport:
+        client.client = transport
+        with pytest.raises(httpx.HTTPStatusError):
+            client.search(["cs.RO"], 365, 1, query_groups=[["world model"]], quick_check=True)
+        assert len(calls) == 1
+        assert network.probe("arxiv-api", AppConfig())["status"] == "cooldown"
+        assert network.timing("arxiv-api")["retry_in"] >= 64
+
+
 def test_normal_arxiv_request_cools_down_diagnostics(monkeypatch):
     client = ArxivClient(max_retries=0)
     client.client.close()

@@ -124,6 +124,67 @@ def test_pipeline_audit_preserves_filtered_papers_and_independent_runs(tmp_path,
     assert {r["reason"] for i in audit["items"] for r in i["reasons"]} == {"已排除此论文", "超出预筛数量"}
 
 
+@pytest.mark.parametrize("outage", [True, False])
+def test_arxiv_audit_keeps_failed_queries_and_counts_only_unblocked_matches(tmp_path, outage):
+    from paperloom.discovery.discovery import DiscoveryError
+
+    config = AppConfig(output_dir=str(tmp_path), profile_id="a")
+    config.discovery.provider = "arxiv"
+    config.discovery.prefilter_count = 1
+    config.discovery.search_plan = {"version": 2, "conditions": [
+        {"kind": "topic", "aliases": ["medical segmentation"], "confirmed": True}],
+        "branches": [{"id": "core", "groups": [["medical segmentation"], ["clinical trials"]]}]}
+    original = paper()
+    FeedbackStore(tmp_path, "a").set(original.to_dict(), "not_relevant", scope="paper")
+    def search(*args, query_groups):
+        if outage:
+            raise TimeoutError("private-provider-detail")
+        return [original] if len(query_groups) == 2 else [paper("2407.05601")]
+    clients = SimpleNamespace(arxiv=SimpleNamespace(search=search), alphaxiv=None, llm=SimpleNamespace(enabled=False))
+    pipeline = DailyPipeline(config, tmp_path, clients=clients)
+    if outage:
+        with pytest.raises(DiscoveryError):
+            pipeline._rank_candidates(tmp_path, False)
+    else:
+        candidates = pipeline._rank_candidates(tmp_path, False)
+        assert [p.arxiv_id for p in candidates] == ["2407.05601"]
+        pipeline._save_selection_audit(tmp_path, candidates, candidates)
+    audit = read_json(next(tmp_path.glob("selection-a-*.json")))
+    queries = audit["arxiv_queries"]
+    if outage:
+        assert list(queries) == ["arxiv:core"] and queries["arxiv:core"]["status"] == "failed"
+        assert "private-provider-detail" not in str(queries)
+    else:
+        assert queries["arxiv:core"]["added"] == 0 and queries["arxiv:relax"]["added"] == 1
+        assert any(i["paper"]["arxiv_id"] == original.arxiv_id and i["reasons"] for i in audit["items"])
+
+
+def test_feedback_explains_base_queries_even_without_llm(tmp_path):
+    from paperloom.config import load_config
+    from paperloom.discovery.discovery import DiscoveryResult
+
+    config = tmp_path / "config.yaml"
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
+    app = create_app(config)
+    pipeline = DailyPipeline(load_config(config), tmp_path, clients=SimpleNamespace())
+    pipeline._discovery_result = DiscoveryResult(sources={
+        "arxiv:core": {"status": "ok", "count": 0, "added": 0, "groups": [["3D synthetic data"]]},
+        "arxiv:relax": {"status": "failed", "error": "HTTP 429", "groups": [["spatial reasoning"]]},
+        "arxiv:expand": {"status": "ok", "count": 3, "added": 2,
+                         "groups": [["3D", "synthetic"], ["spatial reasoning"]]},
+        "arxiv": {"status": "ok", "count": 3},
+    })
+    directory = tmp_path / "run/2026-09-24"
+    directory.mkdir(parents=True, exist_ok=True)
+    pipeline._save_selection_audit(directory, [], [])
+    with TestClient(app) as client:
+        page = client.get("/feedback").text
+        assert "查看 arXiv 基础检索" in page and "扩展主题短语" in page
+        assert "取回 3 篇，新增 2 篇" in page
+        assert "请求失败（HTTP 429）" in page
+        assert "(3D OR synthetic) AND (spatial reasoning)" in page
+
+
 def test_feedback_ui_api_scope_undo_and_readonly_history(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     config.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")

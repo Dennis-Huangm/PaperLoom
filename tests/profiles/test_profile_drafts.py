@@ -368,6 +368,36 @@ def test_new_direction_uses_application_ranking_defaults(workspace):
     assert draft["ranking"] == asdict(RankingConfig())
 
 
+@pytest.mark.parametrize("status, label", [
+    ("empty", "原始核心查询未命中论文"),
+    ("matched", "核心查询至少命中 1 篇论文"),
+    ("unverified", "暂未能验证 arXiv 核心查询"),
+])
+def test_draft_checks_restrictive_core_once_and_hides_stale_status(workspace, monkeypatch, status, label):
+    client, model, _ = workspace
+    groups = [["world model"], ["robot planning"]]
+    model.chat = lambda *a, **kw: json.dumps({"positive_keywords": ["world model"],
+        "branches": [{"id": "core", "groups": groups}]})
+    calls = []
+
+    def search(self, categories, days, limit, **kwargs):
+        calls.append((days, limit, kwargs))
+        if status == "unverified":
+            raise TimeoutError()
+        return [paper()] if status == "matched" else []
+
+    monkeypatch.setattr("paperloom.discovery.arxiv_client.ArxivClient.search", search)
+    draft = client.post("/api/profile-drafts", json={"name": "Robots", "keywords": ["world model"]}).json()
+    assert draft["status"] == "ready" and "preview" not in draft
+    assert draft["core_check"]["status"] == status
+    assert calls == [(365, 1, {"query_groups": groups, "quick_check": True})]
+    url = f'/profiles/drafts/{draft["id"]}'
+    assert label in client.get(url).text
+    assert client.post(f'/api/profile-drafts/{draft["id"]}/edit',
+                       json={"revision": 1, "name": "Updated"}).status_code == 200
+    assert label not in client.get(url).text
+
+
 def test_preference_edit_and_regeneration_keep_valid_query_branches(workspace):
     client, model, _ = workspace
     reply = {"positive_keywords": ["world model"], "branches": [

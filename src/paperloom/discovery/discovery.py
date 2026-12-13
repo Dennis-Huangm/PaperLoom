@@ -51,12 +51,29 @@ def _source_unavailable(exc):
     return isinstance(exc, (ArxivUnavailable, httpx.TransportError, ConnectionError, TimeoutError))
 
 
+def _branch_error(exc):
+    """Keep URLs, headers and provider response bodies out of the audit."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, ArxivUnavailable):
+        return str(exc)
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "请求超时"
+    return type(exc).__name__
+
+
 def eligible_publications(config, paper):
     return [pub for pub in paper.conference_publications
             if pub.get("conference") in config.conferences and pub.get("paper_type") in {"long", "main"}
             and type(pub.get("year")) is int
             and config.conference_year_from <= pub["year"] <= config.conference_year_to
             and pub.get("evidence_url") and pub.get("association_evidence")]
+
+
+def _date_and_category_match(paper, categories, cutoff, today):
+    dated = bool(paper.published and cutoff <= paper.published.date() <= today)
+    matches_category = not categories or bool(categories.intersection([paper.primary_category, *paper.categories]))
+    return dated, matches_category
 
 
 def admit_candidates(config, result, papers, today):
@@ -66,8 +83,7 @@ def admit_candidates(config, result, papers, today):
     result.papers, result.leads = [], []
     result.rejected_dates = result.rejected_categories = 0
     for paper in papers:
-        dated = bool(paper.published and cutoff <= paper.published.date() <= today)
-        matches_category = not categories or bool(categories.intersection([paper.primary_category, *paper.categories]))
+        dated, matches_category = _date_and_category_match(paper, categories, cutoff, today)
         recent = config.mode != "conference" and dated and matches_category
         publications = eligible_publications(config, paper) if config.mode != "latest" else []
         if not recent and not publications:
@@ -91,8 +107,9 @@ class DiscoveryService:
     """Coordinate independent discovery sources and hydrate their merged candidates."""
 
     def __init__(self, config, arxiv, alphaxiv, output_root: Path | None = None, *,
-                 conferences=None, refresh_conferences=False, conference_cache_root: Path | None = None):
+                 conferences=None, refresh_conferences=False, conference_cache_root: Path | None = None, blocked=None):
         self.config, self.arxiv, self.alphaxiv = config, arxiv, alphaxiv
+        self.blocked = blocked
         self.conferences = conferences
         # Drafts share the directory/association budget without publishing paper metadata.
         self.conference_cache_root = conference_cache_root or output_root
@@ -178,6 +195,66 @@ class DiscoveryService:
         state.update(count=len(papers), title_matched=matched, title_unmatched=len(titles) - matched)
         return papers, state
 
+    def _search_branches(self, result, papers, excluded_ids, cutoff, today):
+        from ..profiles.profile_plan import branch_budgets, recall_branches
+
+        config = self.config
+        branches = branch_budgets(config.search_plan.get("branches", []), config.max_candidates)
+        if not branches:
+            raise ValueError("检索计划缺少主题查询分支")
+        categories = set(config.arxiv_categories)
+        usable = set()
+        failures = []
+        unavailable = False
+
+        def fetch(branch, limit):
+            nonlocal unavailable
+            started = time.monotonic()
+            state = {"limit": limit, "count": 0, "groups": branch["groups"]}
+            result.sources[f"arxiv:{branch['id']}"] = state
+            try:
+                batch = self.arxiv.search(config.arxiv_categories, config.lookback_days, limit,
+                                          query_groups=branch["groups"])
+            except Exception as exc:
+                unavailable = _source_unavailable(exc)
+                error = _branch_error(exc)
+                failures.append(error)
+                state.update(status="failed", error=error)
+            else:
+                before = len(usable)
+                for paper in batch[:limit]:
+                    aid = base_id(paper.arxiv_id)
+                    dated, matches_category = _date_and_category_match(paper, categories, cutoff, today)
+                    if (dated and matches_category and aid not in excluded_ids and aid not in usable
+                            and not (self.blocked and self.blocked(paper))):
+                        usable.add(aid)
+                    routes = dict.fromkeys([*paper.discovery_routes, "base", f"base:{branch['id']}"])
+                    papers.append(replace(paper, discovery_routes=list(routes)))
+                state.update(status="ok", count=len(batch), at_limit=len(batch) >= limit, added=len(usable) - before)
+            state["seconds"] = round(time.monotonic() - started, 3)
+
+        for index, (branch, limit) in enumerate(branches):
+            if unavailable:
+                result.sources[f"arxiv:{branch['id']}"] = {"status": "skipped", "count": 0, "limit": limit}
+                continue
+            label = branch.get("label") or branch["id"]
+            task_subprogress(f"正在检索 arXiv 候选（{index + 1}/{len(branches)}：{label}）…",
+                             round(5 + 35 * index / len(branches)))
+            fetch(branch, limit)
+
+        # Only recycle unfilled slots after successful base queries. Count
+        # results against the raw budget, but measure recall by usable IDs.
+        target = min(config.max_candidates, config.prefilter_count)
+        if not failures and len(usable) < target and len(papers) < config.max_candidates:
+            for branch in recall_branches(config.search_plan):
+                remaining = config.max_candidates - len(papers)
+                if failures or len(usable) >= target or remaining <= 0:
+                    break
+                task_subprogress(f"arXiv 可用候选 {len(usable)} 篇，正在{branch['label']}…", 42)
+                fetch(branch, min(remaining, 2 * target))
+
+        return unavailable, failures
+
     def _discover_recent(self, excluded_ids: set[str] | None = None, *, recent_interest: RecentInterest | None = None) -> DiscoveryResult:
         config = self.config
         if config.provider not in {"auto", "arxiv", "hybrid"}:
@@ -194,38 +271,9 @@ class DiscoveryService:
         arxiv_unavailable = False
         try:
             if config.search_plan.get("version") == 2:
-                from ..profiles.profile_plan import branch_budgets
-                branches = branch_budgets(config.search_plan.get("branches", []), config.max_candidates)
-                if not branches:
-                    raise ValueError("检索计划缺少主题查询分支")
-                failures = []
-                successes = 0
-                for branch_index, (branch, limit) in enumerate(branches):
-                    branch_label = branch.get("label") or branch.get("id") or f"分支 {branch_index + 1}"
-                    task_subprogress(
-                        f"正在检索 arXiv 候选（{branch_index + 1}/{len(branches)}：{branch_label}）…",
-                        round(5 + 42 * branch_index / max(len(branches), 1)),
-                    )
-                    started_branch = time.monotonic()
-                    try:
-                        batch = self.arxiv.search(config.arxiv_categories, config.lookback_days, limit,
-                                                  query_groups=branch["groups"])
-                        result.sources[f"arxiv:{branch['id']}"] = {"status": "ok", "count": len(batch),
-                            "limit": limit, "at_limit": len(batch) >= limit}
-                        successes += 1
-                        arxiv_papers.extend(replace(p, discovery_routes=list(dict.fromkeys(
-                            [*p.discovery_routes, "base", f"base:{branch['id']}"]))) for p in batch[:limit])
-                    except Exception as exc:
-                        arxiv_unavailable = _source_unavailable(exc)
-                        failures.append(str(exc))
-                        result.sources[f"arxiv:{branch['id']}"] = {"status": "failed", "count": 0, "limit": limit, "error": str(exc)}
-                    result.sources[f"arxiv:{branch['id']}"]["seconds"] = round(time.monotonic() - started_branch, 3)
-                    if arxiv_unavailable:
-                        # A provider failure has already exhausted its retries: skip remaining calls.
-                        for remaining, cap in branches[branch_index + 1:]:
-                            result.sources[f"arxiv:{remaining['id']}"] = {"status": "skipped", "count": 0, "limit": cap}
-                        break
-                if not successes:
+                arxiv_unavailable, failures = self._search_branches(
+                    result, arxiv_papers, excluded_ids, cutoff, now.date())
+                if failures and not any(state["status"] == "ok" for state in result.sources.values()):
                     raise RuntimeError("；".join(failures))
                 result.sources["arxiv"] = {"status": "partial" if failures else "ok", "count": len(arxiv_papers)}
             else:

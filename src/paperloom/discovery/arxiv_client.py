@@ -14,10 +14,12 @@ import httpx
 
 from .. import __version__
 from ..papers.models import Author, Paper
-from ..runtime.model_access.rate_limit import defer_rate_limit, retry_after_seconds, shared_rate_limit
+from ..runtime.model_access.rate_limit import (
+    diagnostic_slot, defer_rate_limit, record_probe_cooldown, retry_after_seconds, shared_rate_limit,
+)
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation
 from ..utils import normalize_space
-from ..sources.arxiv_response import ATOM, record_arxiv_success
+from ..sources.arxiv_response import ATOM, record_arxiv_success, valid_feed
 from ..sources.pdf_download import reusable_pdf, validate_pdf
 
 ARXIV = "{http://arxiv.org/schemas/atom}"
@@ -86,6 +88,10 @@ def _parse_entries(root: ET.Element) -> list[Paper]:
 
 class ArxivUnavailable(RuntimeError):
     """The API exhausted its transport or service-level retries."""
+
+
+def valid_query_phrase(term: str) -> bool:
+    return isinstance(term, str) and bool(term.strip()) and not re.search(r'["\\\[\]():]', term)
 
 
 def arxiv_tls_context() -> ssl.SSLContext:
@@ -172,7 +178,7 @@ class ArxivClient:
         lookback_days: int,
         max_results: int,
         query_terms: list[str] | None = None,
-        *, query_groups: list[list[str]] | None = None,
+        *, query_groups: list[list[str]] | None = None, quick_check: bool = False,
     ) -> list[Paper]:
         now = datetime.now(timezone.utc)
         start = now - timedelta(days=lookback_days)
@@ -184,7 +190,7 @@ class ArxivClient:
                 raise ValueError("结构化查询必须包含非空概念组")
             groups = []
             for group in query_groups:
-                if any(not isinstance(term, str) or not term.strip() or re.search(r'["\\\[\]():]', term) for term in group):
+                if not all(valid_query_phrase(term) for term in group):
                     raise ValueError("查询短语不接受原始查询语法")
                 groups.append("(" + " OR ".join(f'all:"{term}"' for term in group) + ")")
             search_query += " AND (" + " AND ".join(groups) + ")"
@@ -200,9 +206,27 @@ class ArxivClient:
             "sortBy": "submittedDate",
             "sortOrder": "descending",
         }
-        response = self._get(f"https://export.arxiv.org/api/query?{urlencode(params)}")
+        url = f"https://export.arxiv.org/api/query?{urlencode(params)}"
+        if quick_check:
+            # Draft creation should neither queue behind a running job nor retry.
+            with diagnostic_slot(self.rate_limit_key, self.min_interval) as state:
+                response = self.client.get(url, timeout=8, follow_redirects=False)
+                if response.status_code == 429:
+                    record_probe_cooldown(state, response.headers.get("Retry-After", ""))
+                record_arxiv_success(response, state)
+        else:
+            response = self._get(url)
         response.raise_for_status()
-        return parse_feed(response.text)
+        try:
+            root = ET.fromstring(response.text)
+            if not valid_feed(root):
+                raise ArxivUnavailable("arXiv 返回查询错误或非 Atom 响应")
+            papers = _parse_entries(root)
+        except (ET.ParseError, ValueError, LookupError) as exc:
+            raise ArxivUnavailable("arXiv 返回的检索结果无法解析") from exc
+        if not papers and root.find(ATOM + "entry") is not None:
+            raise ArxivUnavailable("arXiv 未返回可解析的论文条目")
+        return papers
 
     def search_literature(self, categories: list[str], query_groups: list[list[str]], *,
                           date_from: datetime | None = None, date_to: datetime | None = None,
@@ -212,7 +236,7 @@ class ArxivClient:
             raise ValueError("综述检索需要非空主题概念组")
         groups = []
         for group in query_groups:
-            if any(not isinstance(term, str) or not term.strip() or re.search(r'["\\\[\]():]', term) for term in group):
+            if not all(valid_query_phrase(term) for term in group):
                 raise ValueError("查询短语不接受原始查询语法")
             groups.append("(" + " OR ".join(f'all:"{term}"' for term in group) + ")")
         parts = [" AND ".join(groups)]

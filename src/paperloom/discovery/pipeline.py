@@ -30,7 +30,7 @@ from ..runtime.research_clients import ResearchClients
 from ..utils import read_json, write_json
 from ..reports.weekly import WeeklySynthesizer
 from ..versions.version_tracker import VersionTracker
-from ..papers.storage import recommendation_data_path, read_recommendations
+from ..papers.storage import recommendation_data_path, read_recommendations, write_selection_audit
 from ..runtime.jobs.task_runtime import task_progress, task_progress_span, task_warning
 
 
@@ -58,6 +58,7 @@ class DailyPipeline:
         date_label = now.date().isoformat()
         self._run_date = date_label
         self._search_log = []
+        self._discovery_result = None
         self._discovery_paths = {}
         run_dir = self.output_root / date_label
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -123,9 +124,10 @@ class DailyPipeline:
         if self._recent_interest.status in {"failed", "model_unavailable"}:
             task_warning("近期收藏引导", "无法归纳近期收藏关注点，本次继续使用基础检索和本地偏好排序。")
         processed_ids = set() if force or demo else self._processed_ids()
-        papers = offline_demo_papers() if demo else self._discover_papers(run_dir, processed_ids)
-        ranked = rank_papers(papers, self.config.discovery, self.config.ranking)
         feedback_entries = preferences["feedback"]
+        papers = offline_demo_papers() if demo else self._discover_papers(
+            run_dir, processed_ids, blocked=lambda p: bool(feedback_store.block_reasons(p, feedback_entries)))
+        ranked = rank_papers(papers, self.config.discovery, self.config.ranking)
         feedback_store.apply(ranked, preferences["library"],
                              library_limit=RECENT_LIBRARY_LIMIT if self.config.discovery.recent_library_enabled else 0,
                              feedback_entries=feedback_entries)
@@ -216,15 +218,16 @@ class DailyPipeline:
                 if not reasons:
                     reasons.append({"reason": "推荐名额或历史去重限制"})
             rows.append({"paper": paper.to_dict(), "reasons": reasons, "selected": paper.arxiv_id in selected_ids})
-        write_json(run_dir / f"selection-{self.config.profile_id or 'default'}-{uuid.uuid4().hex}.json",
-                   {"profile_id": self.config.profile_id, "created_at": datetime.now(ZoneInfo(self.config.timezone)).isoformat(),
-                    "items": rows, "search_log": getattr(self, "_search_log", [])})
+        discovery = getattr(self, "_discovery_result", None)
+        write_selection_audit(run_dir, self.config.profile_id, datetime.now(ZoneInfo(self.config.timezone)),
+                              rows, self._search_log, discovery.sources if discovery else {})
 
-    def _discover_papers(self, run_dir: Path, excluded: set[str]):
+    def _discover_papers(self, run_dir: Path, excluded: set[str], *, blocked=None):
         manifest = run_dir / f"discovery-{self.config.profile_id or 'default'}-{uuid.uuid4().hex[:12]}.json"
         self._discovery_manifest = manifest
         self._discovery_result = None
         service = DiscoveryService(self.config.discovery, self.clients.arxiv, self.clients.alphaxiv, self.output_root,
+            blocked=blocked,
             conferences=self.clients.conferences if self.config.discovery.mode != "latest" else None)
         failure = None
         try:
@@ -246,9 +249,8 @@ class DailyPipeline:
         write_json(manifest, {"profile_id": self.config.profile_id, **self._discovery_result.to_dict(),
                               "search_log": getattr(self, "_search_log", [])})
         if failure and not self._discovery_result.papers:
-            if self._search_log:
-                self._selection_audit = []
-                self._save_selection_audit(run_dir, [], [])
+            self._selection_audit = []
+            self._save_selection_audit(run_dir, [], [])
             raise failure
         for source, source_state in self._discovery_result.sources.items():
             if source_state.get("status") in {"failed", "partial", "truncated", "unpublished"}:

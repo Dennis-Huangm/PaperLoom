@@ -7,6 +7,15 @@
 <nav class="draft-steps" aria-label="草稿步骤"><a href="#draft-editor">1 · 确认主题与条件</a><a href="#draft-try">2 · 试搜验证</a><a href="#draft-enable">3 · 启用方向</a></nav>
 <div class="draft-overview"><span class="draft-badge {{ draft.status }}">{{ {'ready':'可试搜 / 可启用','needs_input':'待补全主题','failed':'建议生成失败'}[draft.status] }}</span><span>第 {{ draft.revision }} 版</span><span>{{ draft.plan.conditions|selectattr('confirmed')|list|length }} 条已采用条件</span><span>{{ draft.references|length }} 篇参考论文</span></div>
 {% if draft.diagnostics %}<aside class="draft-notice"><strong>需要关注</strong>{% for message in draft.diagnostics %}<p>{{ message }}</p>{% endfor %}{% if draft.status == 'failed' %}<p>可修改并保存主题条件，或在下方重新生成建议。</p>{% endif %}</aside>{% endif %}
+{% if draft.core_check and draft.core_check.revision == draft.revision and not draft.preview %}
+  {% if draft.core_check.status == 'empty' %}
+    <p class="draft-notice">最近 {{ draft.discovery.lookback_days }} 天，原始核心查询未命中论文。可先试搜查看扩展检索结果，或在高级配置中缩短短语、减少必须同时出现的概念组。</p>
+  {% elif draft.core_check.status == 'unverified' %}
+    <p class="draft-help">暂未能验证 arXiv 核心查询。草稿已保存，可稍后试搜。</p>
+  {% else %}
+    <p class="draft-help">最近 {{ draft.discovery.lookback_days }} 天，arXiv 核心查询至少命中 1 篇论文。试搜可查看完整筛选结果。</p>
+  {% endif %}
+{% endif %}
 {% include 'direction_overview_panel.html' %}
 <form id="draft-editor" method="post" action="/profiles/drafts/{{ draft.id }}/edit" class="settings-form draft-panel">
 {{ hidden_fields() }}

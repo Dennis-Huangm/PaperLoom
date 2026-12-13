@@ -128,10 +128,16 @@ DailyPipeline and feature orchestrators
   `ProfileManager` retains atomic revision and deletion checks: a late generation
   cannot overwrite edits, deletion, purge or restoration. Preview completion never
   recreates a deleted draft; after edits/restoration its original revision remains
-  visible as stale. Draft YAML and preview formats are unchanged.
+  visible as stale. New drafts may include a revision-scoped `core_check`.
+  Preview sources may include query groups and newly eligible counts. Both
+  additions are optional when reading older records.
 - Structured query branches share the existing base arXiv budget, reserving at
-  least half for core retrieval. Discovery retains branch provenance during merge;
-  recent-interest requests retain their independent supplemental allowance.
+  least half for core retrieval. After successful queries, a shortfall of distinct,
+  eligible IDs can trigger up to two local variations of the core query. They
+  draw on unused capacity and preserve category and date constraints. Manually
+  edited branches remain exact. Discovery retains branch provenance during merge
+  and records the executed queries in the selection audit. Recent-interest requests
+  retain their independent supplemental allowance.
 
 ## Persistent data contract
 
@@ -325,8 +331,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   `selection-<profile>-<uuid>.json` alongside daily outputs. It records all papers
   returned to the ranking pipeline, selected papers and filtering reasons. The
   read-only feedback page resolves run IDs from an exact profile filename match
-  and verifies the payload profile. Discovery-level non-recall remains outside
-  the scope of this audit. The UI lists the latest 100 runs; older files remain.
+  and verifies the payload profile. The optional `arxiv_queries` map records
+  the attempted base queries, their status and counts, including failed runs.
+  The audit cannot explain individual papers absent from all sources. The UI
+  lists the latest 100 runs; older files remain.
 - `reports/report_citations.py` owns quote validation and PDF location links. Model output uses
   `[[证据:verbatim quote]]`; normalization permits whitespace/Unicode differences,
   and only a unique physical-page match of 20–600 non-whitespace characters gets

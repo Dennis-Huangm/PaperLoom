@@ -1,5 +1,5 @@
 <div id="draft-results" aria-live="polite">
-{% set source_names = {'arxiv:core':'核心主题','arxiv:context':'主题与场景','arxiv:adjacent':'相邻方法','arxiv':'arXiv 合计（去重前）','alphaxiv':'alphaXiv 补充来源'} %}
+{% set source_names = discovery_source_names %}
 {% set source_states = {'ok':'查询成功','partial':'部分成功','failed':'请求失败','skipped':'暂未执行','disabled':'未启用','not_needed':'未触发备用检索'} %}
 {% for key, label in [('preview','试搜结果'),('reference_check','参考论文主题检查')] %}
 {% set result = draft.get(key) %}{% if result %}

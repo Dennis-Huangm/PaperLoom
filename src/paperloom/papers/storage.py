@@ -3,12 +3,23 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from ..utils import read_json, write_json
 from .reading_state import _locked
+
+
+def write_selection_audit(run_dir: Path, profile_id: str, created_at: datetime, rows: list,
+                          search_log: list, sources: dict) -> None:
+    """Keep one immutable per-attempt snapshot, including unsuccessful arXiv queries."""
+    queries = {name: state for name, state in sources.items() if name.startswith("arxiv:")}
+    write_json(run_dir / f"selection-{profile_id or 'default'}-{uuid.uuid4().hex}.json", {
+        "profile_id": profile_id, "created_at": created_at.isoformat(), "items": rows,
+        "arxiv_queries": queries, "search_log": search_log,
+    })
 
 
 def clear_recommendations(output_root: Path, date_label: str, profile_id: str = "",

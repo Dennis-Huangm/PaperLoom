@@ -8,11 +8,14 @@ from dataclasses import asdict
 
 from ..config import DiscoveryConfig, RankingConfig
 from ..discovery.arxiv_categories import ARXIV_CATEGORIES
+from ..discovery.arxiv_client import valid_query_phrase
 
 KINDS = {"topic": "主题线索", "prefer": "提高优先级", "demote": "降低优先级",
          "required": "必要条件", "exclude": "明确排除条件"}
 HARD_KINDS = {"required", "exclude"}
 BROAD_TERMS = {"ai", "llm", "llms", "deep learning", "artificial intelligence", "machine learning"}
+BRANCH_LABELS = {"core": "核心主题", "context": "主题与场景", "adjacent": "相邻方法",
+                 "expand": "扩展主题短语", "relax": "保留核心主题"}
 
 
 
@@ -101,12 +104,12 @@ def validate_branches(branches, topic):
         if not isinstance(groups, list) or not 1 <= len(groups) <= 4:
             raise ValueError("每条分支需要 1–4 个概念组")
         groups = [strings(g, limit=16) for g in groups]
-        if any(not g or any(re.search(r'["\\\[\]():]', t) for t in g) for g in groups):
+        if any(not g or not all(valid_query_phrase(t) for t in g) for g in groups):
             raise ValueError("分支需要非空短语，不接受原始查询语法")
         if not any(set(t.casefold() for t in g) <= anchors for g in groups):
             raise ValueError("每条分支需要独立的核心主题锚点组")
         seen.add(b["id"])
-        result.append({"id": b["id"], "label": {"core": "核心主题", "context": "主题与场景", "adjacent": "相邻方法"}[b["id"]], "groups": groups})
+        result.append({"id": b["id"], "label": BRANCH_LABELS[b["id"]], "groups": groups})
     if result and "core" not in seen:
         raise ValueError("检索方案缺少核心分支")
     return sorted(result, key=lambda b: ["core", "context", "adjacent"].index(b["id"]))
@@ -122,6 +125,65 @@ def branch_budgets(branches, budget):
     core = (budget + 1) // 2
     rest, extra = divmod(budget - core, len(branches) - 1)
     return [(branches[0], core)] + [(b, rest + (i < extra)) for i, b in enumerate(branches[1:])]
+
+
+def recall_branches(plan):
+    """Build at most two local alternatives without changing the saved plan."""
+    if plan.get("branches_user_edited"):
+        return []
+    branches = plan.get("branches", [])
+    core = next((b["groups"] for b in branches if b["id"] == "core"), [])
+    topics = {}
+    aliases = {}
+    for condition in plan.get("conditions", []):
+        if condition.get("kind") != "topic" or not condition.get("confirmed"):
+            continue
+        names = [term for term in condition.get("aliases", [])
+                 if valid_query_phrase(term) and term.casefold() not in BROAD_TERMS]
+        for term in names:
+            topics.setdefault(term.casefold(), term)
+            aliases.setdefault(term.casefold(), set()).update(t.casefold() for t in names)
+
+    # Keep a complete group of confirmed topic phrases intact. Prefer a group
+    # of short expressions over an unusually specific, sentence-like group.
+    anchors = [g for g in core if g and all(t.casefold() in topics for t in g)]
+    if not anchors:
+        return []
+    anchor = min(anchors, key=lambda g: sum(len(t.split()) for t in g) / len(g))
+
+    def contains(phrase, term):
+        return f" {term} " in f" {phrase} "
+
+    def expand(group):
+        if group is anchor and len(core) > 1:
+            return group
+        terms = list(group)
+        original = {t.casefold() for t in group}
+        synonyms = set().union(*(aliases.get(t, set()) for t in original))
+        min_words = 2 if len(core) == 1 else 1
+        for key, term in topics.items():
+            if len(terms) >= 16:
+                break
+            if key in original or not min_words <= len(key.split()) <= 3:
+                continue
+            if key not in synonyms and not any(contains(t, key) for t in original):
+                continue
+            # Avoid satisfying the two groups with the same expression.
+            if len(core) > 1 and any(contains(t.casefold(), key) or contains(key, t.casefold()) for t in anchor):
+                continue
+            terms.append(term)
+        return terms
+
+    alternatives = [("expand", [expand(g) for g in core])]
+    if len(core) > 1 and all(len(t.split()) >= 2 for t in anchor):
+        alternatives.append(("relax", [anchor]))
+
+    def signature(groups):
+        return frozenset(frozenset(t.casefold() for t in group) for group in groups)
+
+    original = {signature(b["groups"]) for b in branches}
+    return [{"id": name, "label": BRANCH_LABELS[name], "groups": groups} for name, groups in alternatives
+            if signature(groups) not in original]
 
 
 def _reconcile_branches(draft):

@@ -67,6 +67,7 @@ class ProfileDraftWorkflow:
         with ProfileGenerator(self.config) as generator:
             draft = generator.generate(draft_id, name, keywords, negative, references, description, count,
                                        required=required, excluded=excluded)
+            generator.check_core(draft)
         draft.update(request_id=request_id, request_fingerprint=fingerprint)
         draft = self.profiles.save_draft(draft)
         # The search draft is usable even if overview submission fails.

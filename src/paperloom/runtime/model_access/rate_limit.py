@@ -41,6 +41,11 @@ def retry_after_seconds(value: str, now: datetime | None = None) -> float:
     return max(0, seconds) if math.isfinite(seconds) else 0
 
 
+def record_probe_cooldown(state: dict, retry_after: str) -> None:
+    """A single, non-retrying probe still shares the service's backoff."""
+    state["cooldown_until"] = time.time() + max(10, retry_after_seconds(retry_after))
+
+
 def defer_rate_limit(key: str, seconds: float) -> None:
     """Make subsequent requests wait after an upstream rate-limit response."""
     until = time.monotonic() + max(0.0, float(seconds))
