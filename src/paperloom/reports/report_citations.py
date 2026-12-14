@@ -9,6 +9,7 @@ from markdown_it import MarkdownIt
 from ..sources.source_spans import ID_TOKEN, QUOTE_TOKEN, exact_span, normalize_grouped_source_ids, page_text_digest, source_spans
 
 EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽量保留提供的原文片段 ID；
+出处标记直接放在正文中，不要用反引号包裹。
 没有 ID 时可以使用 [[证据:逐字复制的连续原文摘录]]，不要拼接或猜测原文。
 没有合适出处时正常写作并省略引用，不添加“待核对”“引用冲突”“缺少可定位原文依据”等处理提示。
 不自行编造引用编号或 PDF 页码；程序会为可定位的出处生成链接。"""
@@ -17,6 +18,42 @@ EVIDENCE_GUIDANCE = """出处引用是附加阅读信息。在重要陈述旁尽
 # A single Markdown escape before a token would disable the generated PDF link.
 # Consume it only with a complete marker, leaving math and doubled slashes alone.
 TOKEN = re.compile(r"(?:(?<!\\)\\)?(?:" + QUOTE_TOKEN.pattern + "|" + ID_TOKEN.pattern + ")", re.S)
+_PDF_LINK = re.compile(r'\[\d+\]\(paper\.pdf#page=(\d+)(?: "原文第 \1 页")?\)')
+_INLINE_CODE = re.compile(r'(?<![`\\])(`{1,2})(?!`)([^`\n]+)\1(?!`)')
+
+
+def _code_blocks(text: str) -> list[tuple[int, int]]:
+    offsets = [0]
+    for line in text.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    return [(offsets[t.map[0]], offsets[t.map[1]])
+            for t in MarkdownIt('commonmark').parse(text)
+            if t.type in {'fence', 'code_block'} and t.map]
+
+
+def unwrap_citation_code(text: str, *, resolved: bool = False) -> str:
+    """Repair only complete citation spans, never code examples or surrounding prose."""
+    if '`' not in text or ('paper.pdf#page=' if resolved else '[[证据') not in text:
+        return text
+    pattern = _PDF_LINK if resolved else TOKEN
+    protected = None
+
+    def unwrap(match: re.Match) -> str:
+        nonlocal protected
+        content = match[2].strip()
+        if not content or pattern.sub('', content).strip():
+            return match[0]
+        if protected is None:
+            protected = _code_blocks(text)
+        if any(start <= match.start() < end for start, end in protected):
+            return match[0]
+        return content
+
+    return _INLINE_CODE.sub(unwrap, text)
+
+
+def _normalize_markers(text: str) -> str:
+    return unwrap_citation_code(normalize_grouped_source_ids(text))
 
 
 def filter_writer_ids(text: str, supplied: str) -> tuple[str, int]:
@@ -36,7 +73,7 @@ def filter_writer_ids(text: str, supplied: str) -> tuple[str, int]:
         dropped += 1
         return ''
 
-    cleaned = TOKEN.sub(keep, normalize_grouped_source_ids(text))
+    cleaned = TOKEN.sub(keep, _normalize_markers(text))
     return cleaned, dropped
 
 
@@ -46,18 +83,12 @@ def unavailable_citations():
 
 
 def strip_tokens(report: str) -> str:
-    return TOKEN.sub('', normalize_grouped_source_ids(report))
+    return TOKEN.sub('', _normalize_markers(report))
 
 
 def _strip_model_pages(report: str) -> str:
     """Remove unregistered source-link pages without editing report content."""
-    lines = report.splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line))
-    protected = [(offsets[t.map[0]], offsets[t.map[1]])
-                 for t in MarkdownIt('commonmark').parse(report)
-                 if t.type in {'fence', 'code_block'} and t.map]
+    protected = _code_blocks(report)
     protected.extend((m.start(), m.end()) for m in re.finditer(
         r'(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)', report))
     links = re.compile(
@@ -82,10 +113,10 @@ def attach_citations(report: str, parsed, *, pdf_available: bool, full_report: b
 
 def _attach(report, parsed, *, pdf_available, full_report):
     normalize = lambda text: re.sub(r'\s+', '', unicodedata.normalize('NFKC', text))
-    report = normalize_grouped_source_ids(report)
+    report = _normalize_markers(report)
     # Model-written page fragments have no registered location. Keep the PDF
     # link itself; only the binder below supplies page-specific references.
-    report = _strip_model_pages(report)
+    report = _strip_model_pages(unwrap_citation_code(report, resolved=True))
     pages = parsed.page_texts if parsed and pdf_available and full_report else []
     normalized = [normalize(page) for page in pages]
     digest = page_text_digest(pages) if pages else None

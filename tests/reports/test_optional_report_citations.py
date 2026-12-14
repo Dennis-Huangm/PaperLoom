@@ -29,6 +29,35 @@ def test_page_cleanup_preserves_external_links_and_scientific_content(content):
     assert report == content
 
 
+def test_inline_code_around_evidence_is_removed_before_binding():
+    page = 'A sufficiently long source excerpt for a usable citation.'
+    parsed = ParsedPaper(page, [page])
+    key = next(iter(source_spans(parsed)))
+    raw = f'用 `foo()` 验证 `[[证据ID:{key}]]` `[[证据:{page}]]`。`[[证据ID:bad]]`'
+    report, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
+    assert report == '用 `foo()` 验证 [1](paper.pdf#page=1) [1](paper.pdf#page=1)。'
+    assert evidence['validated_citations'] == evidence['rejected_citations'] == 1
+
+
+def test_code_wrapped_page_is_not_a_valid_source_without_a_marker():
+    report, evidence = attach_citations('`[5](paper.pdf#page=99)`', ParsedPaper('', []),
+                                        pdf_available=True, full_report=True)
+    assert report == '[5](paper.pdf)'
+    assert evidence['citations'] == []
+
+
+def test_saved_report_repairs_citations_without_converting_code_examples():
+    from bs4 import BeautifulSoup
+
+    link = '[7](paper.pdf#page=2)'
+    raw = f'结论 `{link}` `[8](paper.pdf#page=4)`。`示例 {link}`\n\n```md\n`{link}`\n```'
+    tree = BeautifulSoup(report_document(raw, 'Paper'), 'html.parser')
+    assert [(a.text, a['href']) for a in tree.select('a.report-cite')] == [
+        ('7', 'paper.pdf#page=2'), ('8', 'paper.pdf#page=4')]
+    assert tree.select_one('p code').text.startswith('示例 ')
+    assert tree.select_one('pre code').text.startswith('`[7]')
+
+
 def test_page_cleanup_only_removes_unregistered_source_link_pages():
     report = ('[原文](paper.pdf#page=99)\n'
               '[原文](https://arxiv.org/pdf/2407.05600v1#page=9)\n'

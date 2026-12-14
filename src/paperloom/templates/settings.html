@@ -96,6 +96,11 @@
           <input id="report-output-limit" name="report_output_limit" type="number" min="1" step="1" value="{{ config.llm.report_output_limit or '' }}" placeholder="服务默认值" aria-describedby="report-output-help">
           <small id="report-output-help">用于正文分片、表格整理和最终整合，随模型配置保存。</small>
         </div>
+        <div class="connection-field">
+          <label for="context-window-tokens">模型上下文窗口（tokens）</label>
+          <input id="context-window-tokens" name="context_window_tokens" type="number" min="1" step="1" value="{{ config.llm.context_window_tokens or '' }}" placeholder="按字符上限分片" aria-describedby="context-window-help">
+          <small id="context-window-help">填写服务允许的输入与输出总量。正文分片会估算用量，预留提示词与输出空间。留空只按字符上限分片。</small>
+        </div>
         {% for item in credentials if item.field in ["llm_api_key", "llm_base_url"] %}
 {{ credential_card(item) }}
         {% endfor %}
@@ -263,7 +268,14 @@
         <label>Temperature<input type="number" name="llm_temperature" min="0" max="2" step="0.01" value="{{ config.llm.temperature }}"></label>
         <input type="hidden" name="llm_api_key_env" value="{{ config.llm.api_key_env }}">
         <input type="hidden" name="llm_base_url_env" value="{{ config.llm.base_url_env }}">
-        <label>报告单遍/分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="200000" value="{{ config.llm.max_chunk_chars }}"><small>常规论文（≤100,000 字符）单遍直读，超长论文自动切分。</small></label>
+        <label>正文分片模式
+          <select name="shard_mode">
+            <option value="economy" {% if config.llm.shard_mode == 'economy' %}selected{% endif %}>经济模式（默认）</option>
+            <option value="chapter" {% if config.llm.shard_mode == 'chapter' %}selected{% endif %}>章节精读</option>
+          </select>
+          <small>经济模式优先减少模型调用，容量允许时一次读取全文。章节精读按主题分别提取方法、实验和附录，通常会增加用量。</small>
+        </label>
+        <label>报告单遍/分片最大字符数<input type="number" name="max_chunk_chars" min="4000" max="200000" value="{{ config.llm.max_chunk_chars }}"><small>章节精读还会按章节长度和模型窗口调整分片。</small></label>
         <label>方向小综述原文摘录总字符数<input type="number" name="overview_text_chars" min="4000" max="100000" value="{{ config.llm.overview_text_chars }}"><small>每次写作时所有原文和本地报告共享，摘要另计。调高可保留更多实验细节，也会增加模型输入费用。此项不控制成文长度。</small></label>
         <label>推荐评分并发数<input type="number" name="scoring_workers" min="1" max="8" value="{{ config.llm.scoring_workers }}"><small>每次每日推荐同时评估的批次数，设为 1 可串行评分。模型限流后剩余批次改为串行。</small></label>
         <label>报告分析并发数<input type="number" name="analysis_workers" min="1" max="16" value="{{ config.llm.analysis_workers }}"><small>后台看图与超长分片的最大并发请求数。</small></label>

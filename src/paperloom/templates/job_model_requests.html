@@ -1,0 +1,13 @@
+{% if job.status == 'running' and job.model_requests %}
+  {% for call in job.model_requests.values() %}
+    <p class="job-model-request">
+      {{ call.detail }}
+      {% if call.chars %}
+        · 已收 {{ call.chars }} 字符
+        · <time data-step-started-at="{{ call.last_content_at }}" data-label="距上次正文更新" data-status="running">距上次正文更新计算中…</time>
+      {% endif %}
+      · <time data-step-started-at="{{ call.started_at }}" data-label="本次请求用时" data-status="running">本次请求用时计算中…</time>
+      · 读取超时设置为 {{ call.timeout }}
+    </p>
+  {% endfor %}
+{% endif %}

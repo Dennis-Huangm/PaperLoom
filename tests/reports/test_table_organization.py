@@ -110,7 +110,8 @@ def test_organization_api_failure_is_a_single_outbound_attempt():
     output = organize_tables([note], [], None, generator._chat).render('[[表格:table-1]]')
     assert '| x | 2 |' in output
     assert client.chat.completions.create.call_count == 1
-    client.with_options.assert_called_with(max_retries=0)
+    assert client.with_options.call_args.kwargs["max_retries"] == 0
+    assert client.with_options.call_args.kwargs["timeout"].read == 180
 
 
 def test_source_marker_in_header_never_leaks_internal_mask():

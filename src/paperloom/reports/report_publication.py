@@ -20,7 +20,9 @@ from ..utils import atomic_write_text, read_json, write_json
 from .render import render_report
 from .report_checkpoint import CheckpointWriteError
 from .report_citations import attach_citations, strip_tokens, unavailable_citations
-from .report_figures import figure_number, figure_reading, render_experiment_figures
+from .method_placement import place_method_figures
+from .report_excerpts import METHOD_BLOCK
+from .report_figures import figure_number, render_experiment_figures
 from .report_metadata import protect_metadata
 from .report_store import catalog_lock
 from .synthesis import REPORT_SECTION_ORDER
@@ -171,7 +173,7 @@ def finalize_report_structure(
     markdown_text: str,
     main_figure: FigureCandidate | list[FigureCandidate] | None,
 ) -> str:
-    """Apply the stable outline and place pre-experiment method figures in 核心方法."""
+    """Apply the stable outline and place illustrations alongside their discussion."""
     markdown_text = normalize_table_separators(markdown_text)
     markdown_text = normalize_table_titles(markdown_text)
     markdown_text = _repair_inline_canonical_headings(markdown_text)
@@ -181,8 +183,12 @@ def finalize_report_structure(
         else ([main_figure] if main_figure is not None else [])
     )
     method_figures = [f for f in figures if f.role == "method" and f.image_available]
-    markdown_text = re.sub(r"(?s)<!-- method-figures -->.*?<!-- /method-figures -->", "", markdown_text)
     figure_analysis = ""
+    for block in METHOD_BLOCK.findall(markdown_text):
+        if "#### 图示解读\n" in block:
+            figure_analysis = block.split("#### 图示解读\n", 1)[1].split("<!-- /method-figures -->")[0].strip()
+            break
+    markdown_text = METHOD_BLOCK.sub("", markdown_text)
     for heading in ("主图说明", "主图"):
         content, markdown_text = _pop_section(markdown_text, heading)
         if content and not figure_analysis:
@@ -221,33 +227,7 @@ def finalize_report_structure(
         clean_analysis = re.sub(
             r"(?m)^!\[[^\]]*\]\((?:main|method)-figure[^)]*\)\s*$", "", figure_analysis
         ).strip()
-        blocks: list[str] = ["### 方法图解析"]
-        for index, figure in enumerate(method_figures, start=1):
-            number_match = re.match(r"(?:Figure|Fig\.?)\s*(\d+)", figure.caption, re.I)
-            label = f"Figure {number_match.group(1)}" if number_match else f"Figure {index}"
-            blocks.extend(
-                [
-                    f"#### {label}",
-                    f"![论文方法图 {label}]({figure.path.name})",
-                    "**通俗解读**",
-                    *figure_reading(figure),
-                    "[查看论文原文](paper.pdf)",
-                ]
-            )
-        if clean_analysis and not all(figure.explanation for figure in method_figures):
-            blocks.extend(["#### 图示解读", clean_analysis])
-        figure_block = (
-            "<!-- method-figures -->\n\n"
-            + "\n\n".join(part for part in blocks if part).strip()
-            + "\n\n<!-- /method-figures -->"
-        )
-        if re.search(r"(?m)^##\s+核心方法\s*$", markdown_text):
-            markdown_text = re.sub(
-                r"(?m)^(##\s+核心方法\s*)$",
-                lambda match: f"{match.group(1)}\n\n{figure_block.rstrip()}\n\n",
-                markdown_text,
-                count=1,
-            )
+        markdown_text = place_method_figures(markdown_text, method_figures, clean_analysis)
     markdown_text = render_experiment_figures(markdown_text, figures)
     markdown_text = _normalize_top_level_sections(markdown_text)
     markdown_text = re.sub(r"\n{3,}", "\n\n", markdown_text).strip() + "\n"

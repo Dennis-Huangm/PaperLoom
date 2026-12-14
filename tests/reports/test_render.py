@@ -37,6 +37,46 @@ def test_currency_in_prose_stays_literal_and_numeric_math_still_renders():
     assert [m.get_text() for m in tree.select('.math-inline')] == ['1+2', '|x|']
 
 
+def test_report_math_handles_overescaped_delimiters_in_figure_and_prose():
+    from paperloom.reports.render import report_document
+    source = r'''- **一句话看懂**：参数（\\(q\\)、\\(\varepsilon\\)、\\(\beta\\)）和 \\(\text{FER}_0\\)。
+
+正文 \(J(\theta) = \mathbb{E}[u]\\)，\\(x\)，\(y\)，\(s =\(s = 0, \dots, 4\\)。
+'''
+    tree = BeautifulSoup(report_document(source, 'Fixture'), 'html.parser')
+    assert [m.get_text() for m in tree.select('article .math-inline')] == [
+        'q', r'\varepsilon', r'\beta', r'\text{FER}_0', r'J(\theta) = \mathbb{E}[u]', 'x', 'y', r's = 0, \dots, 4']
+
+
+def test_overescaped_math_keeps_table_pipes_and_literal_code():
+    source = r'''| 统计量 | 原文 |
+| --- | --- |
+| \\(P(a|b)\\) | `\\(q\\)` |
+
+    \\[example\\]
+'''
+    tree = BeautifulSoup(markdown_with_math(source)[0], 'html.parser')
+    assert tree.select_one('td .math-inline').get_text() == 'P(a|b)'
+    assert [c.get_text().strip() for c in tree.select('code')] == [r'\\(q\\)', r'\\[example\\]']
+
+
+def test_missing_opening_delimiter_only_repaired_for_clear_tex_tuple_in_prose():
+    source = r'取 (q, \varepsilon, \beta)\\) 或 (a, b)\\)，普通 (q, \beta)，示例 `(q, \beta)\\)`。'
+    tree = BeautifulSoup(markdown_with_math(source)[0], 'html.parser')
+    assert [m.get_text() for m in tree.select('.math-inline')] == [r'(q, \varepsilon, \beta)']
+    assert r'或 (a, b)\)，普通 (q, \beta)' in tree.get_text()
+    assert tree.code.get_text() == r'(q, \beta)\\)'
+
+
+@pytest.mark.parametrize('opening,closing', [(r'\[', r'\\]'), (r'\\[', r'\\]'), (r'\\[', r'\]')])
+def test_overescaped_display_math_preserves_line_breaks_and_citations(opening, closing):
+    tex = r'\begin{aligned}a &= b \\[2pt] c &= d\end{aligned}'
+    source = f'{opening}\n{tex}{closing} [7](paper.pdf#page=3)'
+    tree = BeautifulSoup(markdown_with_math(source)[0], 'html.parser')
+    assert tree.select_one('.math-block').get_text() == tex
+    assert tree.select_one('.math-citations a')['href'] == 'paper.pdf#page=3'
+
+
 @pytest.mark.parametrize('prefix,indent', [('说明文字：', ''), ('### 结果', ''),
                                            ('- **胜率**：', '  '), ('1. **胜率**：', '   '),
                                            ('- **胜率**：', '    ')])

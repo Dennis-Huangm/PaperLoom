@@ -651,6 +651,11 @@ def test_settings_form_validates_new_chunk_limit_workers_and_figure_preset() -> 
     }
     updated = build_config_update(base_form)
     assert updated["llm"]["max_chunk_chars"] == 150000
+    assert "shard_mode" not in updated["llm"]
+    assert build_config_update({**base_form, "shard_mode": "chapter"})["llm"]["shard_mode"] == "chapter"
+    assert build_config_update({**base_form, "shard_mode": "economy"})["llm"]["shard_mode"] == "economy"
+    with pytest.raises(ValueError, match="分片|经济模式"):
+        build_config_update({**base_form, "shard_mode": "invalid"})
     assert updated["llm"]["analysis_workers"] == 6
     assert updated["llm"]["figure_model_preset_id"] == "preset_vis_1"
 
@@ -785,6 +790,7 @@ def test_html_prefetch_oserror_falls_back_to_pdf_figures_and_example_config_matc
 
     example_cfg = yaml.safe_load(Path("config.example.yaml").read_text(encoding="utf-8"))
     assert example_cfg["llm"]["max_chunk_chars"] == 100000
+    assert example_cfg["llm"]["shard_mode"] == LLMConfig().shard_mode == "economy"
     assert example_cfg["llm"]["analysis_workers"] == 4
     assert example_cfg["llm"]["figure_model_preset_id"] == ""
 

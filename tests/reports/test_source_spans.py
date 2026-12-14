@@ -111,8 +111,6 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
         if len(calls) == 1:
             assert '[P1-S1]' in user
             return 'GPT-4o mini MSE 8526 ' + marker.format(key='P1-S1')
-        if len(calls) == 3:
-            return '{"edits":[]}'
         key = re.search(r'Q1-[a-f0-9]{24}-\d+-\d+-\d+', user)[0]
         return (
             '# Wrong title\n\n| 字段 | 内容 |\n| --- | --- |\n'
@@ -122,7 +120,8 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
         )
     raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
     final, evidence = attach_citations(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
-    assert len(calls) == 3 and '待审报告' in calls[2] and '8526' in calls[2]
+    assert len(calls) == 2 and '8526' in calls[1]
+    assert 'paper.pdf#page=1' in final
     assert 'Marek Kadlčík' in final and 'K駆lcík' not in final
     assert '机构（论文摘录，未核实） | Masaryk University' in final
     assert final.startswith('# VectorEdits')

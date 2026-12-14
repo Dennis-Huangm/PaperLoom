@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+from .report_citations import unwrap_citation_code
+
 
 def clean_report_diagnostics(text: str) -> str:
     """Remove known generator diagnostics without rewriting scientific content."""
@@ -69,7 +71,8 @@ def compact_report(markdown_text: str) -> str:
             parts.extend((markdown_text[cursor:start], replacement))
             cursor = end
     parts.append(markdown_text[cursor:])
-    result = "".join(parts)
+    # Older saved reports can still contain backticks around bound links.
+    result = unwrap_citation_code("".join(parts), resolved=True)
     for anchor, target in links.items():
         result = result.replace(f"](#{anchor})", f"]({target})")
     # Keep references compact; page information belongs in the hover title.

@@ -156,6 +156,17 @@ def generate(clients, checkpoint, parsed):
         return clients.reporter.generate(paper(), VerifiedMetadata(title=paper().title), parsed, [])
 
 
+def test_shard_policy_keeps_unrelated_figure_checkpoints(tmp_path):
+    config, clients, checkpoint, _ = prepared(tmp_path)
+    checkpoint.configure_model(config.llm, clients.llm)
+    checkpoint.put("figure-1", ["same image"], "reading", finish_reason="stop")
+    config.llm.shard_mode = "chapter"
+    config.llm.context_window_tokens = 131072
+    checkpoint.configure_model(config.llm, clients.llm)
+    assert checkpoint.get("figure-1", ["same image"]) == "reading"
+    assert checkpoint.get("figure-1", ["changed image"]) is None
+
+
 def test_final_integration_failure_reuses_all_chunks_and_completed_report(tmp_path):
     config, clients, checkpoint, parsed = prepared(tmp_path)
     clients.llm.chat.side_effect = ["chunk1", "chunk2", "chunk3", RuntimeError("synthesis failure")]
@@ -178,6 +189,7 @@ def test_request_timeout_change_reuses_completed_model_responses(tmp_path):
     first = generate(clients, checkpoint, parsed)
     clients.llm.chat.reset_mock()
     config.llm.request_timeout_seconds = 720
+    config.llm.short_request_timeout_seconds = 240
     assert generate(clients, checkpoint, parsed) == first
     clients.llm.chat.assert_not_called()
 
@@ -402,6 +414,116 @@ def test_experiment_reading_follows_selected_asset_on_resume(tmp_path):
         report = render_experiment_figures("## 关键结果\n\n[[实验图:figure-3]]", [figure])
         assert report.count(figure.explanation) == 1
         assert "仅依据原文图注及正文" not in report
+
+
+@pytest.mark.parametrize("vault_exists", [True, False])
+def test_obsidian_auto_sync_skips_model_when_report_has_summary(tmp_path, vault_exists):
+    config, clients = setup(tmp_path)
+    vault = tmp_path / "vault"
+    if vault_exists:
+        vault.mkdir()
+    config.obsidian.enabled = True
+    config.obsidian.vault_path = str(vault)
+    clients.reporter.compose = Mock(return_value="# Checkpoint Paper\n\n## 一句话总结\n\n已有摘要。")
+    builder = PaperReportBuilder(config, tmp_path, clients=clients)
+    checkpoint = ReportCheckpoint(builder.output_root, config, paper())
+    stages, warnings = [], []
+    hooks = TaskHooks(lambda detail, percent: stages.append(percent),
+                      lambda component, message: warnings.append(component), lambda: False)
+    with bind_task_hooks(hooks), bind_report_checkpoint(checkpoint):
+        result = builder.process_paper(paper(), builder.output_root / "2026-12-14", False)
+    clients.llm.chat.assert_not_called()
+    assert result.report_path.is_file() and 94 not in stages
+    assert bool(checkpoint.state.get("obsidian_synced")) == vault_exists
+    assert ("Obsidian 同步" in warnings) == (not vault_exists)
+    if vault_exists:
+        assert stages[-4:] == [90, 92, 97, 99]
+
+
+def test_obsidian_retry_shows_saved_report_and_current_attempt(tmp_path, monkeypatch):
+    import json
+    import threading
+
+    import httpx
+    from openai import OpenAI
+    from paperloom.runtime.model_access.llm import LLMClient, ReportOutputError
+
+    path = tmp_path / "config.yaml"
+    path.write_text("output_dir: run\ndiscovery:\n  interest_description: alpha\n", encoding="utf-8")
+    app = create_app(path)
+    config, clients = setup(tmp_path)
+    config.obsidian.enabled = True
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    config.obsidian.vault_path = str(vault)
+    config.llm.request_timeout_seconds = 75
+    clients.reporter.compose = Mock(side_effect=ReportOutputError("精读改写传输中断"))
+    first, retry = threading.Event(), threading.Event()
+    release_first, release_retry = threading.Event(), threading.Event()
+    attempts = []
+
+    def respond(request):
+        attempts.append(request)
+        if len(attempts) == 1:
+            first.set()
+            release_first.wait(10)
+            return httpx.Response(502, json={"error": {"message": "private upstream error"}})
+        retry.set()
+        release_retry.wait(10)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "精炼摘要。"},
+                                                      "finish_reason": "stop", "index": 0}]})
+
+    monkeypatch.setenv("LLM_API_KEY", "fixture")
+    monkeypatch.setenv("LLM_BASE_URL", "https://fixture.invalid/v1")
+    monkeypatch.setattr("paperloom.runtime.model_access.llm.OpenAI", lambda **kw: OpenAI(
+        **kw, http_client=httpx.Client(transport=httpx.MockTransport(respond))))
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperResolver.resolve", lambda *a, **k: paper())
+    stages = []
+    progress = app.state.jobs._progress
+
+    def record(job_id, detail, percent):
+        stages.append(percent)
+        progress(job_id, detail, percent)
+
+    monkeypatch.setattr(app.state.jobs, "_progress", record)
+    clients.llm = LLMClient(config.llm)
+    builder = PaperReportBuilder(config, tmp_path, clients=clients)
+    with TestClient(app) as client:
+        try:
+            job = app.state.jobs.submit("report", "fixture", lambda: builder.build_arxiv_id(paper().arxiv_id))
+            assert first.wait(10)
+            initial = client.get(f"/api/jobs/{job.id}").json()
+            assert initial["progress"] == 94 and "精炼摘要" in initial["detail"]
+            first_request, = initial["model_requests"].values()
+            assert first_request["timeout"] == "75 秒" and "重试" not in first_request["detail"]
+            assert initial["result_url"].endswith("/report.html")
+            assert client.get(initial["result_url"]).status_code == 200
+            release_first.set()
+            assert retry.wait(10)
+            current = client.get(f"/api/jobs/{job.id}").json()
+            second_request, = current["model_requests"].values()
+            assert second_request["started_at"] > first_request["started_at"]
+            assert current["step_started_at"] == initial["step_started_at"]
+            assert current["result_url"] == initial["result_url"] and current["status"] == "running"
+            page = client.get("/generate").text
+            for phrase in ("HTTP 502", "第 2 次请求", "正在重试", "75 秒", "查看本地报告", second_request["started_at"]):
+                assert phrase in page
+            assert "private upstream error" not in page
+        finally:
+            release_first.set()
+            release_retry.set()
+            done = wait_job(app.state.jobs, job.id)
+            clients.llm.close()
+        assert stages[-5:] == [90, 92, 94, 97, 99]
+        assert done.progress == 100 and done.result_url == initial["result_url"]
+        assert [warning["component"] for warning in done.warnings] == ["LLM 深度报告"]
+        final_page = client.get("/generate").text
+        assert len(attempts) == 2 and "正在重试" not in final_page
+        assert "Obsidian 同步完成" in final_page and "data-step-started-at" not in final_page
+        log = next((tmp_path / "run/.jobs/report-work").glob("*/model-requests.jsonl"))
+        events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        assert [(e["attempt"], e["status"]) for e in events if e["event"] == "finished"
+                and e["stage"] == "obsidian-summary"] == [(1, 502), (2, None)]
 
 
 def test_report_recovery_ui_api_progress_and_private_cache(tmp_path, monkeypatch):

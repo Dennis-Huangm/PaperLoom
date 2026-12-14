@@ -74,18 +74,20 @@ class ModelPresets:
         return name
 
     def save_connection(self, config: LLMConfig, values: tuple[str, str, str], limit: int | None,
-                        updates: dict[str, str], clear: set[str], expected_id: str | None) -> None:
+                        updates: dict[str, str], clear: set[str], expected_id: str | None,
+                        context_window_tokens: int | None = None) -> None:
         with settings_transaction(self.config_path.parent):
             model, key, url = values
             active_id = next((item["id"] for item in self.list(config) if item["active"]), "")
             if expected_id is not None and expected_id != active_id:
                 raise ValueError("当前配置已切换或删除，请刷新页面后再保存。")
-            changes = {"llm": {"model": model, "report_output_limit": limit}}
+            changes = {"llm": {"model": model, "report_output_limit": limit,
+                               "context_window_tokens": context_window_tokens}}
             if active_id:
                 entries = self._entries()
                 entry = self._find(entries, active_id)
                 self._validated_name(entry["name"], model, entries, active_id)
-                entry.update(model=model, report_output_limit=limit)
+                entry.update(changes["llm"])
                 changes.update(model_presets=entries, active_model_preset_id=active_id)
                 key_env, url_env = self._env_names(active_id)
                 updates.update({key_env: key, url_env: url})
@@ -95,7 +97,8 @@ class ModelPresets:
             update_dotenv(self.env_path, updates, clear)
             save_config_settings(self.config_path, changes)
 
-    def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None) -> str:
+    def save(self, name: str, values: tuple[str, str, str], report_output_limit: int | None = None,
+             context_window_tokens: int | None = None) -> str:
         with settings_transaction(self.config_path.parent):
             entries = self._settings().get("model_presets", [])
             model, key, url = values
@@ -107,6 +110,7 @@ class ModelPresets:
             update_dotenv(self.env_path, {key_env: key, url_env: url})
             save_config_settings(self.config_path, {"model_presets": [*entries, {
                 "id": preset_id, "name": name, "model": model, "report_output_limit": report_output_limit,
+                "context_window_tokens": context_window_tokens,
             }]})
             return preset_id
 
@@ -123,7 +127,8 @@ class ModelPresets:
             live_values = {config.api_key_env: key, config.base_url_env: url}
             update_dotenv(self.env_path, {name: value for name, value in live_values.items() if value},
                           {name for name, value in live_values.items() if not value})
-            save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit")},
+            save_config_settings(self.config_path, {"llm": {"model": model, "report_output_limit": entry.get("report_output_limit"),
+                                                            "context_window_tokens": entry.get("context_window_tokens")},
                                                     "active_model_preset_id": preset_id})
 
     @staticmethod

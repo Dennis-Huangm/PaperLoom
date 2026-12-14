@@ -23,6 +23,7 @@ from ..runtime.jobs.task_runtime import (
     task_checkpoint,
     task_checkpoint_data,
     task_progress,
+    task_progress_span,
     task_warning,
 )
 from ..runtime.model_access.llm import ReportOutputError
@@ -308,11 +309,14 @@ class PaperReportBuilder:
             self.config.obsidian.auto_sync if auto_sync_obsidian is None else auto_sync_obsidian
         )
         if self.config.obsidian.enabled and should_sync_obsidian and self.config.obsidian.sync_reports:
+            task_checkpoint_data("report_saved", {"path": str(report_path)})
+            task_progress("本地阅读报告已保存", 90)
             try:
-                task_progress("正在同步阅读报告到 Obsidian…", 95)
-                ObsidianExporter(self.config, self.project_root, clients=self.clients).sync_report(
-                    paper.to_dict(), metadata.to_dict(), report_path
-                )
+                task_progress("正在准备 Obsidian 笔记…", 92)
+                with task_progress_span(92, 99):
+                    ObsidianExporter(self.config, self.project_root, clients=self.clients).sync_report(
+                        paper.to_dict(), metadata.to_dict(), report_path
+                    )
             except Exception as exc:
                 task_warning(
                     "Obsidian 同步",
@@ -322,5 +326,8 @@ class PaperReportBuilder:
                     f"Obsidian 阅读报告同步失败：{type(exc).__name__}: {exc}",
                     encoding="utf-8",
                 )
+            else:
+                if checkpoint:
+                    checkpoint.publish(obsidian_synced=True)
         task_checkpoint()
         return ReportArtifact(paper, report_path, main_figure, metadata, report)

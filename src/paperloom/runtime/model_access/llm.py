@@ -30,6 +30,7 @@ from ..jobs.task_runtime import task_checkpoint, task_subprogress
 from .model_budget import current_model_budget
 from .model_connection import connection_address, figure_address, verify_report_connection
 from .paper_batches import BatchPaperIds, paper_prompt_batches
+from .request_progress import RequestProgress, connection_failure, retry_reason
 from .scoring import score_batches, scoring_rate_limited
 
 
@@ -132,13 +133,29 @@ def current_model_call_context() -> dict[str, Any]:
     return dict(_CALL_CONTEXT.get() or {})
 
 
+def _request_timeout(read_seconds: float) -> httpx.Timeout:
+    return httpx.Timeout(read_seconds, connect=10.0, write=60.0, pool=5.0)
+
+
+def _read_timeout(config: LLMConfig, role: ModelRole, stage: str) -> float:
+    if (role in {"vision", "table_org"} or stage == "obsidian-summary"
+            or re.fullmatch(r"figure-\d+-text", stage)):
+        return min(config.short_request_timeout_seconds, config.request_timeout_seconds)
+    return config.request_timeout_seconds
+
+
 def _stage_label(role: ModelRole, stage: str) -> str:
+    if stage == "obsidian-summary":
+        return "Obsidian 精炼摘要"
+    if stage == "overview-editor":
+        return "方向小综述编辑"
+    if match := re.fullmatch(r"figure-(\d+)(-text)?", stage):
+        mode = "图注解读" if match[2] else "图示解读"
+        return f"{mode}（第 {int(match[1]) + 1} 张）"
     if stage == "overview-draft":
         return "方向小综述写作"
     if stage == "overview-review":
         return "方向小综述实验核对"
-    if role == "review":
-        return "精读审读"
     if role == "table_org":
         return "表格整理"
     if role == "writing":
@@ -210,6 +227,7 @@ def _completion_fields(response: ChatCompletion):
 
 def _read_completion(
     client, kwargs, *, stream: bool, include_usage: bool, requires_stop: bool, stage_label: str,
+    progress: RequestProgress,
     mark_stream_time: Callable[[str], None] | None = None,
 ):
     if not stream:
@@ -225,6 +243,9 @@ def _read_completion(
         return _completion_fields(raw_stream)
     with raw_stream as events:
         try:
+            if mark_stream_time is not None:
+                mark_stream_time("response_headers_seconds")
+            progress.update("已连接，等待正文")
             # Some compatible gateways ignore stream=true and send a complete JSON response.
             media_type = events.response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type == "application/json":
@@ -240,10 +261,12 @@ def _read_completion(
                 usage = getattr(event, "usage", None) or usage
                 for choice in getattr(event, "choices", ()) or ():
                     if choice.index == 0:
-                        if choice.delta and choice.delta.content:
+                        text = choice.delta.content if choice.delta else None
+                        if text:
                             if not parts and mark_stream_time is not None:
                                 mark_stream_time("first_content_seconds")
-                            parts.append(choice.delta.content)
+                            parts.append(text)
+                            progress.received(len(text))
                         reason = choice.finish_reason or reason
         except (httpx.TransportError, APIError) as exc:
             if reason and isinstance(exc, httpx.TransportError):
@@ -414,7 +437,7 @@ class LLMClient:
         self.enabled = bool(api_key or base_url)
         address = base_url or connection_address(config)
         verify_report_connection(config.model, address, vision_endpoint)
-        timeout = httpx.Timeout(config.request_timeout_seconds, connect=5.0, write=60.0, pool=5.0)
+        timeout = _request_timeout(config.request_timeout_seconds)
         self.client = (
             OpenAI(
                 api_key=api_key or "ollama",
@@ -564,13 +587,15 @@ class LLMClient:
         include_usage = stream and ("stream_options" not in known_unsupported)
 
         budget = current_model_budget()
-        raw_client = client.with_options(max_retries=0)
+        read_timeout = _read_timeout(self.config, request.role, stage)
+        raw_client = client.with_options(max_retries=0, timeout=_request_timeout(read_timeout))
 
         attempt = 0
         transient_retries = 0
         compat_retries = 0
         opt_param_probes = 0
         max_retries = 1 if request.retry_on_error else 0
+        previous = ""
 
         while True:
             attempt += 1
@@ -591,12 +616,15 @@ class LLMClient:
                 "stream": stream,
                 "role": request.role,
                 "output_limit": effective_limit,
+                "read_timeout_seconds": read_timeout,
             }
 
             def mark_stream_time(name: str) -> None:
                 # Elapsed since this attempt started. An event can precede visible JSON.
                 diagnostics[name] = round(time.monotonic() - started, 3)
 
+            failure = None
+            progress = RequestProgress(stage_label, attempt, previous, read_timeout)
             try:
                 content, reason, usage = _read_completion(
                     raw_client,
@@ -605,6 +633,7 @@ class LLMClient:
                     include_usage=include_usage,
                     requires_stop=requires_stop,
                     stage_label=stage_label,
+                    progress=progress,
                     mark_stream_time=mark_stream_time if request.role == "review" else None,
                 )
                 completion_tokens = getattr(usage, "completion_tokens", None) if usage is not None else None
@@ -663,8 +692,12 @@ class LLMClient:
                         streamed=stream,
                         elapsed_seconds=elapsed,
                     )
-            except APIError as exc:
+            except (APIError, ReportOutputError) as exc:
                 outcome = type(exc).__name__
+                if request.role == "review":
+                    failure = connection_failure(exc, progress.chars, "response_headers_seconds" in diagnostics)
+                if isinstance(exc, ReportOutputError):
+                    raise
                 status = exc.status_code if isinstance(exc, APIStatusError) else None
                 if status == 429:
                     scoring_rate_limited()
@@ -720,6 +753,11 @@ class LLMClient:
                 raise
             finally:
                 elapsed = time.monotonic() - started
+                if failure:
+                    diagnostics.update(failure.fields)
+                previous = failure.detail if failure else retry_reason(outcome, status)
+                if not delay:
+                    progress.close()
                 logger.info(
                     "model_request kind=%s role=%s attempt=%d outcome=%s status=%s elapsed_seconds=%.3f",
                     kind,
@@ -746,11 +784,16 @@ class LLMClient:
                         )
                     except Exception:
                         pass
-            while delay > 0:
-                task_checkpoint()
-                interval = min(delay, 0.25)
-                time.sleep(interval)
-                delay -= interval
+            if delay:
+                try:
+                    progress.update(f"本次请求{previous}，等待重试")
+                    while delay > 0:
+                        task_checkpoint()
+                        interval = min(delay, 0.25)
+                        time.sleep(interval)
+                        delay -= interval
+                finally:
+                    progress.close()
 
     def chat(
         self,

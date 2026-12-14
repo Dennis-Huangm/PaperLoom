@@ -59,7 +59,7 @@ def report_retry_plan(request, llm):
         message += "主模型或服务已切换，将校验原文解析，重新生成图示解读、正文分片和精读改写。"
     return {"message": message, "connection": identity, "figure_connection": figure,
             "requires_preview": (original, previous_figure) != (identity, figure),
-            "token": sha256(f"{identity}:{limit}:{figure}:{figure_limit}".encode()).hexdigest()}
+            "token": sha256(f"{identity}:{limit}:{llm.context_window_tokens}:{figure}:{figure_limit}".encode()).hexdigest()}
 
 
 def capture_request(kind, config, project_root, **parameters):
@@ -88,6 +88,8 @@ def restore_config(request, output_root):
 
 def recovery_note(kind, request=None):
     stage = ((request or {}).get("parameters") or {}).get("stage")
+    if kind == "report" and stage == "review":
+        return "此修订功能已下线，已有报告仍可查看。"
     if kind == "report" and stage in REPORT_REVISION_STAGES:
         if stage == "figure":
             return "按原图号重试局部更新，重新解读实验图并检查关联的跨图结论。"

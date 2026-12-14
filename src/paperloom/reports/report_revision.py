@@ -221,7 +221,7 @@ def _revise_figure(folder, report, paper, number, clients, corrections, readings
                 crops = []
             crop = next((f for f in crops if figure_number(f) == number and f.image_available), None)
             if crop:
-                figure.path = folder / f"experiment-figure-{number:02d}-pdf.png"
+                figure.path = folder / f"experiment-figure-{number:02d}-pdf{crop.path.suffix}"
                 shutil.copyfile(crop.path, figure.path)
                 figure.kind, figure.page, figure.image_available = crop.kind, crop.page, True
     if figure.path.suffix.lower() == ".svg" or figure.kind == "html_figure":
@@ -295,6 +295,7 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
                           if supports_task_checkpoints() else None)
             with bind_report_checkpoint(checkpoint):
                 report = _rewrite_from_draft(folder, paper, payload, clients)
+            payload.pop("review_model", None)
             payload["model"] = config.llm.model
         elif stage != "render":
             raise ValueError("未知的局部更新范围")

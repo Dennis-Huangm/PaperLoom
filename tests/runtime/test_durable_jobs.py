@@ -47,7 +47,6 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
     try:
         first = wait_job(manager, manager.submit("report", "paper", fail, request=recipe, profile_id="alpha"))
         current.llm.report_output_limit = 32768
-        current.llm.report_review = False
         preview = manager.report_retry_preview(first.id, current)
         assert "32,768" in preview["message"] and "first.example" in preview["message"]
         monkeypatch.setenv(current.llm.base_url_env, "https://second.example/v1")
@@ -62,7 +61,7 @@ def test_report_retry_previews_connection_and_applies_current_limit(tmp_path, mo
         child = manager.retry(first.id, "alpha", llm=current.llm, preview_token=preview["token"])
         snapshot = manager.requests[child.id]["config"]["llm"]
         assert snapshot["model"] == "another-model" and snapshot["report_output_limit"] == 32768
-        assert not snapshot["report_review"] and recipe["config"]["llm"]["report_review"]
+        assert "report_review" not in snapshot
         assert recipe["config"]["llm"]["model"] != snapshot["model"]
     finally:
         stop(manager)
@@ -191,6 +190,7 @@ def test_restart_retains_completion_and_preserves_malformed_files(tmp_path):
 
 @pytest.mark.parametrize('other_warning', [False, True])
 @pytest.mark.parametrize('diagnostic', [
+    {'component': '精读审读', 'message': '1 条建议未自动应用，请按原文核对。'},
     {'component': '报告数值核对', 'message': '6 个条目需核对'},
     {'component': '报告恢复', 'message': '部分模型输入或提示词已变化，对应步骤将重新生成。'},
 ])
@@ -213,6 +213,27 @@ def test_legacy_numeric_review_warning_is_removed_on_restore(tmp_path, other_war
         assert len(restored.warnings) == int(other_warning)
         assert restored.detail == ('任务已完成，但有 1 个组件异常' if other_warning else '任务已完成')
         assert read_json(path)['job']['warnings'] == restored.warnings
+    finally:
+        stop(manager)
+
+
+def test_retired_report_review_is_readable_but_not_retryable(tmp_path):
+    manager = JobManager(tmp_path)
+    recipe = request(tmp_path, stage="review", arxiv_id="2407.05600")
+    recipe["config"]["llm"]["report_review"] = True
+
+    def fail():
+        raise RuntimeError("failed")
+
+    try:
+        job = wait_job(manager, manager.submit("report", "legacy", fail, request=recipe, profile_id="alpha"))
+    finally:
+        stop(manager)
+    manager = JobManager(tmp_path)
+    try:
+        assert not manager.load_errors and not manager.get(job.id).recoverable
+        with pytest.raises(ValueError, match="不可重新执行"):
+            manager.retry(job.id, "alpha")
     finally:
         stop(manager)
 

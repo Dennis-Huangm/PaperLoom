@@ -18,6 +18,7 @@ from ..reports.report_store import (
     StoredReport,
     iter_report_records,
 )
+from ..reports.report_excerpts import METHOD_BLOCK
 from ..reports.summary_cleaning import clean_summary_text
 
 
@@ -80,7 +81,7 @@ def _extract_section(markdown: str, heading: str) -> str:
     )
     if match:
         summary = clean_summary_text(normalize_space(
-            re.sub(r"(?m)^\s*[-*]\s+", "", re.sub(r"[*_`>]", "", match.group(1)))
+            re.sub(r"(?m)^\s*[-*]\s+", "", re.sub(r"[*_`>]", "", METHOD_BLOCK.sub("", match.group(1))))
         ))
         if summary:
             return summary

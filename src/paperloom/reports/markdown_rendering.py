@@ -12,6 +12,7 @@ from markdown.extensions.toc import slugify, unique
 from markdown_it import MarkdownIt
 from markdown_it.rules_block.table import escapedSplit, table as parse_table
 from markdown_it.rules_inline.emphasis import tokenize as parse_emphasis
+from markdown_it.token import Token
 
 
 class ReportRenderError(ValueError):
@@ -45,46 +46,79 @@ def _emphasis(state, silent):
     return accepted
 
 
+# Some model responses escape either delimiter twice, even within one formula.
+# Match at token boundaries so TeX commands, line breaks and code stay literal.
+_PAREN_MATH = re.compile(r'\\{1,2}\(([^\n]*?)(?<!\\)\\{1,2}\)')
+
+
 def _math_inline(state, silent):
     start = state.pos
-    if state.src.startswith(r'\(', start):
-        opening, closing = r'\(', r'\)'
+    if state.src[start] == '\\':
+        match = _PAREN_MATH.match(state.src, start, state.posMax)
+        if not match:
+            return False
+        content, end = match[1], match.end()
+        # A restarted formula can repeat its exact prefix, e.g. \(s =\(s = 0\\).
+        prefix, nested, rest = content.partition(r'\(')
+        if nested:
+            if not prefix or not rest.startswith(prefix):
+                return False
+            content = rest
     elif state.src[start] == '$' and not state.src.startswith('$$', start):
-        opening = closing = '$'
         if start + 1 >= state.posMax or state.src[start + 1].isspace():
             return False
-    else:
-        return False
-    end = start + len(opening)
-    while True:
-        end = state.src.find(closing, end, state.posMax)
-        if end < 0:
-            return False
-        if (len(state.src[:end]) - len(state.src[:end].rstrip('\\'))) & 1:
-            end += len(closing)
-            continue
+        end = start
+        while True:
+            end = state.src.find('$', end + 1, state.posMax)
+            if end < 0:
+                return False
+            if (end - len(state.src[:end].rstrip('\\'))) % 2 == 0:
+                break
         # Dollar amounts in adjacent cells are not a paired TeX expression.
         # Apply the same delimiter boundaries used by table splitting below.
-        if opening == '$' and (state.src[end - 1].isspace()
-                               or (end + 1 < state.posMax and state.src[end + 1].isdigit())):
+        if state.src[end - 1].isspace() or (end + 1 < state.posMax and state.src[end + 1].isdigit()):
             return False
-        break
-    content = state.src[start + len(opening):end]
+        content = state.src[start + 1:end]
+        end += 1
+    else:
+        return False
     if not content.strip() or '\n' in content:
         return False
     if not silent:
         token = state.push('math_inline', 'span', 0)
         token.content = content.strip()
-    state.pos = end + len(closing)
+    state.pos = end
     return True
+
+
+_SYMBOL = r'(?:[a-zA-Z]|\\[a-zA-Z]+)'
+_ORPHAN_TUPLE = re.compile(rf'(\({_SYMBOL}(?:[ \t]*,[ \t]*{_SYMBOL})+\))\\\)')
+
+
+def _repair_orphan_tuples(children):
+    """Recover a missing opener only for symbol tuples with a TeX command and stray closer."""
+    for child in children:
+        if child.type != 'text' or r'\)' not in child.content:
+            yield child
+            continue
+        start = 0
+        for match in _ORPHAN_TUPLE.finditer(child.content):
+            if '\\' not in match[1]:
+                continue
+            if match.start() > start:
+                yield Token('text', '', 0, content=child.content[start:match.start()])
+            yield Token('math_inline', 'span', 0, content=match[1])
+            start = match.end()
+        if start < len(child.content):
+            yield Token('text', '', 0, content=child.content[start:])
 
 
 def _math_block(state, start, end, silent):
     if state.is_code_block(start):
         return False
     first = state.src[state.bMarks[start] + state.tShift[start]:state.eMarks[start]]
-    if first.startswith(r'\['):
-        opening, closing = r'\[', r'\]'
+    if bracket := re.match(r'\\{1,2}\[', first):
+        opening, closing = bracket[0], r'\]'
     elif first.startswith('$$'):
         opening = closing = '$$'
     else:
@@ -101,6 +135,8 @@ def _math_block(state, start, end, silent):
             value = value[len(opening):]
         if closing in value:
             content, tail = value.split(closing, 1)
+            if closing == r'\]' and content.endswith('\\') and not content.endswith('\\\\'):
+                content = content[:-1]
             if tail.strip() and _FORMULA_CITATION.sub('', tail).strip(' \t,，;；'):
                 return False
             parts.append(content)
@@ -168,7 +204,7 @@ def _render_math(renderer, tokens, index, options, env):
 # Mask only balanced code spans for table splitting; the inline parser still
 # receives the original code. Equal-length replacement preserves source maps.
 _CODE_SPAN = re.compile(r'(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)', re.S)
-_TABLE_MATH = re.compile(r'\\\([^\n]+?\\\)|(?<!\\)\$(?![\s$])[^\n$]+?(?<![\s\\])\$(?!\d)')
+_TABLE_MATH = re.compile(_PAREN_MATH.pattern + r'|(?<!\\)\$(?![\s$])[^\n$]+?(?<![\s\\])\$(?!\d)')
 
 
 def _table(state, start, end, silent):
@@ -246,6 +282,13 @@ def _parser():
     return parser
 
 
+def atomic_markdown_ranges(text: str):
+    """Line ranges which must stay intact when selecting excerpts for writing."""
+    for token in _parser().disable("inline").parse(text):
+        if token.map and token.type in {"fence", "code_block", "math_block", "table_open"}:
+            yield tuple(token.map)
+
+
 def _plain(children):
     return ''.join(_plain(t.children) if t.children else t.content
                    for t in children or [] if t.type not in {'html_inline'})
@@ -320,6 +363,9 @@ def render_markdown(source, clean, *, allow_html=True, prepare_inline=None):
         parser.options['html'] = False
         parser.disable('autolink')
     tokens = parser.parse(source)
+    for token in tokens:
+        if token.type == 'inline' and r'\\)' in token.content:
+            token.children = list(_repair_orphan_tuples(token.children))
     # Attach a citation-only paragraph to the preceding display formula. Prose
     # containing citations remains a separate paragraph.
     for i in range(len(tokens) - 4, -1, -1):

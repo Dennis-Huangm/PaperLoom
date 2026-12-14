@@ -60,6 +60,62 @@ def offline_llm(monkeypatch):
         client.close()
 
 
+@pytest.mark.parametrize(("role", "stage", "label", "percent"), [
+    ("writing", "report-rewrite", "精读改写", 82),
+    ("review", "overview-review", "方向小综述实验核对", 84),
+])
+def test_live_model_progress_distinguishes_connection_from_text(
+    offline_llm, tmp_path, role, stage, label, percent,
+):
+    from paperloom.runtime.jobs.manager import JobManager
+    from paperloom.runtime.jobs.task_runtime import task_progress
+    from paperloom.runtime.model_access.llm import ModelRequest
+
+    manager = JobManager(tmp_path)
+    snapshots = []
+
+    def capture():
+        snapshots.append(manager.history(1)["items"][0])
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            capture()
+            yield b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
+            capture()
+            for data in stream_events(parts=("private", " answer")):
+                yield data
+                capture()
+
+    def respond(request):
+        capture()
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+    llm, _, _ = offline_llm(respond)
+
+    def run():
+        task_progress("Report", percent)
+        llm.complete(ModelRequest(role=role, stage=stage, system="secret", user="private draft"))
+
+    try:
+        job = manager.submit("report", "fixture", run)
+        manager.executor.shutdown(wait=True)
+        done = manager.get(job.id)
+        assert done.status == "succeeded", done.detail
+        assert not done.model_requests
+        assert all(s["progress"] == percent and s["detail"] == "Report" for s in snapshots)
+        live = [next(iter(s["model_requests"].values())) for s in snapshots]
+        assert all(label in row["detail"] for row in live)
+        assert "等待模型响应" in live[0]["detail"]
+        assert "已连接，等待正文" in live[1]["detail"] and "等待正文" in live[2]["detail"]
+        assert "正在接收正文" in live[3]["detail"]
+        assert [row["chars"] for row in live[:5]] == [0, 0, 0, 7, 14]
+        assert len({row["started_at"] for row in live}) == 1
+        assert all(row["timeout"] == "5 分钟" for row in live)
+        assert "private" not in str(live) and "secret" not in str(live)
+    finally:
+        manager.close()
+
+
 def test_read_timeout_has_two_attempts_without_changing_generation_parameters(offline_llm):
     def respond(request):
         raise httpx.ReadTimeout("simulated", request=request)
@@ -69,6 +125,28 @@ def test_read_timeout_has_two_attempts_without_changing_generation_parameters(of
         llm.chat("system", "paper", json_mode=True)
     assert len(requests) == 2
     assert json.loads(requests[0].content) == json.loads(requests[1].content)
+
+
+def test_review_without_retry_policy_still_uses_one_attempt(offline_llm):
+    from openai import APIConnectionError
+    from paperloom.runtime.model_access.llm import ModelRequest
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
+            raise httpx.ReadTimeout("fixture")
+
+    activity = []
+    hooks = TaskHooks(lambda *a: None, lambda *a: None, lambda: False,
+                      model_progress=lambda key, state: activity.append(state))
+    llm, requests, _ = offline_llm(lambda _: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=Stream()))
+    with bind_task_hooks(hooks), pytest.raises(APIConnectionError):
+        llm.complete(ModelRequest(role="review", stage="overview-review", system="s", user="u",
+                                  retry_on_error=False))
+    assert len(requests) == 1 and activity[-1] is None
+    assert "已连接，等待正文" in activity[-2]["detail"]
+    assert all(row["chars"] == 0 and not row["last_content_at"] for row in activity[:-1])
 
 
 def test_overview_backoff_does_not_multiply_sdk_retries(offline_llm):
@@ -160,7 +238,7 @@ def test_long_generation_keeps_explicit_read_timeout(offline_llm):
     llm, requests, _ = offline_llm(completion, LLMConfig(request_timeout_seconds=720))
     assert llm.chat("system", "paper") == "complete report"
     assert requests[0].extensions["timeout"] == {
-        "connect": 5.0, "read": 720.0, "write": 60.0, "pool": 5.0}
+        "connect": 10.0, "read": 720.0, "write": 60.0, "pool": 5.0}
 
 
 @pytest.mark.parametrize("finish", ["stop", "length", None])
@@ -426,10 +504,14 @@ def test_cancellation_during_backoff_prevents_second_request(offline_llm, monkey
         cancelled = True
 
     monkeypatch.setattr(time, "sleep", sleep)
-    hooks = TaskHooks(lambda *args: None, lambda *args: None, lambda: cancelled)
+    activity = []
+    hooks = TaskHooks(lambda *args: None, lambda *args: None, lambda: cancelled,
+                      model_progress=lambda key, state: activity.append(state))
     with bind_task_hooks(hooks), pytest.raises(TaskCancelled):
         llm.chat("system", "paper")
     assert len(requests) == 1
+    assert "HTTP 503" in activity[-2]["detail"] and "等待重试" in activity[-2]["detail"]
+    assert activity[-1] is None
 
 
 def test_completed_response_survives_inflight_cancellation(offline_llm, tmp_path):
@@ -456,6 +538,8 @@ def test_completed_response_survives_inflight_cancellation(offline_llm, tmp_path
 def test_invalid_request_timeout_is_rejected(seconds):
     with pytest.raises(ValueError, match="超时"):
         LLMConfig(request_timeout_seconds=seconds)
+    with pytest.raises(ValueError):
+        LLMConfig(short_request_timeout_seconds=seconds)
 
 
 def test_quota_exhaustion_is_not_a_transient_rate_limit(offline_llm):
@@ -681,3 +765,23 @@ def test_unrelated_rejection_keeps_system_role(offline_llm):
     with pytest.raises(APIStatusError):
         llm.chat("system", "data")
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("role", "stage", "seconds"), [
+    ("general", "other", 300), ("writing", "report-rewrite", 300),
+    ("extraction", "chunk-1", 300), ("review", "overview-review", 300),
+    ("vision", "figure-1", 180),
+    ("extraction", "figure-1-text", 180), ("table_org", "table-organization-v2", 180),
+    ("general", "obsidian-summary", 180),
+])
+def test_stage_timeout_only_affects_this_request(offline_llm, role, stage, seconds):
+    from paperloom.runtime.model_access.llm import ModelRequest
+
+    llm, requests, _ = offline_llm(completion)
+    history = []
+    llm.complete(ModelRequest(role, "system", "paper", stage=stage), on_attempt=history.append)
+    llm.chat("system", "next")
+    assert requests[0].extensions["timeout"] == {
+        "read": seconds, "write": 60, "pool": 5, "connect": 10}
+    assert requests[1].extensions["timeout"]["read"] == 300
+    assert history[-1]["read_timeout_seconds"] == seconds

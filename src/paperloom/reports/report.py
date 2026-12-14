@@ -18,6 +18,7 @@ from ..runtime.model_access.llm import (
 )
 from ..sources.source_spans import (
     SourceMaterial,
+    source_table_inventory,
     normalize_grouped_source_ids,
     source_supplement,
 )
@@ -35,6 +36,7 @@ from .report_figures import (
 )
 from .report_metadata import metadata_link
 from .synthesis import (
+    extraction_budget,
     CORE_METHOD_GUIDANCE,
     EXTRACTION_SYSTEM,
     REPORT_SECTION_ORDER,
@@ -156,7 +158,8 @@ class ReportGenerator:
         if checkpoint:
             checkpoint.configure_model(self.config, self.llm)
         cues = figure_cues(list(figures or ()))
-        synthesis = ReportSynthesis(self._gateway(bounded=False), workers=self.config.analysis_workers)
+        synthesis = ReportSynthesis(self._gateway(bounded=False), workers=self.config.analysis_workers,
+                                    config=self.config)
         result = synthesis.write_report(
             fact_draft,
             paper,
@@ -165,7 +168,6 @@ class ReportGenerator:
             figure_cues=cues,
             parsed=parsed,
             allow_fallback=False,
-            review=self.config.report_review,
         )
         return result.draft
 
@@ -195,14 +197,20 @@ class ReportGenerator:
         if checkpoint:
             checkpoint.configure_model(self.config, self.llm)
 
-        material = SourceMaterial.build(parsed, max_shard_chars=self.config.max_chunk_chars)
+        inventory = source_table_inventory(parsed) if self.config.context_window_tokens else ()
+        material = SourceMaterial.build(
+            parsed, max_shard_chars=self.config.max_chunk_chars, abstract=paper.abstract,
+            mode=self.config.shard_mode,
+            chapter_prompt_tokens=768,
+            max_input_tokens=extraction_budget(self.config, paper.title, inventory),
+        )
         if checkpoint:
             checkpoint.publish(chunks_total=len(material.shards), chunks_done=0)
 
         workers = max(1, self.config.analysis_workers)
         gateway = self._gateway(bounded=True)
         cues = figure_cues(report_figures)
-        synthesis = ReportSynthesis(gateway, workers=workers)
+        synthesis = ReportSynthesis(gateway, workers=workers, config=self.config)
 
         figure_executor: ThreadPoolExecutor | None = None
         figure_futures: dict = {}
@@ -253,7 +261,6 @@ class ReportGenerator:
                 figure_cues=cues,
                 parsed=parsed,
                 allow_fallback=True,
-                review=self.config.report_review,
             )
 
             # Join background figures ONLY after Stage 2 completes (or run serially when workers == 1).

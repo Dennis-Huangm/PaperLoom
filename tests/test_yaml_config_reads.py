@@ -28,9 +28,12 @@ def test_retired_writing_option_is_readable_but_not_saved_in_job_snapshots(tmp_p
     config = load_config(path)
     snapshot = asdict(config)
     assert 'compact_writing' not in snapshot['llm']
+    assert 'report_review' not in snapshot['llm']
+    snapshot['llm']['report_review'] = True
     snapshot['llm']['compact_writing'] = True
     restored = restore_config({'version': 1, 'kind': 'report', 'config': snapshot}, tmp_path)
-    assert restored.llm == config.llm and not restored.llm.report_review
+    assert restored.llm == config.llm
+    assert 'report_review' not in asdict(restored.llm)
     assert 'compact_writing' not in asdict(restored.llm)
 
 

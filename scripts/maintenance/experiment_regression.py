@@ -47,7 +47,7 @@ class RecordingGateway:
 
     def complete(self, request, *, on_attempt=None):
         role = request.role
-        if role not in {'extraction', 'table_org', 'writing', 'review'} or role in self.used:
+        if role not in {'extraction', 'table_org', 'writing'} or role in self.used:
             raise ValueError(f'Unexpected repeated or unsupported stage: {role}')
         folder = self.directory / ('new' if role == 'writing' else role)
         prompts = {'system.txt': request.system, 'prompt.txt': request.user}
@@ -80,13 +80,11 @@ class RecordingGateway:
                     'role': role, 'elapsed': round(monotonic() - start, 3), 'attempts': attempts,
                 })
             (folder / 'raw.md').write_text(response.text, encoding='utf8')
-        if role == 'review' and (response.finish_reason != 'stop' or not request.accept(response.text)):
-            raise ValueError('Invalid review recording')
         self.used.add(role)
         return response
 
 
-def run_case(library, recordings, arxiv_id, client, *, review=False):
+def run_case(library, recordings, arxiv_id, client):
     version, digest, table_count, question = CASES[arxiv_id]
     folders = sorted(library.glob(f'20*/reports/{arxiv_id}-v{version}-*'), reverse=True)
     folder = next((p for p in folders if (p / 'metadata.json').is_file() and (p / 'paper.pdf').is_file()
@@ -112,11 +110,7 @@ def run_case(library, recordings, arxiv_id, client, *, review=False):
     synthesis = ReportSynthesis(gateway, workers=1)
     dossier = synthesis.extract_dossier(paper, verified, material, parsed, figure_cues=cues)
     result = synthesis.write_report(dossier, paper, metadata=verified, figure_cues=cues,
-                                    parsed=parsed, allow_fallback=False, review=review)
-    # Production can still deliver the original draft if review fails. QA may not
-    # report a successful review when its recording is missing or stale.
-    if review and 'review' not in gateway.used:
-        raise ValueError(f'{arxiv_id}: review missing, failed or stale')
+                                    parsed=parsed, allow_fallback=False)
     artifacts = {'dossier.md': dossier.markdown, 'new/report-draft.md': result.draft}
     if client is not None:
         for name, text in artifacts.items():
@@ -144,7 +138,7 @@ def main():
     parser.add_argument('--library', type=Path, default=Path('run'))
     parser.add_argument('--paper', choices=CASES)
     parser.add_argument('--live', action='store_true')
-    parser.add_argument('--review', action='store_true', help='Include the independent post-writing review')
+
     args = parser.parse_args()
     client = None
     if args.live:
@@ -155,7 +149,7 @@ def main():
         client = LLMClient(load_config(Path('config.yaml')).llm)
     try:
         cases = [args.paper] if args.paper else CASES
-        checks = [run_case(args.library, args.recordings, key, client, review=args.review)
+        checks = [run_case(args.library, args.recordings, key, client)
                   for key in cases]
         return 0 if all(checks) else 1
     finally:

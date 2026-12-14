@@ -54,15 +54,19 @@ llm:
   base_url_env: LLM_BASE_URL
   temperature: 0.1
   max_chunk_chars: 100000
+  # 默认 economy 在预算内尽量减少请求。可手动选择 chapter 按章节精读。
+  shard_mode: economy
+  # 模型的总上下文窗口（tokens）。留空按字符上限分片，填写后还会为提示词和输出预留空间。
+  context_window_tokens: null
   # 每次撰写方向小综述时，所有原文和本地报告摘录共用的字符上限。摘要另计。
   overview_text_chars: 30000
-  # Read inactivity timeout per attempt; transport + compatibility share 2 attempts.
-  request_timeout_seconds: 600
+  # 每次请求的读取等待上限，单位为秒。正文分片和精读改写使用此值。
+  request_timeout_seconds: 300
+  # 图示解读、表格整理和 Obsidian 摘要的较短上限。
+  short_request_timeout_seconds: 180
   # Concurrent figure/chunk analysis tasks per report (positive integer; 1 = serial).
   analysis_workers: 4
   scoring_workers: 5  # 每日推荐评分并发批数，1–8
-  # 精读成文后使用主模型审读一次，按原文证据局部修订。关闭可节省这次调用。
-  report_review: true
   # 完整阅读报告的正文分片、表格整理和最终整合。留空使用模型服务默认值。
   report_output_limit: null
   # 可选：为方法图与实验图解读单独指定模型预设 ID；留空沿用当前主模型。

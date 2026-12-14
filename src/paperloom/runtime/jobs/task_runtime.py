@@ -17,6 +17,7 @@ class TaskHooks:
     is_cancelled: Callable[[], bool]
     checkpoint_data: Callable[[str, dict], None] | None = None
     commit: Callable | None = None
+    model_progress: Callable[[str, dict | None], None] | None = None
 
 
 _CURRENT_HOOKS: ContextVar[TaskHooks | None] = ContextVar(
@@ -45,6 +46,11 @@ def task_checkpoint() -> None:
 
 def task_supports_cancellation() -> bool:
     return _CURRENT_HOOKS.get() is not None
+
+
+def model_progress_callback() -> Callable[[str, dict | None], None] | None:
+    hooks = _CURRENT_HOOKS.get()
+    return hooks.model_progress if hooks else None
 
 
 def task_checkpoint_data(key: str, value: dict) -> None:
@@ -89,7 +95,8 @@ def task_subtask(label: str, start: float, end: float, on_progress=None) -> Iter
 
     hooks = TaskHooks(progress=progress,
                       warning=lambda component, message: parent.warning(f"{label} · {component}", message) if parent else None,
-                      is_cancelled=parent.is_cancelled if parent else lambda: False)
+                      is_cancelled=parent.is_cancelled if parent else lambda: False,
+                      model_progress=parent.model_progress if parent else None)
     with bind_task_hooks(hooks):
         yield
 
@@ -127,6 +134,7 @@ def task_progress_span(start: float, end: float) -> Iterator[None]:
         is_cancelled=parent.is_cancelled,
         checkpoint_data=parent.checkpoint_data,
         commit=parent.commit,
+        model_progress=parent.model_progress,
     )
     span_token = _IN_PROGRESS_SPAN.set(True)
     try:

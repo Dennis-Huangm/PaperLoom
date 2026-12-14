@@ -64,8 +64,6 @@ def test_fresh_recording_round_trip_and_pdf_pin(tmp_path):
             calls.append(request.role)
             if request.role == 'extraction':
                 return ModelResponse('- 实验记录：{"条件":"示例","结果":"双分数"} [[P1-S1]]', 'stop')
-            if request.role == 'review':
-                return ModelResponse('{"edits":[]}', 'stop')
             token = re.search(r'\[\[证据ID:Q1-[a-f0-9-]+\]\]', request.user)[0]
             return ModelResponse('## 研究问题与背景\n## 核心方法\n## 实验设置\n## 关键结果\n两个分数。'
                                  + token + '\n## 局限性\n', 'stop')
@@ -73,15 +71,8 @@ def test_fresh_recording_round_trip_and_pdf_pin(tmp_path):
     assert module['run_case'](library, recordings, '2506.00001', FakeClient())
     assert module['run_case'](library, recordings, '2506.00001', None)
     assert calls == ['extraction', 'writing']
-    with pytest.raises(ValueError, match='review missing'):
-        module['run_case'](library, recordings, '2506.00001', None, review=True)
-    reviewed = tmp_path / 'reviewed'
-    reviewed.mkdir()
-    assert module['run_case'](library, reviewed, '2506.00001', FakeClient(), review=True)
-    assert module['run_case'](library, reviewed, '2506.00001', None, review=True)
-    assert calls[-3:] == ['extraction', 'writing', 'review']
     assert len(list(folder.iterdir())) == 2
     (folder / 'paper.pdf').write_bytes(b'changed')
     with pytest.raises(FileNotFoundError, match='No matching local PDF'):
         module['run_case'](library, recordings, '2506.00001', FakeClient())
-    assert calls == ['extraction', 'writing', 'extraction', 'writing', 'review']
+    assert calls == ['extraction', 'writing']

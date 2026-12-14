@@ -206,7 +206,8 @@ def test_rewrite_revision_rejects_missing_draft_or_broken_rewrite(saved):
     assert list(saved.parents[2].glob('*/reports/*/metadata.json')) == [saved / 'metadata.json']
 
 
-def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
+def test_web_reports_page_and_jobs_api_support_revision_stage(tmp_path):
+    stage = "rewrite"
     from fastapi.testclient import TestClient
     from paperloom.runtime.jobs.job_requests import recovery_note
     from paperloom.web import create_app
@@ -222,7 +223,8 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
     (folder / 'report.md').write_text('# RLDiscover\n\n## 核心方法\nBody', encoding='utf-8')
     (folder / 'report.html').write_text('<html></html>', encoding='utf-8')
 
-    assert '精读改写' in recovery_note('report', {'parameters': {'stage': 'rewrite'}})
+    label = '精读改写'
+    assert label in recovery_note('report', {'parameters': {'stage': stage}})
     from dataclasses import dataclass
 
     @dataclass
@@ -234,7 +236,8 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
     captured = []
     with TestClient(create_app(cfg)) as client:
         page = client.get('/reports?direction=').text
-        assert 'value="rewrite"' in page and '精读改写' in page
+        assert f'value="{stage}"' in page and label in page
+        assert 'value="review"' not in page and '重新审读' not in page
         assert '事实底稿' in page and 'data-stage="rewrite"' in page
         app = client.app
         def _submit(detail, req, identity=''):
@@ -247,14 +250,20 @@ def test_web_reports_page_and_jobs_api_support_rewrite_stage(tmp_path):
                 'arxiv_id': '2610.09218',
                 'origin': 'report',
                 'report_id': '2026-12-08/reports/sample/report.html',
-                'stage': 'rewrite',
+                'stage': stage,
             },
         )
         assert resp.status_code == 202
-        assert captured[0]['parameters']['stage'] == 'rewrite'
+        assert captured[0]['parameters']['stage'] == stage
+        retired = client.post('/api/jobs/report', data={
+            'arxiv_id': '2610.09218', 'origin': 'report', 'stage': 'review',
+            'report_id': '2026-12-08/reports/sample/report.html',
+        })
+        assert retired.status_code == 400 and len(captured) == 1
 
 
-def test_retry_failed_rewrite_revision_applies_updated_output_limit(tmp_path, monkeypatch):
+def test_retry_failed_revision_applies_updated_output_limit(tmp_path, monkeypatch):
+    stage = "rewrite"
     from paperloom.config import LLMConfig
     from paperloom.runtime.jobs.job_requests import capture_request
     from paperloom.runtime.jobs.manager import JobManager
@@ -270,7 +279,7 @@ def test_retry_failed_rewrite_revision_applies_updated_output_limit(tmp_path, mo
     )
     request = capture_request(
         'report', config, tmp_path,
-        arxiv_id='2610.09218', stage='rewrite', report_id='2026-12-08/reports/sample/report.html',
+        arxiv_id='2610.09218', stage=stage, report_id='2026-12-08/reports/sample/report.html',
         revision_id='012345abcdef', revision_date='2026-12-09',
     )
     try:
@@ -281,14 +290,18 @@ def test_retry_failed_rewrite_revision_applies_updated_output_limit(tmp_path, mo
         while manager.get(failed.id).status not in {'failed', 'succeeded'}:
             assert time.monotonic() < deadline
             time.sleep(0.01)
-        updated = LLMConfig(model='new-model', report_output_limit=65536, report_review=False)
+        updated = LLMConfig(model='new-model', report_output_limit=65536,
+                            request_timeout_seconds=250, short_request_timeout_seconds=120)
         retried = manager.retry(failed.id, 'alpha', llm=updated)
         deadline = time.monotonic() + 5
         while manager.get(retried.id).status not in {'failed', 'succeeded'}:
             assert time.monotonic() < deadline
             time.sleep(0.01)
         assert seen_limits == [65536]
-        assert manager.requests[retried.id]['config']['llm']['report_review'] is False
+        assert retried.revision_stage == stage
+        updated_llm = manager.requests[retried.id]['config']['llm']
+        assert updated_llm['request_timeout_seconds'] == 250
+        assert updated_llm['short_request_timeout_seconds'] == 120
     finally:
         manager.close()
         manager.executor.shutdown(wait=True)
@@ -326,7 +339,8 @@ def test_local_rewrite_can_cite_saved_pdf_and_upgrades_only_the_copy(saved):
     assert read_json(saved / 'metadata.json')['report_delivery'] == 'fact_draft'
 
 
-def test_interrupted_local_rewrite_reuses_completed_writing_and_review(saved, monkeypatch):
+def test_interrupted_local_revision_reuses_completed_steps(saved, monkeypatch):
+    stage = "rewrite"
     import fitz
     from paperloom.reports import report_revision
     from paperloom.reports.report import ReportGenerator
@@ -342,11 +356,12 @@ def test_interrupted_local_rewrite_reuses_completed_writing_and_review(saved, mo
     article = f'## 核心方法\n主实验采用 95% 区间。[[证据ID:{key}]]'
     (saved / 'report-fact-draft.md').write_text(article, encoding='utf-8')
     write_json(saved / 'tables.json', ReportTables(()).to_dict())
+    expected = ['writing']
     calls, state = [], {}
 
     def complete(request, **kwargs):
         calls.append(request.role)
-        return ModelResponse(article if request.role == 'writing' else '{"edits":[]}', 'stop')
+        return ModelResponse(article, 'stop')
 
     def fail_save(*args, **kwargs):
         raise OSError('disk full')
@@ -358,7 +373,7 @@ def test_interrupted_local_rewrite_reuses_completed_writing_and_review(saved, mo
         with monkeypatch.context() as patch:
             patch.setattr(report_revision, 'save_report_files', fail_save)
             with pytest.raises(OSError, match='disk full'):
-                revise(saved, 'rewrite', clients)
-        assert calls == ['writing', 'review'] and 'report_progress' not in state
-        assert revise(saved, 'rewrite', clients, resume=state['report_work']).is_file()
-        assert calls == ['writing', 'review']
+                revise(saved, stage, clients)
+        assert calls == expected and 'report_progress' not in state
+        assert revise(saved, stage, clients, resume=state['report_work']).is_file()
+        assert calls == expected

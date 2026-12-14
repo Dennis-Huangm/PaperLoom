@@ -19,8 +19,10 @@ from ..runtime.research_clients import ResearchClients
 from ..papers.storage import read_recommendations
 from ..reports.report_store import matching_report, profile_matches, quality_rank
 from ..reports.report_presentation import compact_report
+from ..reports.report_excerpts import METHOD_BLOCK
 from ..utils import atomic_write_text, read_json, write_json
-from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_warning
+from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_subprogress, task_warning
+from ..runtime.model_access.llm import bind_model_call_context
 
 
 MANAGED_START = "<!-- PAPERLOOM_MANAGED_START -->"
@@ -297,6 +299,7 @@ class ObsidianExporter:
             report_dir=report_path.parent,
         )
         if rebuild:
+            task_subprogress("正在更新 Obsidian 索引…", 100)
             self._sync_profile()
             self.rebuild_indexes()
         return path
@@ -634,6 +637,7 @@ class ObsidianExporter:
         if reason:
             body.extend(["## 推荐理由", "", reason, ""])
         refined_summary = self._refined_summary(paper, report_markdown)
+        task_subprogress("正在写入 Obsidian 笔记和附件…", 70)
         if refined_summary:
             body.extend(
                 [
@@ -829,8 +833,9 @@ class ObsidianExporter:
             source = "recommendation-rationale"
         if not summary and self.clients.llm.enabled:
             try:
-                summary = self._clean_summary(
-                    self.clients.llm.chat(
+                task_subprogress("正在调用模型生成 Obsidian 精炼摘要…", 30)
+                with bind_model_call_context(stage="obsidian-summary"):
+                    reply = self.clients.llm.chat(
                         "你是严谨的 AI 论文笔记编辑。请将论文摘要精炼为中文研究笔记，不得逐句翻译、夸大贡献或补写原文没有的信息。",
                         f"""论文标题：{paper.get('title', '')}
 推荐理由：{paper.get('recommendation_reason') or '无'}
@@ -839,7 +844,7 @@ class ObsidianExporter:
 
 请输出 3-5 句、总计不超过 260 个汉字的精炼摘要。依次说明：研究问题、核心方法、关键结果、主要边界或局限。摘要没有提供的结果或局限明确写“摘要未说明”。只输出正文，不要标题、列表或 Markdown。""",
                     )
-                )
+                summary = self._clean_summary(reply)
                 source = "llm-summary"
             except Exception as exc:
                 task_warning(
@@ -870,7 +875,7 @@ class ObsidianExporter:
                 markdown,
             )
             if match:
-                value = cls._clean_summary(match.group(1))
+                value = cls._clean_summary(METHOD_BLOCK.sub("", match.group(1)))
                 if value:
                     return value
         return ""

@@ -73,27 +73,35 @@ class LLMConfig:
     base_url_env: str = "LLM_BASE_URL"
     temperature: float = 0.1
     max_chunk_chars: int = 100000
-    request_timeout_seconds: float = 600.0
+    request_timeout_seconds: float = 300.0
+    short_request_timeout_seconds: float = 180.0
     analysis_workers: int = 4
     scoring_workers: int = 5
     report_output_limit: int | None = None
     figure_model_preset_id: str = ""
-    report_review: bool = True
     overview_text_chars: int = 30000
-    # Accept old settings and job snapshots without persisting the retired experiment.
+    context_window_tokens: int | None = None
+    shard_mode: str = "economy"
+    # Accept old settings and job snapshots without persisting the retired options.
     compact_writing: InitVar[bool | None] = None
+    report_review: InitVar[bool | None] = None
 
-    def __post_init__(self, compact_writing=None) -> None:
+    def __post_init__(self, compact_writing=None, report_review=None) -> None:
+        if self.shard_mode not in ("chapter", "economy"):
+            raise ValueError("正文分片模式必须为 chapter 或 economy")
+        if self.context_window_tokens is not None and (
+            type(self.context_window_tokens) is not int or self.context_window_tokens < 1
+        ):
+            raise ValueError("模型上下文窗口必须是正整数")
         if type(self.overview_text_chars) is not int or not 4000 <= self.overview_text_chars <= 100000:
             raise ValueError("方向小综述原文摘录总字符数必须在 4000 到 100000 之间")
-        if type(self.report_review) is not bool:
-            raise ValueError("报告审读开关必须是布尔值")
         if self.report_output_limit is not None and (
             type(self.report_output_limit) is not int or self.report_output_limit < 1
         ):
             raise ValueError("报告输出上限必须是正整数")
-        if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0:
-            raise ValueError("模型请求读取超时必须是正的有限秒数")
+        for seconds in (self.request_timeout_seconds, self.short_request_timeout_seconds):
+            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("模型请求读取超时必须是正的有限秒数")
         if type(self.scoring_workers) is not int or not 1 <= self.scoring_workers <= 8:
             raise ValueError("推荐评分并发数必须是 1 到 8 之间的整数")
         if type(self.analysis_workers) is not int or self.analysis_workers < 1:

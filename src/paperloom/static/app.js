@@ -153,23 +153,44 @@ document.querySelectorAll('[data-report-retry]').forEach(button => {
 });
 
 const updateJobElapsed = (time) => {
-  const start = Date.parse(time.dataset.createdAt);
+  const label = time.dataset.label || (time.dataset.stepStartedAt ? '本步用时' : '总用时');
+  const start = Date.parse(time.dataset.stepStartedAt || time.dataset.createdAt);
   const end = activeJobStatuses.includes(time.dataset.status)
     ? Date.now() : Date.parse(time.dataset.updatedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) {
-    time.textContent = '已用时未知';
+    time.textContent = `${label}未知`;
     return;
   }
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds % 3600 / 60);
-  time.textContent = `已用时 ${hours ? `${hours}小时` : ''}${hours || minutes ? `${minutes}分` : ''}${seconds % 60}秒`;
+  time.textContent = `${label} ${hours ? `${hours}小时` : ''}${hours || minutes ? `${minutes}分` : ''}${seconds % 60}秒`;
   time.dateTime = `PT${seconds}S`;
 };
 
-const refreshJobElapsed = () => document.querySelectorAll('time.job-elapsed').forEach(updateJobElapsed);
+const refreshJobElapsed = () => document.querySelectorAll('time.job-elapsed, time[data-step-started-at]').forEach(updateJobElapsed);
 refreshJobElapsed();
 if (document.querySelector('#job-list')) window.setInterval(refreshJobElapsed, 1000);
+
+const liveTimer = (start, label) => {
+  const timer = document.createElement('time');
+  timer.dataset.stepStartedAt = start;
+  timer.dataset.status = 'running';
+  timer.dataset.label = label;
+  updateJobElapsed(timer);
+  return timer;
+};
+
+const renderModelRequest = (request) => {
+  const line = document.createElement('p');
+  line.className = 'job-model-request';
+  line.textContent = request.detail;
+  if (request.chars) {
+    line.append(` · 已收 ${request.chars} 字符 · `, liveTimer(request.last_content_at, '距上次正文更新'));
+  }
+  line.append(' · ', liveTimer(request.started_at, '本次请求用时'), ` · 读取超时设置为 ${request.timeout}`);
+  return line;
+};
 
 const renderJob = (job) => {
   const list = document.querySelector('#job-list');
@@ -209,7 +230,15 @@ const renderJob = (job) => {
   const detail = document.createElement('p');
   detail.className = 'job-detail';
   detail.textContent = job.progress == null ? job.detail : `${job.progress}% · ${job.detail}`;
+  if (job.progress === 100 && job.report_progress?.obsidian_synced) {
+    detail.append(' · Obsidian 同步完成');
+  }
+  const requests = job.status === 'running' ? Object.values(job.model_requests || {}) : [];
+  if (job.status === 'running' && job.step_started_at && !requests.length) {
+    detail.append(' · ', liveTimer(job.step_started_at, '本步用时'));
+  }
   copy.append(detail);
+  requests.forEach(request => copy.append(renderModelRequest(request)));
   if (job.report_progress && Object.keys(job.report_progress).length) {
     const steps = document.createElement('p');
     const state = job.report_progress;
@@ -275,7 +304,7 @@ const renderJob = (job) => {
     link.href = job.result_url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = '打开结果';
+    link.textContent = job.kind === 'report' && activeJobStatuses.includes(job.status) ? '查看本地报告' : '打开结果';
     actions.append(link);
   }
   if (job.status === 'queued' || job.status === 'running') {

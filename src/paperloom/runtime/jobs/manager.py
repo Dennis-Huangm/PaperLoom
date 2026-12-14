@@ -83,11 +83,14 @@ class BackgroundJob:
     profile_id: str = ""
     recoverable: bool = False
     recovery_note: str = ""
+    revision_stage: str = ""
     retry_of: str = ""
     retry_job_id: str = ""
     submitted_detail: str = ""
     report_progress: dict = field(default_factory=dict)
     paper_title: str = ""
+    step_started_at: str = ""
+    model_requests: dict[str, dict] = field(default_factory=dict)
 
 
 class _JobThreads:
@@ -161,7 +164,9 @@ class JobManager:
             raise
 
     def _record(self, job):
-        return {"version": 1, "job": asdict(job), "identity": self.identities[job.id],
+        record = asdict(job)
+        record.pop("model_requests")  # Live connections cannot survive a restart.
+        return {"version": 1, "job": record, "identity": self.identities[job.id],
                 "request": self.requests.get(job.id), "checkpoint": self.checkpoints.get(job.id, {})}
 
     def _save(self, job):
@@ -175,7 +180,7 @@ class JobManager:
 
     @staticmethod
     def _dismiss_content_warning(job):
-        warnings = [w for w in job.warnings if w.get("component") != "报告数值核对"
+        warnings = [w for w in job.warnings if w.get("component") not in {"报告数值核对", "精读审读"}
                     and not (w.get('component') == '报告恢复' and
                              w.get('message') == '部分模型输入或提示词已变化，对应步骤将重新生成。')]
         if len(warnings) == len(job.warnings):
@@ -222,7 +227,10 @@ class JobManager:
             if job.kind == "report":
                 job.paper_title = self._paper_title(self.checkpoints[job.id])
             self.cancel_events[job.id] = threading.Event()
-            job.recoverable = bool(self.requests[job.id]) and job.kind in RECOVERABLE
+            request = self.requests[job.id]
+            job.recoverable = bool(request) and job.kind in RECOVERABLE and not (
+                job.kind == "report" and request.get("parameters", {}).get("stage") == "review"
+            )
             job.recovery_note = recovery_note(job.kind, self.requests[job.id])
             if self._dismiss_content_warning(job):
                 self._save(job)
@@ -251,6 +259,11 @@ class JobManager:
             if self.jobs[job_id].kind == "direction-overview" and key == "overview_review":
                 self.checkpoints[job_id][key] = copy.deepcopy(value)
                 self._save(self.jobs[job_id])
+                return
+            # Publish the link on this attempt only. A retry must not inherit it.
+            if self.jobs[job_id].kind == "report" and key == "report_saved":
+                url = result_artifact_url(Path(value["path"]), self.output_root)
+                self._update(job_id, result_url=url)
                 return
             # A nested daily/version workflow must not replace a report request.
             if self.jobs[job_id].kind == "report" and key in {"paper", "report_work", "report_progress"}:
@@ -294,10 +307,12 @@ class JobManager:
             )
             if duplicate:
                 return duplicate
+            revision_stage = (request or {}).get("parameters", {}).get("stage", "") if kind == "report" else ""
             job = BackgroundJob(
                 id=uuid.uuid4().hex[:12],
                 kind=kind,
                 label=JOB_LABELS[kind],
+                revision_stage=revision_stage,
                 status="queued",
                 created_at=now,
                 updated_at=now,
@@ -403,6 +418,7 @@ class JobManager:
                 is_cancelled=cancel_event.is_set,
                 checkpoint_data=lambda key, value: self._checkpoint_data(job_id, key, value),
                 commit=commit,
+                model_progress=lambda key, value: self._model_progress(job_id, key, value),
             )
             with bind_task_hooks(hooks):
                 result = function()
@@ -451,11 +467,26 @@ class JobManager:
                 if self.closed and self.active_count == 0:
                     self.store.close()
 
+    def _model_progress(self, job_id: str, key: str, value: dict | None) -> None:
+        # Parallel requests share one card. Never write a job file per streamed delta.
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.status != "running":
+                return
+            requests = job.model_requests.copy()
+            if value is None:
+                requests.pop(key, None)
+            else:
+                requests[key] = value
+            job.model_requests = requests
+
     def _progress(self, job_id: str, detail: str, percent: int | None) -> None:
         with self.lock:
             job = self.jobs.get(job_id)
             if job is None or job.status != "running":
                 return
+            if job.kind == "report" and (detail != job.detail or not job.step_started_at):
+                job.step_started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
             job.detail = detail
             if percent is None:
                 job.progress = None
@@ -491,6 +522,8 @@ class JobManager:
                 return
             for key, value in values.items():
                 setattr(job, key, value)
+            if job.status != "running":
+                job.model_requests = {}
             job.updated_at = datetime.now().isoformat(timespec="seconds")
             self._save(job)
 
@@ -661,8 +694,10 @@ class JobManager:
                     "base_url_env": llm.base_url_env,
                     "api_key_env": llm.api_key_env,
                     "report_output_limit": llm.report_output_limit,
+                    "context_window_tokens": llm.context_window_tokens,
                     "analysis_workers": llm.analysis_workers,
-                    "report_review": llm.report_review,
+                    "request_timeout_seconds": llm.request_timeout_seconds,
+                    "short_request_timeout_seconds": llm.short_request_timeout_seconds,
                     "figure_model_preset_id": llm.figure_model_preset_id,
                 }
                 if full_report(request):

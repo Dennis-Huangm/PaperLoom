@@ -11,6 +11,8 @@ import unicodedata
 
 from ..papers.models import ParsedPaper
 from ..utils import normalize_space
+from .shard_planning import boundary_strength, estimate_tokens, page_groups, reading_contexts
+from .chapters import chapter_plan
 
 
 SPAN_VERSION = 1
@@ -303,28 +305,45 @@ def _segment_page_text(page: str, *, target_nfkc: int = 420, max_nfkc: int = 550
     return [(s, e, anchored) for s, e, anchored, _ in segments]
 
 
-def split_text_preserving_tables(text: str, max_chars: int) -> list[str]:
+def split_text_preserving_tables(text: str, max_chars: int, *, tokens: int | None = None,
+                                 reserve: int = 0) -> list[str]:
     size = max(4000, max_chars)
+    target = max(1, tokens - reserve) if tokens else None
     table_ranges: list[tuple[int, int]] = []
     for match in re.finditer(r"(?m)^\|[^\n]*(?:\n\|[^\n]*)+\n?", text):
         start = match.start()
         prefix = text[:start].rstrip()
-        paragraph_start = prefix.rfind("\n\n") + 2
+        paragraph_start = prefix.rfind("\n\n") + 2 if "\n\n" in prefix else 0
         if re.match(r"(?:#{1,6}\s*)?(?:Table\s+\d+|表\s*\d+)\s*[:：.]", prefix[paragraph_start:], re.I):
             start = paragraph_start
         table_ranges.append((start, match.end()))
+    chapters = [m.start() for m in re.finditer(r"(?m)^(?:#{1,5} |[A-Z一-鿿0-9]).{0,96}$", text)
+                if boundary_strength(m[0]) >= 2]
     chunks: list[str] = []
     cursor = 0
     while cursor < len(text):
         end = min(cursor + size, len(text))
+        if target and estimate_tokens(text[cursor:end]) > target:
+            low, high = cursor, end
+            while high - low > 1:
+                mid = (low + high) // 2
+                if estimate_tokens(text[cursor:mid]) <= target:
+                    low = mid
+                else:
+                    high = mid
+            end = low
         if end < len(text):
-            boundary = text.rfind("\n\n", cursor + size // 2, end)
+            lower = (cursor + end) // 2
+            i = bisect_right(chapters, end) - 1
+            boundary = chapters[i] if i >= 0 and chapters[i] >= lower else text.rfind("\n\n", lower, end)
             if boundary > cursor:
                 end = boundary
         for start, finish in table_ranges:
             if start <= end < finish and end > start:
                 end = start if start > cursor else finish
                 break
+        if end <= cursor or (tokens and estimate_tokens(text[cursor:end]) > tokens):
+            raise ValueError("模型上下文不足以容纳完整原表，请检查上下文窗口与报告输出上限。")
         chunks.append(text[cursor:end])
         cursor = end
     return chunks or [""]
@@ -360,6 +379,12 @@ class SourceShard:
     total: int
     prompt_text: str
     page_range: tuple[int, int]
+    context: str = ""
+    topic: str = ""
+
+    @property
+    def extraction_text(self) -> str:
+        return self.context + self.prompt_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,7 +400,9 @@ class SourceMaterial:
     _parsed: ParsedPaper | None = None
 
     @classmethod
-    def build(cls, parsed: ParsedPaper | None, *, max_shard_chars: int = 100_000) -> SourceMaterial:
+    def build(cls, parsed: ParsedPaper | None, *, max_shard_chars: int = 100_000,
+              abstract: str = "", max_input_tokens: int | None = None,
+              mode: str = "economy", chapter_prompt_tokens: int = 0) -> SourceMaterial:
         if parsed is None or not (parsed.text or "").strip():
             return cls(
                 shards=(),
@@ -387,6 +414,8 @@ class SourceMaterial:
                 _parsed=parsed,
             )
         limit = max(4000, int(max_shard_chars))
+        if max_input_tokens is not None and max_input_tokens < 1:
+            raise ValueError("模型上下文没有可用的正文空间。")
         pages = list(parsed.page_texts or [])
         digest = page_text_digest(pages)[:24] if pages else ""
         try:
@@ -398,13 +427,40 @@ class SourceMaterial:
         anchor_map: dict[str, str] = {}
         page_segments: list[list[tuple[int, str]]] = []
         rendered_units: list[tuple[int, str]] = []  # (page_num, line_block)
+        page_chars = sum(map(len, pages))
+        text_body_len = len(re.sub(r"\[第 \d+ 页\]\n?", "", parsed.text).strip())
+        use_single_page_stream = (
+            bool(pages) and parsed.parser != "docling" and text_body_len > 0
+            and text_body_len * 0.75 <= page_chars <= text_body_len * 1.25 + 200
+        )
+        plan = []
+        if mode == "chapter":
+            plan = chapter_plan("\n".join(pages) if use_single_page_stream else parsed.text,
+                                markdown=not use_single_page_stream)
+        if plan and max_input_tokens is not None:
+            max_input_tokens -= chapter_prompt_tokens
+            if max_input_tokens < 512:
+                raise ValueError("模型窗口无法容纳章节提示与正文，请调低报告输出上限或使用经济模式。")
+        unit_topics: dict[int, str] = {}
+        page_offset = 0
+        cuts = dict(plan) if use_single_page_stream else {}
+        body_limit = min(limit, 40_000) if plan else limit
 
         for page_num, page in enumerate(pages, start=1):
-            segs = _segment_page_text(page)
+            # A page can end one chapter and start the next. Keep absolute
+            # offsets and page-wide segment numbering across the boundary.
+            offsets = [0] + [p - page_offset for p in cuts if page_offset < p < page_offset + len(page)]
+            segs = []
+            for left, right in zip(offsets, offsets[1:] + [len(page)]):
+                segs.extend((left + a, left + b, anchored)
+                            for a, b, anchored in _segment_page_text(page[left:right]))
             header = f"=== PDF 第 {page_num} 页 ==="
-            parts: list[str] = [header]
             seg_idx = 0
-            page_entries: list[str] = []
+            entries = []
+            parts = [header]
+            size = len(header)
+            if page_offset in cuts:
+                unit_topics[len(rendered_units)] = cuts[page_offset]
             for start, end, anchored in segs:
                 snippet = page[start:end]
                 if anchored:
@@ -415,80 +471,78 @@ class SourceMaterial:
                     entry = f"[{tag}] {snippet}"
                 else:
                     entry = snippet
+                entries.append((end, entry))
+                boundary = cuts.get(page_offset + start)
+                if len(parts) > 1 and (
+                    boundary or size + len(entry) + 1 > body_limit or
+                    (max_input_tokens and estimate_tokens("\n".join([*parts, entry])) > max_input_tokens)
+                ):
+                    rendered_units.append((page_num, "\n".join(parts)))
+                    parts = [header]
+                    size = len(header)
+                    if boundary:
+                        unit_topics[len(rendered_units)] = boundary
                 parts.append(entry)
-                page_entries.append(entry)
-            full_page = "\n".join(parts)
-            page_segments.append([(end, entry) for (_, end, _), entry in zip(segs, page_entries, strict=True)])
-            if len(full_page) <= limit:
-                rendered_units.append((page_num, full_page))
-            else:
-                # Split oversized single pages along anchored segment boundaries.
-                sub_parts: list[str] = [header]
-                sub_len = len(header)
-                for entry in page_entries:
-                    if len(sub_parts) > 1 and (sub_len + len(entry) + 1) > limit:
-                        rendered_units.append((page_num, "\n".join(sub_parts)))
-                        sub_parts = [header]
-                        sub_len = len(header)
-                    sub_parts.append(entry)
-                    sub_len += len(entry) + 1
-                if len(sub_parts) > 1 or not page_entries:
-                    rendered_units.append((page_num, "\n".join(sub_parts)))
-
-        # Single lossless stream for pymupdf when page_texts genuinely matches parsed.text.
-        page_chars = sum(len(p) for p in pages)
-        text_body_len = len(re.sub(r"\[第 \d+ 页\]\n?", "", parsed.text).strip())
-        use_single_page_stream = (
-            bool(rendered_units)
-            and parsed.parser != "docling"
-            and text_body_len > 0
-            and text_body_len * 0.75 <= page_chars <= text_body_len * 1.25 + 200
-        )
+                size += len(entry) + 1
+            rendered_units.append((page_num, "\n".join(parts)))
+            page_segments.append(entries)
+            page_offset += len(page) + 1
 
         shards: list[SourceShard] = []
         if use_single_page_stream:
-            grouped: list[tuple[list[str], int, int]] = []
-            cur_units: list[str] = []
-            cur_len = 0
-            cur_start = rendered_units[0][0]
-            cur_end = cur_start
-            for page_num, unit_text in rendered_units:
-                if cur_units and (cur_len + len(unit_text) + 2) > limit:
-                    grouped.append((cur_units, cur_start, cur_end))
-                    cur_units = []
-                    cur_len = 0
-                    cur_start = page_num
-                cur_units.append(unit_text)
-                cur_len += len(unit_text) + 2
-                cur_end = page_num
-            if cur_units:
-                grouped.append((cur_units, cur_start, cur_end))
+            grouped = []
+            starts = list(unit_topics) or [0]
+            for first, last in zip(starts, starts[1:] + [len(rendered_units)]):
+                ranges = page_groups(rendered_units[first:last], pages, body_limit, max_input_tokens)
+                grouped.extend((first + a, first + b, unit_topics.get(first, "")) for a, b in ranges)
             total = len(grouped)
-            for idx, (chunk_units, p_start, p_end) in enumerate(grouped, start=1):
+            for idx, (start, end, topic) in enumerate(grouped, start=1):
                 shards.append(
                     SourceShard(
                         index=idx,
                         total=total,
-                        prompt_text="\n\n".join(chunk_units),
-                        page_range=(p_start, p_end),
+                        prompt_text="\n\n".join(text for _, text in rendered_units[start:end]),
+                        page_range=(rendered_units[start][0], rendered_units[end - 1][0]),
+                        topic=topic,
                     )
                 )
         else:
-            raw_chunks = split_text_preserving_tables(parsed.text, limit)
+            # Docling also needs physical evidence. Reserve room for anchors
+            # when the raw stream already requires multiple requests.
+            reserve = 0
+            if max_input_tokens and pages and estimate_tokens(parsed.text) > max_input_tokens:
+                reserve = max_input_tokens // 4
+            raw_limit = body_limit
+            if parsed.parser == "docling" and pages and (plan or len(parsed.text) > limit):
+                raw_limit = min(body_limit, max(4000, limit - min(6000, limit // 5)))
+            raw_chunks = []
+            sections = plan or [(0, "")]
+            for (pos, topic), (end, _) in zip(sections, sections[1:] + [(len(parsed.text), "")]):
+                for chunk in split_text_preserving_tables(parsed.text[pos:end], raw_limit,
+                                                           tokens=max_input_tokens, reserve=reserve):
+                    raw_chunks.append((chunk, topic))
             total = len(raw_chunks)
             page_count = len(pages)
-            for idx, chunk in enumerate(raw_chunks, start=1):
+            consumed = 0
+            for idx, (chunk, topic) in enumerate(raw_chunks, start=1):
                 if page_count:
                     p_start = max(1, ((idx - 1) * page_count) // total + 1)
                     p_end = max(p_start, (idx * page_count) // total)
+                    if plan:
+                        p_start = 1 + consumed * page_count // len(parsed.text)
+                        consumed += len(chunk)
+                        p_end = 1 + (consumed - 1) * page_count // len(parsed.text)
+                    header = "\n\n=== 对应物理页原文与短锚点（仅供表格核对与 [[证据ID:P页-S段]] 引用）===\n"
+                    room = limit
+                    if total > 1 and raw_limit < limit:
+                        room = max(1200, limit - len(chunk) - len(header) - min(1600, limit // 10))
+                    if max_input_tokens:
+                        remaining = max_input_tokens - estimate_tokens(chunk + header) - 2
+                        room = min(room, (remaining - min(reserve // 3, 1200)) // 2)
                     anchor_block, page_range = _aligned_page_context(
-                        chunk, table_captions, page_segments, p_start, p_end, limit
+                        chunk, table_captions, page_segments, p_start, p_end, room
                     )
-                    prompt_text = (
-                        f"{chunk}\n\n"
-                        f"=== 对应物理页原文与短锚点（仅供表格核对与 [[证据ID:P页-S段]] 引用）===\n"
-                        f"{anchor_block}"
-                    )
+                    prompt_text = chunk + header + anchor_block if anchor_block else chunk
                 else:
                     prompt_text = chunk
                     page_range = (0, 0)
@@ -498,9 +552,16 @@ class SourceMaterial:
                         total=total,
                         prompt_text=prompt_text,
                         page_range=page_range,
+                        topic=topic,
                     )
                 )
 
+        if len(shards) > 1:
+            contexts = reading_contexts(pages, abstract, [s.prompt_text for s in shards],
+                                        [s.page_range for s in shards], limit, max_input_tokens,
+                                        topics=[s.topic for s in shards])
+            shards = [SourceShard(s.index, s.total, s.prompt_text, s.page_range, context, s.topic)
+                      for s, context in zip(shards, contexts, strict=True)]
         return cls(
             shards=tuple(shards),
             table_inventory=inventory,
@@ -569,5 +630,27 @@ class SourceMaterial:
                 grounded, _, _ = ground_note_quotes([resolved_text], self._parsed, {})
                 resolved_text = grounded[0]
             except Exception:
-                pass
+                # An unresolved quotation must not bind against a different
+                # shard when the publisher later sees the whole document.
+                if shard and shard.total > 1:
+                    resolved_text = QUOTE_TOKEN.sub("", resolved_text)
+        if shard and shard.total > 1:
+            # Legacy quotes and full IDs bypass short-tag expansion. Keep
+            # only source ranges covered by this shard's actual evidence.
+            ranges = {}
+            visible = [tuple(map(int, key.rsplit("-", 3)[1:])) for key in anchor_map.values()]
+            for page, start, end in sorted(visible):
+                spans = ranges.setdefault(page, [])
+                if spans and spans[-1][1] == start:
+                    spans[-1] = (spans[-1][0], end)
+                else:
+                    spans.append((start, end))
+
+            def local_id(match):
+                if not re.fullmatch(r"[SQ]1-[a-f0-9]{24}-\d{1,6}-\d{1,10}-\d{1,10}", match[1]):
+                    return match[0]
+                page, start, end = map(int, match[1].rsplit("-", 3)[1:])
+                return match[0] if any(a <= start and end <= b for a, b in ranges.get(page, ())) else ""
+
+            resolved_text = ID_TOKEN.sub(local_id, resolved_text)
         return resolved_text

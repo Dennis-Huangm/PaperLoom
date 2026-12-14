@@ -66,7 +66,10 @@
       {% for job in jobs if job.kind in ['versions', 'version-sync', 'version-batch'] and job.profile_id == config.profile_id %}
       <article class="job job-{{ job.status }}" data-job-id="{{ job.id }}" data-job-status="{{ job.status }}">
         <span class="job-indicator"><i class="far fa-clock" aria-hidden="true"></i></span>
-        <div><strong>{{ job.label }}</strong><p>{{ job.detail }}</p>{% if job.warnings %}<ul class="job-warnings">{% for warning in job.warnings %}<li>{{ warning.component }}：{{ warning.message }}</li>{% endfor %}</ul>{% endif %}</div>
+        <div><strong>{{ job.label }}</strong><p>{{ job.detail }}</p>
+          {% include "job_model_requests.html" %}
+          {% if job.warnings %}<ul class="job-warnings">{% for warning in job.warnings %}<li>{{ warning.component }}：{{ warning.message }}</li>{% endfor %}</ul>{% endif %}
+        </div>
         <time class="job-elapsed" data-created-at="{{ job.created_at }}" data-updated-at="{{ job.updated_at }}" data-status="{{ job.status }}" title="从提交起计算，含排队时间">已用时计算中…</time><span class="job-actions">{% if job.result_url %}<a href="{{ job.result_url }}" target="_blank" rel="noopener noreferrer">打开结果</a>{% endif %}{% if job.status in ['queued', 'running'] %}<button class="job-cancel" type="button" data-cancel-job="{{ job.id }}">取消任务</button>{% endif %}</span>
       </article>
       {% else %}<div class="queue-empty"><p>同步进度和结果会显示在这里。</p></div>{% endfor %}

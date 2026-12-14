@@ -1,4 +1,5 @@
 import base64
+import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,6 +147,211 @@ def test_unpunctuated_bold_figure_label_is_a_caption_but_prose_reference_is_not(
     assert figure.role == "experiment" and figure.path.is_file()
 
 
+def test_bold_figure_label_and_bold_title_separated_by_a_gap(tmp_path):
+    pdf = tmp_path / "bold-title.pdf"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.draw_rect(fitz.Rect(70, 110, 230, 220), fill=(1, 0, 0))
+        page.insert_text((70, 245), "Figure 11", fontname="hebo", fontsize=10)
+        title_x = 70 + fitz.get_text_length("Figure 11", fontname="hebo", fontsize=10) + 4
+        page.insert_text((title_x, 245), "The task pipeline.", fontname="hebo", fontsize=10)
+        page.insert_text((70, 320), "Figure 12 shows another task.", fontname="hebo", fontsize=10)
+        document.save(pdf)
+
+    figure, = extract_report_figures(pdf, tmp_path / "out")
+    assert figure.caption == "Figure 11 The task pipeline."
+    assert figure.role == "method" and figure.path.is_file()
+
+
+def test_figure_clip_excludes_nearby_shaded_abstract_but_keeps_top_labels(tmp_path):
+    pdf = tmp_path / "cover.pdf"
+    with fitz.open() as panel, fitz.open() as doc:
+        chart = panel.new_page(width=400, height=150)
+        chart.insert_text((20, 14), "Diagram labels")
+        chart.draw_rect((5, 25, 395, 148), fill=(0, 0, 1))
+        page = doc.new_page()
+        page.draw_rect((70, 60, 470, 345), fill=(1, 0, 0))
+        page.insert_text((90, 80), "Title and abstract")
+        page.show_pdf_page(fitz.Rect(70, 355, 470, 505), panel, 0)
+        page.insert_text((70, 520), "Figure 1: " + "Overview " * 7, fontsize=11)
+        doc.save(pdf)
+
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    image = fitz.Pixmap(figure.path)
+    assert 0.36 < image.height / image.width < 0.44
+    assert bytes((255, 0, 0)) not in image.color_count(colors=True)
+
+
+def test_aligned_clips_keep_stacked_panels_together(tmp_path):
+    pdf = tmp_path / "stacked.pdf"
+    with fitz.open() as panels, fitz.open() as doc:
+        page = doc.new_page()
+        for color in ((1, 0, 0), (0, 0, 1)):
+            panel = panels.new_page(width=400, height=100)
+            panel.draw_rect((0, 0, 400, 100), fill=color)
+        for i in range(2):
+            y = 80 + 110 * i
+            page.show_pdf_page(fitz.Rect(70, y, 470, y + 100), panels, i)
+        page.insert_text((70, 305), "Figure 1: " + "Overview " * 7, fontsize=11)
+        doc.save(pdf)
+
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    image = fitz.Pixmap(figure.path)
+    assert image.pixel(100, 100) == (255, 0, 0)
+    assert image.pixel(100, image.height - 100) == (0, 0, 255)
+
+
+def test_small_page_top_and_low_wide_plot_are_not_discarded(tmp_path):
+    pdf = tmp_path / 'wide.pdf'
+    with fitz.open() as doc:
+        page = doc.new_page(width=414, height=615)
+        page.draw_rect((34, 34, 380, 88), fill=(1, 0, 0))
+        page.insert_text((34, 109), 'Figure 1: Thin plot.', fontsize=10)
+        page.draw_line((34, 170), (380, 170))
+        page.insert_text((34, 191), 'Figure 2: A rule alone is not an image.', fontsize=10)
+        doc.save(pdf)
+    first, second = extract_report_figures(pdf, tmp_path / 'out')
+    assert first.image_available and not second.image_available
+    assert fitz.Pixmap(first.path).pixel(100, 60) == (255, 0, 0)
+
+
+def test_blank_and_padded_artwork_checked_against_rendered_ink(tmp_path):
+    pdf = tmp_path / 'margins.pdf'
+    with fitz.open() as doc:
+        for number in (1, 2):
+            page = doc.new_page()
+            page.draw_rect((60, 60, 460, 260), color=None, fill=(1, 1, 1))
+            if number == 2:
+                page.draw_rect((150, 100, 350, 230), fill=(0, 0, 1))
+            page.insert_text((60, 280), f'Figure {number}: Image.')
+        doc.save(pdf)
+    blank, padded = extract_report_figures(pdf, tmp_path / 'out')
+    assert not blank.image_available
+    assert padded.path.read_bytes().startswith(b'\x89PNG')
+    pix = fitz.Pixmap(padded.path)
+    assert 1000 <= pix.width < 1100
+    assert pix.pixel(50, 50) == (0, 0, 255)
+
+
+def test_short_caption_keeps_adjacent_bitmap_panels(tmp_path):
+    pdf = tmp_path / "tiles.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for start, color in [(60, (255, 0, 0)), (220, (0, 0, 255))]:
+            pix = fitz.Pixmap(fitz.csRGB, 150, 100, bytes(color) * 15000, False)
+            page.insert_image((start, 80, start + 150, 180), pixmap=pix)
+        page.insert_text((60, 200), "Figure 1: Results.")
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / "out")
+    image = fitz.Pixmap(figure.path)
+    assert image.pixel(70, 70) == (255, 0, 0)
+    assert image.pixel(image.width - 70, 70) == (0, 0, 255)
+
+
+def test_dense_panel_compression_preserves_dimensions_and_file_extension(tmp_path):
+    pdf = tmp_path / 'dense.pdf'
+    with fitz.open() as doc:
+        page = doc.new_page()
+        pixels = random.Random(42).randbytes(1500 * 1000 * 3)
+        page.insert_image((60, 60, 360, 260), pixmap=fitz.Pixmap(fitz.csRGB, 1500, 1000, pixels, False))
+        page.insert_text((60, 280), 'Figure 1: Photo.')
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    assert figure.path.suffix == '.jpg'
+    assert figure.path.read_bytes().startswith(b'\xff\xd8')
+    pix = fitz.Pixmap(figure.path)
+    assert pix.width >= 1500 and pix.height >= 1000
+
+
+def test_centered_figure_narrower_than_caption_keeps_its_header(tmp_path):
+    pdf = tmp_path / 'narrow.pdf'
+    with fitz.open() as panel, fitz.open() as doc:
+        chart = panel.new_page(width=300, height=180)
+        chart.insert_text((20, 12), 'Plot title')
+        chart.draw_rect((10, 48, 290, 135), fill=(0, 0, 1))
+        page = doc.new_page()
+        page.show_pdf_page(fitz.Rect(120, 120, 420, 300), panel, 0)
+        page.insert_text((70, 332), 'Figure 1: ' + 'Overview ' * 7, fontsize=11)
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    assert figure.image_available
+    image = fitz.Pixmap(figure.path)
+    # The title is inside the first 12 points. Extra white space below
+    # the chart may be trimmed, so check the text ink, not the aspect ratio.
+    assert any(image.pixel(x, y)[0] < 100 for y in range(10, 90) for x in range(90, 400))
+
+
+def test_long_text_inside_diagram_is_not_a_prose_boundary(tmp_path):
+    pdf = tmp_path / 'prompt.pdf'
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((70, 100, 470, 440), fill=(0.95, 0.95, 1))
+        page.insert_text((80, 130), 'System prompt')
+        page.insert_text((80, 300), '\n'.join(['These are the complete instructions to the system for this task.'] * 4))
+        page.insert_text((70, 465), 'Figure 1: ' + 'Overview ' * 7)
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    assert figure.image_available
+    assert fitz.Pixmap(figure.path).height > 1300
+
+
+def test_subfigure_labels_below_a_vector_clip_are_preserved(tmp_path):
+    pdf = tmp_path / 'subplots.pdf'
+    with fitz.open() as panel, fitz.open() as doc:
+        chart = panel.new_page(width=400, height=150)
+        chart.draw_rect(chart.rect, fill=(0, 0, 1))
+        page = doc.new_page()
+        page.show_pdf_page(fitz.Rect(70, 90, 470, 240), panel, 0)
+        page.insert_text((110, 257), '(a) Input      (b) Output', color=(1, 0, 0))
+        page.insert_text((70, 280), 'Figure 1: ' + 'Overview ' * 7)
+        doc.save(pdf)
+    figure, = extract_report_figures(pdf, tmp_path / 'out')
+    assert bytes((255, 0, 0)) in fitz.Pixmap(figure.path).color_count(colors=True)
+
+
+def test_contents_and_inline_mention_do_not_hide_actual_caption(tmp_path):
+    pdf = tmp_path / 'contents.pdf'
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((70, 95), 'Conclusion', fontname='hebo')
+        page.insert_text((460, 95), '34', fontname='hebo')
+        page = doc.new_page()
+        page.insert_text((70, 100), 'We give details in\nFigure 2. We consider two variants.')
+        page = doc.new_page()
+        page.draw_rect((70, 100, 420, 240), fill=(0, 0, 1))
+        page.insert_text((70, 260), 'Figure 2: Actual pipeline.')
+        doc.save(pdf)
+    for only in (None, 2):
+        figure, = extract_report_figures(pdf, tmp_path / 'out', only_number=only)
+        assert figure.page == 3 and figure.image_available
+        assert figure.caption == 'Figure 2: Actual pipeline.'
+
+
+def test_fallback_keeps_plot_labels_but_excludes_table_rules_and_heading_icons(tmp_path):
+    pdf = tmp_path / 'neighbors.pdf'
+    with fitz.open() as doc:
+        for table in (True, False):
+            page = doc.new_page()
+            if table:
+                page.insert_text((70, 82), 'Table 1: Evaluation')
+                for y in (95, 112, 135):
+                    page.draw_line((70, y), (420, y), color=(1, 0, 0))
+                page.insert_text((70, 108), 'Method       Result')
+            else:
+                page.insert_text((70, 130), '5.6  Results on our benchmark', fontname='hebo')
+                page.draw_rect((260, 121, 272, 133), fill=(1, 0, 0))
+            page.insert_text((80, 153), '(a) Input                     (b) Output', fontsize=8)
+            page.draw_rect((70, 159, 420, 275), fill=(0, 0, 1))
+            page.insert_text((70, 298), f'Figure {page.number + 1}: Results.')
+        doc.save(pdf)
+    figures = extract_report_figures(pdf, tmp_path / 'out')
+    assert len(figures) == 2
+    for figure in figures:
+        image = fitz.Pixmap(figure.path)
+        assert bytes((255, 0, 0)) not in image.color_count(colors=True)
+        assert 0.39 < image.height / image.width < 0.43
+
+
 def test_pipe_caption_recovers_both_panels_in_empirical_analysis(tmp_path):
     pdf = tmp_path / "cases.pdf"
     with fitz.open() as doc:
@@ -166,6 +372,7 @@ def test_adjacent_figure_label_is_not_an_inline_caption_continuation(tmp_path):
     pdf = tmp_path / "adjacent.pdf"
     with fitz.open() as doc:
         page = doc.new_page()
+        page.draw_line((70, 225), (360, 225))  # A rule spanning both columns.
         for x, number, color in [(70, 2, (1, 0, 0)), (222, 3, (0, 0, 1))]:
             page.draw_rect(fitz.Rect(x, 110, x + 138, 220), fill=color)
             page.insert_text((x, 245), f"Figure {number}: Accuracy across several runs.", fontsize=8)
@@ -176,6 +383,7 @@ def test_adjacent_figure_label_is_not_an_inline_caption_continuation(tmp_path):
     for figure, color in [(left, (255, 0, 0)), (right, (0, 0, 255))]:
         image = fitz.Pixmap(figure.path)
         assert image.pixel(100, 50) == color
+        assert image.width < 800
 
 
 def test_report_figures_include_experiment_on_boundary_page_but_not_appendix(tmp_path: Path) -> None:

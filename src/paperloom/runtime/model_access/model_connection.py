@@ -55,6 +55,20 @@ def verify_report_connection(model, address, vision_endpoint=None):
         raise ValueError("排队期间模型连接已变化，请重新查看连接后继续全文分析。")
 
 
+def context_window_tokens(form, config):
+    if "context_window_tokens" not in form:
+        return config.context_window_tokens if form.get("llm_model", config.model) == config.model else None
+    raw = str(form["context_window_tokens"]).strip()
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdecimal() or int(raw) < 1:
+        raise ValueError("模型上下文窗口必须是正整数，或留空按字符数分片。")
+    limit = report_output_limit(form, config)
+    if limit and limit >= int(raw):
+        raise ValueError("模型上下文窗口必须大于报告输出上限，才能为原文和提示词留出空间。")
+    return int(raw)
+
+
 def report_output_limit(form, config):
     if "report_output_limit" not in form:
         return config.report_output_limit

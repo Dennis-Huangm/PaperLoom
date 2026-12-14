@@ -102,6 +102,52 @@ def test_independent_figure_and_chunk_requests_overlap(report_case):
     assert checkpoint.state["chunks_done"] == 2
 
 
+def test_live_figure_and_rewrite_progress_are_independent(report_case, tmp_path):
+    from paperloom.runtime.jobs.manager import JobManager
+
+    figure_started, writing_started = Event(), Event()
+    release_figure, release_writing = Event(), Event()
+
+    def respond(key, user):
+        if key == "figure":
+            figure_started.set()
+            release_figure.wait(5)
+            return "方法图解读"
+        if key == "rewrite":
+            writing_started.set()
+            release_writing.wait(5)
+            return _valid_concurrent_report()
+        return "evidence"
+
+    _, _, _, generate = report_case(respond, figures=1, workers=3)
+    manager = JobManager(tmp_path)
+    try:
+        def run():
+            generate()
+
+        job = manager.submit("report", "fixture", run)
+        assert figure_started.wait(5) and writing_started.wait(5)
+        current = manager.get(job.id)
+        assert current.progress == 82 and len(current.model_requests) == 2
+        details = [r["detail"] for r in current.model_requests.values()]
+        assert any("精读改写" in text for text in details)
+        assert any("图示解读" in text for text in details)
+        record = json.loads((tmp_path / ".jobs" / f"{job.id}.json").read_text(encoding="utf-8"))
+        assert "model_requests" not in record["job"]
+        release_figure.set()
+        deadline = time.monotonic() + 2
+        while len(manager.get(job.id).model_requests) > 1 and time.monotonic() < deadline:
+            time.sleep(.01)
+        remaining, = manager.get(job.id).model_requests.values()
+        assert "精读改写" in remaining["detail"]
+    finally:
+        release_figure.set()
+        release_writing.set()
+        manager.executor.shutdown(wait=True)
+        manager.close()
+    assert manager.get(job.id).status == "succeeded"
+
+
 def test_parallel_model_budget_callbacks_remain_ordered_and_nonoverlapping(report_case):
     callback_active = 0
     overlap = []

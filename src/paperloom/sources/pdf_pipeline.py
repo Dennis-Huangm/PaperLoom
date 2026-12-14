@@ -17,6 +17,7 @@ from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation, task_warning
 from ..utils import normalize_space, read_json
 from .experiment_context import experiment_context
+from .figure_crops import figure_clip, overlaps_horizontally, save_figure
 from .figure_sections import (
     BACK_MATTER_HEADING_RE,
     END_EXPERIMENT_RE,
@@ -26,6 +27,7 @@ from .figure_sections import (
 )
 
 CAPTION_RE = re.compile(r"^(?:figure|fig\.?|图)\s*\d+[.:：|\s]", re.I)
+FIGURE_LABEL_RE = re.compile(r"(?:figure|fig\.?)\s*(\d+)", re.I)
 APPENDIX_REFERENCE_RE = re.compile(r"(?i:\bappendix)\s+([A-Z])\b")
 FIGURE_REFERENCE_RE = re.compile(r"\b(?:figures?|figs?\.?)\s*(\d+(?:(?:,\s*|\s+and\s+)\d+)*)\b", re.I)
 MAIN_FIGURE_TERMS = {
@@ -68,10 +70,6 @@ def is_reliable_main_figure(candidate: FigureCandidate) -> bool:
     return width >= 640 and height >= 360 and width * height >= 500_000
 
 
-def _overlaps_horizontally(rect: fitz.Rect, region: fitz.Rect) -> bool:
-    return min(rect.x1, region.x1) - max(rect.x0, region.x0) > 4
-
-
 def _caption_label(line: dict) -> re.Match[str] | None:
     spans = line.get("spans", [])
     text = normalize_space("".join(span["text"] for span in spans))
@@ -84,8 +82,12 @@ def _caption_label(line: dict) -> re.Match[str] | None:
     for span in spans:
         if not span.get("flags", 0) & 16:
             break
+        # The title may also be bold. A separate space after the complete
+        # label marks the boundary without treating prose as a caption.
+        if span["text"].isspace() and (match := FIGURE_LABEL_RE.fullmatch(normalize_space(label))):
+            return match
         label += span["text"]
-    return re.fullmatch(r"(?:figure|fig\.?)\s*(\d+)", normalize_space(label), re.I)
+    return FIGURE_LABEL_RE.fullmatch(normalize_space(label))
 
 
 def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect]]:
@@ -97,6 +99,14 @@ def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect
         start = 0
         for index in range(1, len(lines)):
             if _caption_label(lines[index]):
+                # A sentence ending in "Figure 2." can wrap just before the
+                # reference. Don't reserve that number ahead of the real caption.
+                prev = fitz.Rect(lines[index - 1]["bbox"])
+                here = fitz.Rect(lines[index]["bbox"])
+                prefix = "".join(s["text"] for s in lines[index - 1]["spans"]).rstrip()
+                if (abs(prev.x0 - here.x0) <= 3 and 0 < here.y0 - prev.y0 < 1.6 * prev.height
+                        and re.search(r"\b(?:in|see|from|as|of|by|to|on|and|with|is|at)$", prefix, re.I)):
+                    continue
                 segments.append(lines[start:index])
                 start = index
         if lines:
@@ -244,6 +254,12 @@ def _extract_report_figures(
                         or END_EXPERIMENT_RE.match(text)
                         or (standalone and (BACK_MATTER_HEADING_RE.fullmatch(text)
                                             or (appendix is not None and (heading_style or split_heading))))):
+                    # A detached right-aligned page number on the same baseline
+                    # marks a contents entry, not the start/end of a section.
+                    if any(t.isdigit() and other["bbox"][0] > line["bbox"][2] + 3 * body_size
+                           and abs(other["bbox"][3] - line["bbox"][3]) < 2.2
+                           for other, t in zip(lines, texts)):
+                        continue
                     events.append((fitz.Rect(line["bbox"]), text))
             if lines and not _caption_label(lines[0]):
                 paragraph = " ".join(texts)
@@ -252,8 +268,8 @@ def _extract_report_figures(
                            for number in re.findall(r"\d+", mention)}
                 if appendices or numbers:
                     events.append((fitz.Rect(block["bbox"]), _ExperimentReferences(appendices, numbers)))
-        events.extend((rect, (number, caption, rect))
-                      for number, caption, rect in _figure_caption_blocks(text_blocks))
+        captions = _figure_caption_blocks(text_blocks)
+        events.extend((rect, (number, caption, rect)) for number, caption, rect in captions)
         events.sort(key=lambda item: item[0].y0)
         if two_columns:
             ordered = []
@@ -269,6 +285,7 @@ def _extract_report_figures(
             ordered.extend(sorted(band, key=lambda item: (item[0].x0 >= midpoint - 12, item[0].y0)))
             events = ordered
         previous_captions: list[fitz.Rect] = []
+        drawings = None
         for _, value in events:
             if isinstance(value, _ExperimentReferences):
                 if role == "experiment" and not back_matter:
@@ -299,54 +316,17 @@ def _extract_report_figures(
                 seen_numbers.add(figure_number)
                 continue
             previous_caption_bottom = max(
-                (rect.y1 + 4 for rect in previous_captions if _overlaps_horizontally(rect, caption_rect)),
-                default=50.0,
+                (rect.y1 + 4 for rect in previous_captions if overlaps_horizontally(rect, caption_rect)),
+                default=page.rect.y0,
             )
-            horizontal_region = fitz.Rect(
-                max(page.rect.x0, caption_rect.x0 - 3),
-                page.rect.y0,
-                min(page.rect.x1, caption_rect.x1 + 3),
-                caption_rect.y0,
-            )
-            visual_rects: list[fitz.Rect] = []
-            for info in page.get_images(full=True):
-                for image_rect in page.get_image_rects(int(info[0])):
-                    if (
-                        image_rect.y0 >= previous_caption_bottom
-                        and image_rect.y1 <= caption_rect.y0 + 4
-                        and _overlaps_horizontally(image_rect, horizontal_region)
-                    ):
-                        visual_rects.append(image_rect)
-            for drawing in page.get_drawings():
-                drawing_rect = drawing.get("rect")
-                if (
-                    drawing_rect
-                    and drawing_rect.y0 >= previous_caption_bottom
-                    and drawing_rect.y1 <= caption_rect.y0 + 4
-                    and _overlaps_horizontally(drawing_rect, horizontal_region)
-                ):
-                    visual_rects.append(drawing_rect)
-            # Keep the nearest vertical cluster. Earlier tables/figures in the
-            # same column must not become part of this figure's illustration.
-            cluster_top = caption_rect.y0
-            cluster_rects: list[fitz.Rect] = []
-            for rect in sorted(visual_rects, key=lambda r: r.y1, reverse=True):
-                if cluster_top - rect.y1 > 35:
-                    break
-                cluster_top = min(cluster_top, rect.y0)
-                cluster_rects.append(rect)
-            top = max(previous_caption_bottom, cluster_top - 5)
-            bottom = caption_rect.y0 - 4
+            if drawings is None:
+                drawings = page.get_drawings(extended=True)
+            clip = figure_clip(page, drawings, text_blocks, caption_rect, previous_caption_bottom, body_size, captions)
             previous_captions.append(caption_rect)
-            available = cluster_top < caption_rect.y0 and bottom - top >= 70
-            # Expand horizontally to the visual cluster so short centered captions
-            # do not slice off the left and right edges of wide figures.
-            clip_x0 = min([horizontal_region.x0, *(r.x0 - 3 for r in cluster_rects)])
-            clip_x1 = max([horizontal_region.x1, *(r.x1 + 3 for r in cluster_rects)])
-            clip = fitz.Rect(max(page.rect.x0, clip_x0), top, min(page.rect.x1, clip_x1), bottom)
+            available = not clip.is_empty
             path = figures_dir / f"page-figure-{figure_number:02d}-page-{page_index + 1:02d}.png"
             if available:
-                page.get_pixmap(matrix=fitz.Matrix(2.2, 2.2), clip=clip, alpha=False).save(path)
+                path = save_figure(page, clip, path)
             candidate = FigureCandidate(
                 path=path,
                 page=page_index + 1,

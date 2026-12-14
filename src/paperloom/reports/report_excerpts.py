@@ -1,9 +1,10 @@
 """Select source passages from the sections of a stored deep report."""
 from collections.abc import Iterator
+import re
 
 from markdown_it import MarkdownIt
 
-
+METHOD_BLOCK = re.compile(r"<!-- method-figures -->.*?<!-- /method-figures -->", re.S)
 _EVIDENCE_SECTIONS = {"研究问题与背景", "核心方法", "主要贡献", "实验设置", "关键结果", "局限性", "可复现性"}
 _WEEKLY_PRIORITY = {"实验设置", "关键结果", "局限性"}
 _DOSSIER_SECTIONS = {
@@ -29,7 +30,7 @@ def _sections(text: str) -> Iterator[tuple[str, str]]:
 def report_excerpt(text: str) -> str:
     """Keep each comparison section within its own budget."""
     sections = [block[:1300] + ("\n[本节摘录已截断]" if len(block) > 1300 else "")
-                for title, block in _sections(text) if title in _EVIDENCE_SECTIONS]
+                for title, block in _sections(METHOD_BLOCK.sub("", text)) if title in _EVIDENCE_SECTIONS]
     return "\n\n".join(sections) if sections else text[:9000]
 
 
@@ -41,14 +42,12 @@ def weekly_excerpt(text: str, budget: int) -> str:
                 if title in _EVIDENCE_SECTIONS or title in _DOSSIER_SECTIONS]
     if not sections or budget < 3 * len(sections):
         return text[:budget]
-    # Published method sections start with the optional figure gallery. Give
-    # the authored explanation its share whenever there is prose after it.
+    # Keep the prose budget independent of how many illustrations interrupt it.
     for i, (title, block) in enumerate(sections):
-        if title == "核心方法":
-            prefix, marker, gallery = block.partition("<!-- method-figures -->")
-            _, end, prose = gallery.partition("<!-- /method-figures -->")
-            if marker and end and prose.strip():
-                sections[i] = title, prefix.rstrip() + "\n\n" + prose.lstrip()
+        if title in {"核心方法", "研究问题与背景"}:
+            prose = METHOD_BLOCK.sub("", block).strip()
+            if "\n" in prose:
+                sections[i] = title, prose
     # Results, conditions and limitations get double shares. Fill short sections
     # first so their unused space remains available to the longer sections.
     remaining = budget - 2 * (len(sections) - 1)

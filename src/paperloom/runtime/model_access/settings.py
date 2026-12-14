@@ -69,6 +69,8 @@ def _preset_id_value(form: Any, name: str) -> str:
 
 
 def build_config_update(form: Any) -> dict[str, Any]:
+    if "shard_mode" in form and form["shard_mode"] not in ("chapter", "economy"):
+        raise ValueError("请选择章节精读或经济模式")
     provider = str(form.get("discovery_provider", DiscoveryConfig().provider)).strip()
     if provider not in {"auto", "arxiv", "hybrid"}:
         raise ValueError("无效的检索来源模式")
@@ -189,6 +191,7 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "base_url_env": _env_name(form, "llm_base_url_env"),
             "temperature": _float_value(form, "llm_temperature", 0, 2),
             "max_chunk_chars": _int_value(form, "max_chunk_chars", 4000, 200000),
+            **({"shard_mode": form["shard_mode"]} if "shard_mode" in form else {}),
             **(
                 {"overview_text_chars": _int_value(form, "overview_text_chars", 4000, 100000)}
                 if "overview_text_chars" in form
