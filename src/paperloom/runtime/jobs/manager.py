@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..artifacts import result_artifact_url
-from ...config import AppConfig
+from ...config import AppConfig, low_memory_mode
 from .task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from .job_store import JobStore
 from .job_requests import (
@@ -133,16 +133,18 @@ class _JobThreads:
 class JobManager:
     """Durable background jobs with explicit recovery requests.
 
-    Production runs without a concurrency cap. An explicit limit remains
-    available to internal callers that need a bounded queue.
+    Normal runs have no concurrency cap. Low-memory deployments run one job at a time.
     """
 
     def __init__(self, output_root: Path, max_parallel: int | None = None, *,
                  profile_is_deleted: Callable[[str], bool] | None = None) -> None:
         self.output_root = output_root.resolve()
+        self.low_memory = low_memory_mode()
+        if self.low_memory:
+            max_parallel = 1
         self.store = JobStore(self.output_root)
         self.executor = _JobThreads() if max_parallel is None else ThreadPoolExecutor(
-            max_workers=8, thread_name_prefix="paperloom-gui"
+            max_workers=1 if self.low_memory else 8, thread_name_prefix="paperloom-gui"
         )
         self.jobs: dict[str, BackgroundJob] = {}
         self.pending: list[tuple[str, Callable[[], Path | None]]] = []
@@ -345,7 +347,7 @@ class JobManager:
 
     def set_max_parallel(self, value: int) -> None:
         with self.lock:
-            self.max_parallel = self._bounded_parallelism(value)
+            self.max_parallel = 1 if self.low_memory else self._bounded_parallelism(value)
             self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:

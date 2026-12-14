@@ -66,6 +66,81 @@ paperloom --config config.yaml gui
 
 下面的 `paperloom` 命令需在已激活环境中执行，也可使用 `python -m paperloom`。Windows 还可使用 `scripts/run.ps1 <命令>`。Python 包、发行包与命令统一命名为 `paperloom`，不再提供旧名称入口。
 
+<a id="linux-server"></a>
+## Linux 服务器部署
+
+以下示例使用普通用户，项目目录为 `~/PaperLoom`。安装脚本只为项目安装 Python 依赖。Ubuntu 22.04 的系统 Python 3.10 用来引导 uv，项目的 Python 3.12 保存在 `.python/`。已有 3.11 或更新版本时可指定 `PYTHON=python3.12 bash setup.sh`。安装需要访问 Python 包源，下载独立解释器还需要访问 GitHub。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-venv ca-certificates curl
+cd ~/PaperLoom
+chmod 700 .
+bash setup.sh
+bash start.sh --low-memory
+```
+
+前台测试默认监听服务器的 `127.0.0.1:8000`。如需改端口，可用 `PAPERLOOM_PORT=8010 bash start.sh`。结束前台测试后再启动常驻服务，同一输出目录只允许一个队列。Linux 环境使用 `.venv-linux/bin/python`，以下命令均从项目根目录执行。
+
+### 从 Windows 迁移
+
+1. 等待任务结束，暂停调度和写入。保留原件，通过 SSH 复制 `.env`、`config.yaml`、`profiles/` 和完整输出目录（默认 `run/`），包含隐藏子目录。跳过 Windows 的 `.venv/`、`run/.desktop-gui/`、临时下载和锁文件。可执行 `chmod 600 .env config.yaml` 限制凭据文件的访问。
+2. 检查 `output_dir`。使用相对路径 `run` 最方便。请把 Windows 绝对路径改为服务器上的路径。检查 `.env` 的代理地址、模型地址和证书路径。服务器能直连时，移除指向旧电脑的 `HTTP_PROXY`、`HTTPS_PROXY`，设 `ARXIV_PDF_BACKEND=httpx`。按需关闭 Zotero 和 Obsidian。
+3. 执行 `bash setup.sh`。若 `config.yaml` 使用默认输出目录 `run` 且该目录已存在，脚本会自动修正可定位的版本差异报告、队列项目根目录和同步请求中的 Windows 路径，原 JSON 保存到 `backups/windows-paths-*/`；若配置了自定义输出目录（包括项目外路径），脚本只执行只读预览并提示手动应用命令。迁移会跳过损坏的旧记录且不中断安装，拒绝符号链接，并保留找不到的目标、历史报告内容和桌面应用的验证状态检查。自定义目录、旧输出目录已改名、存在多个历史来源路径或安装后才复制数据时，停服运行 `.venv-linux/bin/python scripts/linux/migrate.py` 只读预览（必要时追加 `--source-project`、`--source-output` 指定原 Windows 路径前缀），确认后追加 `--apply` 应用。重复运行不会重复改写已经迁移的路径。
+4. 核对方向、报告、PDF 和阅读会话，再决定在哪台设备启用调度。迁移是一次性复制，两个资料库后续独立写入。
+
+### systemd 常驻与 SSH 访问
+
+```bash
+mkdir -p ~/.config/systemd/user/paperloom.service.d
+install -m 600 scripts/linux/paperloom.service ~/.config/systemd/user/
+# 小内存机器建议启用以下配置，普通机器可以跳过这一行
+install -m 600 scripts/linux/low-memory.conf ~/.config/systemd/user/paperloom.service.d/
+systemd-analyze --user verify scripts/linux/paperloom.service
+sudo loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now paperloom
+systemctl --user status paperloom --no-pager
+curl --unix-socket "$PWD/.socket/gui.sock" -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1/
+```
+
+服务以当前用户身份运行，启用 linger 后退出 SSH 会话仍会运行，系统启动时也会启动该用户的服务管理器。换目录时同步修改用户单元中的 `WorkingDirectory` 和 `EnvironmentFile`。默认使用项目下的私有 Unix 套接字，禁止其他账号通过共享的回环端口访问。无需开放入站网页端口。在电脑上运行以下命令，将 `alice` 和 `server` 替换为实际用户名与 SSH 主机或别名。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 127.0.0.1:18000:/home/alice/PaperLoom/.socket/gui.sock alice@server
+```
+
+保持连接并访问 [本机转发页面](http://127.0.0.1:18000/)。若 OpenSSH 禁止套接字转发，可在仅受信任的单用户主机上写入 `.server.env`，设置 `PAPERLOOM_PRIVATE_SOCKET=0`，重启后改用 `-L 127.0.0.1:18000:127.0.0.1:8000`。
+
+低内存模式在运行时将后台任务、报告分析、预取和推荐评分并发数限制为 1，使用经济模式与 PyMuPDF，关闭 Docling。低内存服务配置另设 `MemoryHigh=300M`、`MemoryMax=480M`、`MemorySwapMax=512M`，需要系统支持内存控制器。大图、扫描件或批量任务仍可能触发内存限制。遇到服务反复重启请检查日志并增加可用内存。关闭低内存模式时移走用户服务目录下的 `low-memory.conf`，重新加载单元再重启。
+
+```bash
+systemctl --user show paperloom -p MemoryCurrent -p NRestarts
+journalctl --user -u paperloom -n 80 --no-pager
+systemctl --user restart paperloom
+# 升级前先等任务结束
+systemctl --user stop paperloom
+# 更新源码后
+bash setup.sh
+systemctl --user daemon-reload
+systemctl --user start paperloom
+```
+
+### 可选的 HTTPS 域名与登录认证
+
+仅用于个人服务。所有登录者共享同一套凭据和操作权限。默认建议使用上述 SSH 模式。域名模式要求本机 Nginx 对整个站点做认证，且服务器本地用户及进程都可信。请先配置域名解析和 TLS 证书。
+
+1. 安装 `nginx` 和 `apache2-utils`。用 `sudo htpasswd -B /etc/nginx/paperloom.htpasswd reader` 设置独立密码，首次创建文件才添加 `-c`。将文件属组设为 Nginx 工作进程的组（Ubuntu 通常为 `www-data`），权限设为 `640`。
+2. 复制 [Nginx 配置示例](../scripts/linux/nginx.conf.example) 为独立站点，替换所有示例域名及证书路径。请保留所有路径的认证、真实 Host、HTTPS 标记和覆盖用户头的设置。不要单独映射静态文件、报告目录或项目根目录。检查 `sudo nginx -t` 后再重载。
+3. 在项目根目录的 `.server.env` 中写入以下两行。该文件供 systemd 使用，不放入任何密码。
+
+```dotenv
+PAPERLOOM_PRIVATE_SOCKET=0
+PAPERLOOM_PUBLIC_HOST=papers.example.org
+```
+
+4. `systemctl --user restart paperloom` 后访问独立域名根路径。未登录请求应返回 401，登录后检查报告和设置。应用校验精确域名、HTTPS、代理用户头及修改请求的同源 Origin。域名不含端口，仅支持标准 HTTPS 端口。停用时先关闭该代理站点，再撤下两个变量并重启服务。
+
 ### 从旧环境升级
 
 建议新建虚拟环境，再按上面的步骤安装当前源码；现有 `config.yaml`、`.env`、`profiles/` 和 `run/` 可继续使用。安装新发行包不会自动卸载旧发行包或清除旧命令；复用环境时应先确认并卸载旧发行包，再重新安装当前项目。

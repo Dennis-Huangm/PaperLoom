@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 import pymupdf as fitz
 
-from ..config import PDFConfig
+from ..config import PDFConfig, runtime_pdf
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation, task_warning
 from ..utils import normalize_space, read_json
@@ -364,7 +364,7 @@ def extract_pre_experiment_figures(pdf_path: Path, output_dir: Path, max_pages: 
 
 class PDFParser:
     def __init__(self, config: PDFConfig) -> None:
-        self.config = config
+        self.config = runtime_pdf(config)
 
     def parse(self, pdf_path: Path, output_dir: Path) -> ParsedPaper:
         task_checkpoint()

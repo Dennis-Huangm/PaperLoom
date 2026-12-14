@@ -6,6 +6,11 @@ config.agentict2i.example.yaml
 backups/
 restored/
 .venv/
+.venv-linux/
+.bootstrap/
+.python/
+.server.env
+.socket/
 __pycache__/
 .pytest_cache/
 .mypy_cache/

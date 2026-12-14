@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from threading import Lock
 
+from ..config import runtime_pdf
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_checkpoint_data, task_warning, task_progress
 from ..runtime.model_access.llm import (
@@ -112,7 +113,7 @@ class ReportCheckpoint:
             self.root = base / uuid.uuid4().hex
             self.root.mkdir(parents=True, exist_ok=True)
             self._write(self.root / "identity.json", {"identity": identity})
-        self.pdf_config = asdict(config.pdf)
+        self.pdf_config = asdict(runtime_pdf(config.pdf))
         self.source = ""
         self.model_identity = None
         self._request_lock = Lock()

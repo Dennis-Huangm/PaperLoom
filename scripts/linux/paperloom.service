@@ -1,0 +1,18 @@
+[Unit]
+Description=PaperLoom personal research assistant
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/PaperLoom
+Environment=PAPERLOOM_PRIVATE_SOCKET=1
+EnvironmentFile=-%h/PaperLoom/.server.env
+ExecStart=/bin/bash ./start.sh
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

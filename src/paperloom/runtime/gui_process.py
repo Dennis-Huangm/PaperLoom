@@ -38,8 +38,21 @@ def restartable_server(app, port, *, open_browser=False):
                 import webbrowser
                 threading.Thread(target=webbrowser.open, args=(f'http://127.0.0.1:{port}',), daemon=True).start()
 
-    server = GuiServer(uvicorn.Config(app, host='127.0.0.1', port=port,
-                                           log_level='info', timeout_graceful_shutdown=30))
+    access = getattr(app.state, "browser_access", None)
+    if access is None:
+        from ..config import resolve_browser_access
+        access = resolve_browser_access()
+    uds = None
+    if access.private_socket:
+        directory = app.state.project_root / ".socket"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.getuid():
+            raise RuntimeError("Private socket directory must belong to this user and have mode 0700")
+        uds = str(directory / "gui.sock")
+    server = GuiServer(uvicorn.Config(
+        app, host='127.0.0.1', port=port, uds=uds, log_level='info',
+        forwarded_allow_ips='127.0.0.1', timeout_graceful_shutdown=30,
+    ))
     restart = threading.Event()
     app.state.shutdown_requested = threading.Event()
 

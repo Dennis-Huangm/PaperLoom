@@ -1,7 +1,7 @@
 """settings page adapters."""
 from __future__ import annotations
 
-from ...config import AppConfig, load_config
+from ...config import AppConfig, load_config, low_memory_mode
 from ...profiles.profiles import ProfileManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
@@ -67,6 +67,7 @@ def register_routes(
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, saved: str = "") -> HTMLResponse:
         current = current_config()
+        access = app.state.browser_access
         obsidian_connection = ObsidianExporter(current, project_root).status()
         obsidian_open_url = _obsidian_open_url(current, obsidian_connection)
         return templates.TemplateResponse(
@@ -75,6 +76,9 @@ def register_routes(
             context(
                 request,
                 "settings",
+                low_memory=low_memory_mode(),
+                private_socket=access.private_socket,
+                public_proxy=access.public_proxy,
                 saved=saved,
                 service_instance=instance,
                 can_restart=hasattr(app.state, "request_restart"),

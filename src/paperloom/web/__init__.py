@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .validation import ARXIV_ID_RE
+from .browser_access import browser_error, resolve_browser_access
 from .routes import (
     recommendations as recommendations_routes,
     library as library_routes,
@@ -67,6 +68,7 @@ from ..runtime.model_access.settings import save_discovery_settings, update_dote
 
 
 def create_app(config_path: Path | str) -> FastAPI:
+    access = resolve_browser_access()
     config_path = Path(config_path).resolve()
     project_root = config_path.parent
     profiles = ProfileManager(project_root)
@@ -120,6 +122,7 @@ def create_app(config_path: Path | str) -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+    app.state.browser_access = access
     app.state.config_path = config_path
     app.state.project_root = project_root
     app.state.output_root = output_root
@@ -139,27 +142,10 @@ def create_app(config_path: Path | str) -> FastAPI:
         return request_config.get() or load_config(config_path)
 
     @app.middleware("http")
-    async def enforce_local_browser_boundary(request: Request, call_next):
-        local_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
-        # Loopback binding alone does not reject an external hostname resolving
-        # to this machine. Protect reads as well as mutations from that route.
-        try:
-            host = request.url.hostname
-        except ValueError:
-            host = None
-        if host not in local_hosts:
-            return JSONResponse({"detail": "仅允许通过本机地址访问"}, status_code=400)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            origin = request.headers.get("origin")
-            try:
-                origin_url = urlparse(origin) if origin is not None else None
-                valid_origin = origin_url is None or (
-                    origin_url.scheme in {"http", "https"} and origin_url.hostname in local_hosts
-                )
-            except ValueError:
-                valid_origin = False
-            if not valid_origin or request.headers.get("sec-fetch-site") == "cross-site":
-                return JSONResponse({"detail": "已拒绝跨站请求"}, status_code=403)
+    async def enforce_browser_boundary(request: Request, call_next):
+        error = browser_error(request, access.public_host)
+        if error is not None:
+            return error
         supplied_profile = request.headers.get("x-paperloom-profile")
         is_static_or_artifact = (
             request.method in {"GET", "HEAD", "OPTIONS"}

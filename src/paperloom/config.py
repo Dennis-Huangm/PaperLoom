@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from pathlib import Path
 import math
+import os
 import re
 from typing import Any
 
@@ -278,6 +279,63 @@ class AppConfig:
 
 def _section(cls: type, data: dict[str, Any], name: str):
     return cls(**(data.get(name) or {}))
+
+
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserAccess:
+    public_host: str = ""
+    private_socket: bool = False
+
+    @property
+    def public_proxy(self) -> bool:
+        return bool(self.public_host)
+
+
+def public_host() -> str:
+    host = os.environ.get("PAPERLOOM_PUBLIC_HOST", "").lower()
+    if host and (len(host) > 253 or "." not in host or host.rsplit(".", 1)[1].isdigit()
+                 or not all(_HOST_LABEL.fullmatch(label) for label in host.split("."))):
+        raise ValueError("PAPERLOOM_PUBLIC_HOST 仅接受单个 HTTPS 域名，不含协议、端口和路径")
+    return host
+
+
+def resolve_browser_access() -> BrowserAccess:
+    domain = public_host()
+    raw_socket = os.environ.get("PAPERLOOM_PRIVATE_SOCKET")
+    if raw_socket in (None, "", "0"):
+        requested_socket = False
+    elif raw_socket == "1":
+        requested_socket = True
+    else:
+        raise ValueError("PAPERLOOM_PRIVATE_SOCKET 仅支持 0 或 1")
+    private_socket = os.name == "posix" and requested_socket
+    if private_socket and domain:
+        raise ValueError("Choose either a private SSH socket or a public HTTPS host")
+    return BrowserAccess(public_host=domain, private_socket=private_socket)
+
+
+def low_memory_mode() -> bool:
+    return os.environ.get("PAPERLOOM_LOW_MEMORY") == "1"
+
+
+def runtime_workers(default: int) -> int:
+    return 1 if low_memory_mode() else default
+
+
+def runtime_llm(config: LLMConfig) -> LLMConfig:
+    """Limit execution without changing settings or persisted job and batch snapshots."""
+    if not low_memory_mode():
+        return config
+    return replace(config, analysis_workers=1, scoring_workers=1, shard_mode="economy")
+
+
+def runtime_pdf(config: PDFConfig) -> PDFConfig:
+    if not low_memory_mode():
+        return config
+    return replace(config, parser="pymupdf", use_docling_if_available=False)
 
 
 def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:

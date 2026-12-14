@@ -73,6 +73,8 @@ paperloom gui
 
 以后激活同一环境，运行 `paperloom gui`。指定 Python 路径、更改端口等操作见 [安装与启动参数](docs/CLI.md#installation)。
 
+**Linux 服务器**可在项目根目录执行 `bash setup.sh` 和 `bash start.sh --low-memory`。Ubuntu 22.04 可用系统 Python 3.10 引导安装独立的 Python 3.12。常驻运行建议用 systemd 和 SSH 隧道，详见 [服务器部署、数据迁移与 HTTPS 访问](docs/CLI.md#linux-server)。
+
 <a id="web-workflow"></a>
 ## 功能 Quickstart
 

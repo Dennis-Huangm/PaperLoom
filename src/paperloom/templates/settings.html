@@ -21,12 +21,15 @@
   <header class="page-heading compact-heading">
     <div><p class="section-kicker">PREFERENCES</p><h1>设置</h1><p>管理模型连接，按你的研究习惯调整工作环境。</p></div>
     <div class="settings-heading-actions">
-      <span class="settings-local-note"><i class="fas fa-lock" aria-hidden="true"></i>仅限本机访问</span>
+      <span class="settings-local-note"><i class="fas fa-lock" aria-hidden="true"></i>{% if public_proxy %}HTTPS 认证代理{% elif private_socket %}私有套接字{% else %}仅限本机访问{% endif %}</span>
       <button type="button" class="button secondary" id="restart-service" data-instance="{{ service_instance }}" {% if not can_restart %}disabled title="当前启动方式由外部程序管理"{% endif %}><i class="fas fa-redo" aria-hidden="true"></i>重启服务</button>
       <a class="button secondary" href="/backups"><i class="fas fa-history" aria-hidden="true"></i>备份与恢复</a>
     </div>
   </header>
   <p id="restart-service-status" role="status" hidden></p>
+  {% if low_memory %}
+  <div class="notice">低内存模式已开启。后台队列每次执行一个任务，评分和报告分析并发数为 1，使用经济模式和 PyMuPDF，停用 Docling。下方显示已保存的偏好，这些限制解除后才会按偏好执行。</div>
+  {% endif %}
   {% if saved == 'config' %}<div class="notice success">✓ 全局设置已写入 config.yaml，检索与排序参数已写入当前研究方向档案。</div>{% endif %}
   {% if saved == 'credentials' %}<div class="notice success">✓ 模型与凭据已保存，新创建的任务立即生效。</div>{% endif %}
   {% if saved == 'model-preset' %}<div class="notice success">✓ 模型配置已另存并启用，之后可快捷切换。</div>{% endif %}

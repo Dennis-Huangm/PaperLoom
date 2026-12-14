@@ -14,7 +14,7 @@ import shutil
 import uuid
 from zoneinfo import ZoneInfo
 
-from ..config import AppConfig
+from ..config import AppConfig, runtime_workers
 from ..integrations.obsidian import ObsidianExporter
 from ..papers.models import FigureCandidate, Paper, ReportArtifact, VerifiedMetadata
 from ..papers.paper_data import PaperResolver, local_paper_item
@@ -145,7 +145,7 @@ class PaperReportBuilder:
         reviews = reviewed_material(self.output_root, paper) if not demo else {}
         publication = None
         if not demo:
-            task_progress("正在并行核验元数据、解析 PDF 与提取论文图示…", 22)
+            task_progress("正在核验元数据、解析 PDF 与提取论文图示…", 22)
             pdf_path = paper_dir / "paper.pdf"
             html_stage = paper_dir / "_html_stage"
             # Restore reusable checkpoints synchronously before launching network/parse tasks.
@@ -167,7 +167,8 @@ class PaperReportBuilder:
                 return self.clients.arxiv_html.fetch(f"{paper.arxiv_id}{revision}", html_stage)
 
             try:
-                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="report-prefetch") as prefetch_pool:
+                with ThreadPoolExecutor(max_workers=runtime_workers(3),
+                                        thread_name_prefix="report-prefetch") as prefetch_pool:
                     meta_future = prefetch_pool.submit(copy_context().run, _verify_meta)
                     parse_future = (
                         prefetch_pool.submit(copy_context().run, _download_and_parse)
