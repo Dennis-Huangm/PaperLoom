@@ -106,6 +106,17 @@ networkRows.forEach(row => {
 });
 networkAll?.addEventListener('click', () => runNetworkChecks(networkRows));
 
+// Load `target` afresh: assigning a URL that differs only in its #fragment would merely scroll.
+const loadFresh = (target) => {
+  const url = new URL(target, window.location.href);
+  if (url.pathname === window.location.pathname && url.search === window.location.search) {
+    window.history.replaceState(null, '', url.href);
+    window.location.reload();
+  } else {
+    window.location.replace(url.href);
+  }
+};
+
 // Request a restart, then load `target` (or reload) once a new service instance answers.
 const restartService = async (button, status, instance, request, waiting, target = '') => {
   button.disabled = true;
@@ -133,7 +144,7 @@ const restartService = async (button, status, instance, request, waiting, target
       if (response.ok) {
         const result = await readJson(response, '');
         if (result.instance && result.instance !== instance) {
-          if (target) window.location.replace(target);
+          if (target) loadFresh(target);
           else window.location.reload();
           return;
         }
@@ -549,7 +560,7 @@ if (cloudSection) {
       const response = await scopedFetch('/backups/cloud/status', {cache:'no-store'});
       const state = await readJson(response, '');
       if (response.ok && !state.running) {
-        window.location.replace('/backups#cloud');
+        loadFresh('/backups#cloud');
         return;
       }
       if (state.running) {
