@@ -105,7 +105,11 @@ DailyPipeline and feature orchestrators
   by the overview backoff and the reading chat's tool loop. A stream that breaks off after
   part of the answer arrived is continued: the received text up to its last line break goes
   back as the assistant's message with `CONTINUE_PROMPT`, up to `MAX_CONTINUATIONS` times
-  (not in JSON mode, and not when a stream merely ends without a finish reason). Some relays
+  (not in JSON mode, and not when a stream merely ends without a finish reason). A cut after
+  `LONG_STREAM_SECONDS` most likely met a relay's duration cap and continues at once; an
+  earlier cut waits `CUT_RETRY_DELAYS` (a busy provider waits `BUSY_RETRY_DELAYS`). Attempt
+  records keep the provider's error event type, code and a short message with token-like
+  runs removed (`provider_error_fields`). Some relays
   report a rate or concurrency limit as an error event inside an HTTP 200 stream;
   `provider_busy` treats it as HTTP 429 and waits `BUSY_RETRY_DELAYS`. `chat()` is a shortcut for a
   general request. Attempt events go to an explicit `on_attempt` observer or to observers

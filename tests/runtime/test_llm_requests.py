@@ -8,7 +8,8 @@ from openai import APIError, APIStatusError, APITimeoutError, OpenAI
 
 from paperloom.config import AppConfig, LLMConfig
 from paperloom.runtime.model_access.llm import (
-    BUSY_RETRY_DELAYS, CONTINUE_PROMPT, MAX_CONTINUATIONS, AnswerInterrupted, AnswerTruncated, LLMClient,
+    BUSY_RETRY_DELAYS, CONTINUE_PROMPT, CUT_RETRY_DELAYS, MAX_CONTINUATIONS, AnswerInterrupted, AnswerTruncated,
+    LLMClient,
     ModelRequest, is_transient,
 )
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
@@ -413,6 +414,57 @@ def test_final_synthesis_cut_again_and_again_waits_for_manual_resume(offline_llm
         assert not (checkpoint.root / "report-rewrite.json").exists()
         assert "streamed answer" in reporter.generate(*args)
     assert (checkpoint.root / "report-rewrite.json").is_file()
+
+
+def cut_then_finish(error_event):
+    """A first answer cut off by ``error_event`` after one line, then the rest of it."""
+    class CutStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield next(stream_events(parts=("first line\n",)))
+            yield error_event
+
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=CutStream())
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=b"".join(stream_events(parts=("second line",))))
+
+    return respond
+
+
+UPSTREAM = b'data: {"error":{"message":"upstream reset for key sk-abcdefghijklmnopqrstuvwxyz0123","type":"server_error","code":"upstream_error"}}\n\n'
+
+
+def test_a_cut_answer_logs_what_the_provider_said_without_secrets(offline_llm):
+    events = []
+    llm, requests, _ = offline_llm(cut_then_finish(UPSTREAM))
+    assert llm.complete(CHUNK, on_attempt=events.append).text == "first line\nsecond line"
+    cut = [e for e in events if e["event"] == "finished"][0]
+    assert cut["outcome"] == "AnswerInterrupted"
+    assert cut["provider_error_type"] == "server_error" and cut["provider_error_code"] == "upstream_error"
+    assert cut["provider_error"] == "upstream reset for key <redacted>" and cut["provider_busy"] is False
+
+
+def test_an_early_cut_waits_before_continuing(offline_llm):
+    llm, requests, sleeps = offline_llm(cut_then_finish(UPSTREAM))
+    assert llm.complete(CHUNK).text == "first line\nsecond line"
+    assert sum(sleeps) == pytest.approx(CUT_RETRY_DELAYS[0])
+
+
+def test_a_long_stream_cut_continues_at_once(offline_llm, monkeypatch):
+    monkeypatch.setattr("paperloom.runtime.model_access.llm.LONG_STREAM_SECONDS", 0.0)
+    llm, requests, sleeps = offline_llm(cut_then_finish(UPSTREAM))
+    assert llm.complete(CHUNK).text == "first line\nsecond line"
+    assert not sleeps
+
+
+def test_a_cut_for_a_busy_provider_waits_like_a_rate_limit(offline_llm):
+    llm, requests, sleeps = offline_llm(cut_then_finish(BUSY))
+    assert llm.complete(CHUNK).text == "first line\nsecond line"
+    assert sum(sleeps) == pytest.approx(BUSY_RETRY_DELAYS[0])
 
 
 def test_a_cut_json_answer_is_not_continued(offline_llm):

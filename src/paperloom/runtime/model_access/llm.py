@@ -56,7 +56,13 @@ _PROVIDER_BUSY = re.compile(r"rate.?limit|concurrency limit|too many (?:concurre
 # Seconds to wait before each repeat of a request the provider refused as busy.
 BUSY_RETRY_DELAYS = (15.0, 30.0, 60.0)
 # Relays may cut a long stream (one cuts at ten minutes): continue a cut answer this often.
-MAX_CONTINUATIONS = 2
+MAX_CONTINUATIONS = 3
+# A stream cut after this long most likely met a relay's duration cap: continue at once.
+LONG_STREAM_SECONDS = 300.0
+# An earlier cut means the service is struggling: wait this long before each continuation.
+CUT_RETRY_DELAYS = (15.0, 45.0, 90.0)
+# Token-like runs in a provider's error message, kept out of request logs.
+_SECRET_LIKE = re.compile(r"[A-Za-z0-9_\-]{24,}")
 CONTINUE_PROMPT = ("上一条回答在传输途中断开了，上面是已经收到的部分。请从断开处继续输出剩余内容："
                    "不要重复已有内容，不要添加任何说明，保持原来的格式，直接接着写到结束。")
 
@@ -197,6 +203,33 @@ def provider_busy(exc: BaseException) -> bool:
     body = exc.body if isinstance(exc.body, dict) else {}
     code = str(body.get("code") or body.get("type") or "")
     return "rate_limit" in code or code == "429" or bool(_PROVIDER_BUSY.search(exc.message or ""))
+
+
+def provider_error_fields(exc: BaseException) -> dict[str, Any]:
+    """What a provider said in an error event that ended or refused a stream, for request logs.
+
+    Only the event's type and code and a short message with token-like runs removed are
+    kept; a transport failure has no such event and returns nothing.
+    """
+    cause = exc.__cause__ if isinstance(exc, AnswerInterrupted) else exc
+    if not isinstance(cause, APIError) or isinstance(cause, (APIStatusError, APIConnectionError)):
+        return {}
+    body = cause.body if isinstance(cause.body, dict) else {}
+    fields = {
+        "provider_error_type": str(body.get("type") or "")[:60],
+        "provider_error_code": str(body.get("code") or "")[:60],
+        "provider_error": _SECRET_LIKE.sub("<redacted>", str(cause.message or ""))[:120],
+    }
+    return {name: value for name, value in fields.items() if value} | {"provider_busy": provider_busy(cause)}
+
+
+def _continue_delay(exc: AnswerInterrupted, elapsed: float, continuation: int) -> float:
+    """Seconds to wait before continuing an answer cut off after ``elapsed`` seconds."""
+    if provider_busy(exc.__cause__):
+        return BUSY_RETRY_DELAYS[min(continuation, len(BUSY_RETRY_DELAYS)) - 1]
+    if elapsed >= LONG_STREAM_SECONDS:
+        return 0.0
+    return CUT_RETRY_DELAYS[min(continuation, len(CUT_RETRY_DELAYS)) - 1]
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -650,6 +683,7 @@ class LLMClient:
             except (APIError, IncompleteAnswer) as exc:
                 outcome = type(exc).__name__
                 failure = connection_failure(exc, progress.chars, "response_headers_seconds" in diagnostics)
+                diagnostics.update(provider_error_fields(exc))
                 if isinstance(exc, IncompleteAnswer):
                     # JSON mode would make the continuation a separate object.
                     if (not isinstance(exc, AnswerInterrupted) or not exc.partial.strip() or request.json_mode
@@ -659,60 +693,63 @@ class LLMClient:
                     continuations += 1
                     prefix += _complete_lines(exc.partial)
                     kwargs["messages"] = messages()
-                    continue
-                busy = provider_busy(exc)
-                status = exc.status_code if isinstance(exc, APIStatusError) else 429 if busy else None
-                sent = dict(kwargs)
-                if stream:
-                    sent["stream"] = True
-                    if include_usage:
-                        sent["stream_options"] = {"include_usage": True}
-                parameter = _unsupported_parameter(exc, sent)
-                is_optional_hint = parameter in {"stream_options", "reasoning_effort", "stream", "system_role"}
-                if parameter and (is_optional_hint or request.retry_on_error):
-                    if is_optional_hint and opt_param_probes < 3:
-                        opt_param_probes += 1
-                    elif request.retry_on_error and (transient_retries + compat_retries) < max_retries:
-                        compat_retries += 1
-                    else:
-                        raise
-                    with self._param_lock:
-                        self._unsupported_params.setdefault(ep_id, set()).add(parameter)
-                    if parameter == "system_role":
-                        single_user = True
-                        kwargs["messages"] = messages()
-                    elif parameter == "stream_options":
-                        include_usage = False
-                    elif parameter == "stream":
-                        stream = False
-                        include_usage = False
-                    elif parameter == "max_tokens":
-                        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-                    else:
-                        kwargs.pop(parameter, None)
-                    continue
-                if busy:
-                    # Slots free up as other long answers finish, so wait longer each time.
-                    if (not (request.retry_on_error and request.transport_retry)
-                            or busy_retries >= len(BUSY_RETRY_DELAYS)):
-                        raise
-                    delay = BUSY_RETRY_DELAYS[busy_retries]
-                    busy_retries += 1
+                    delay = _continue_delay(exc, time.monotonic() - started, continuations)
+                    if not delay:
+                        continue
                 else:
-                    if (not request.transport_retry or not is_transient(exc)
-                            or (transient_retries + compat_retries) >= max_retries
-                            or not isinstance(exc, (APIConnectionError, APIStatusError))):
-                        raise
-                    delay_value = retry_delay(exc)
-                    if delay_value is None:
-                        raise
-                    transient_retries += 1
-                    delay = delay_value
-                if requires_stop and status == 524 and not stream:
-                    with self._param_lock:
-                        unsupported = self._unsupported_params.get(ep_id, ())
-                        stream = "stream" not in unsupported
-                        include_usage = stream and "stream_options" not in unsupported
+                    busy = provider_busy(exc)
+                    status = exc.status_code if isinstance(exc, APIStatusError) else 429 if busy else None
+                    sent = dict(kwargs)
+                    if stream:
+                        sent["stream"] = True
+                        if include_usage:
+                            sent["stream_options"] = {"include_usage": True}
+                    parameter = _unsupported_parameter(exc, sent)
+                    is_optional_hint = parameter in {"stream_options", "reasoning_effort", "stream", "system_role"}
+                    if parameter and (is_optional_hint or request.retry_on_error):
+                        if is_optional_hint and opt_param_probes < 3:
+                            opt_param_probes += 1
+                        elif request.retry_on_error and (transient_retries + compat_retries) < max_retries:
+                            compat_retries += 1
+                        else:
+                            raise
+                        with self._param_lock:
+                            self._unsupported_params.setdefault(ep_id, set()).add(parameter)
+                        if parameter == "system_role":
+                            single_user = True
+                            kwargs["messages"] = messages()
+                        elif parameter == "stream_options":
+                            include_usage = False
+                        elif parameter == "stream":
+                            stream = False
+                            include_usage = False
+                        elif parameter == "max_tokens":
+                            kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+                        else:
+                            kwargs.pop(parameter, None)
+                        continue
+                    if busy:
+                        # Slots free up as other long answers finish, so wait longer each time.
+                        if (not (request.retry_on_error and request.transport_retry)
+                                or busy_retries >= len(BUSY_RETRY_DELAYS)):
+                            raise
+                        delay = BUSY_RETRY_DELAYS[busy_retries]
+                        busy_retries += 1
+                    else:
+                        if (not request.transport_retry or not is_transient(exc)
+                                or (transient_retries + compat_retries) >= max_retries
+                                or not isinstance(exc, (APIConnectionError, APIStatusError))):
+                            raise
+                        delay_value = retry_delay(exc)
+                        if delay_value is None:
+                            raise
+                        transient_retries += 1
+                        delay = delay_value
+                    if requires_stop and status == 524 and not stream:
+                        with self._param_lock:
+                            unsupported = self._unsupported_params.get(ep_id, ())
+                            stream = "stream" not in unsupported
+                            include_usage = stream and "stream_options" not in unsupported
             except BaseException as exc:
                 outcome = type(exc).__name__
                 raise
