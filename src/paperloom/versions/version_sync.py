@@ -6,8 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import pymupdf
-
 from ..config import AppConfig
 from ..papers.library import PaperLibraryStore
 from ..papers.models import Paper
@@ -16,6 +14,7 @@ from ..papers.paper_data import BASE_ARXIV_ID_RE, PaperResolver, matches, versio
 from ..papers.reading_state import _locked
 from ..runtime.task_result import render_task_result
 from ..runtime.research_clients import ResearchClients
+from ..sources.pdf_documents import open_document
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint, task_progress, task_warning
 from ..utils import read_json, write_json
 from .version_scope import active_steps
@@ -165,7 +164,7 @@ class PaperVersionSync:
             if metadata.get("pdf_sha256"):
                 return hashlib.sha256(pdf.read_bytes()).hexdigest() == metadata["pdf_sha256"]
             # Backward compatibility for files downloaded before checksums.
-            with pymupdf.open(pdf) as document:
+            with open_document(pdf) as document:
                 return document.page_count > 0
         except (OSError, ValueError, RuntimeError):
             return False
@@ -176,7 +175,7 @@ class PaperVersionSync:
         with TemporaryDirectory(prefix=".download-", dir=self.root) as temporary:
             pdf = Path(temporary) / "paper.pdf"
             self.clients.arxiv.download_pdf(paper, pdf)
-            with pymupdf.open(pdf) as document:
+            with open_document(pdf) as document:
                 if not document.page_count:
                     raise ValueError("下载的 PDF 没有有效页面")
             folder.mkdir(parents=True, exist_ok=True)

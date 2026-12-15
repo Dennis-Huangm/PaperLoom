@@ -15,6 +15,7 @@ import pymupdf as fitz
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..papers.paper_data import versioned
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
+from ..sources.pdf_documents import open_document
 from ..sources.source_spans import normalize_grouped_source_ids, source_table_inventory
 from ..utils import atomic_write_text, write_json
 from .render import render_report
@@ -310,7 +311,7 @@ def present_source_pages(report: str, coverage: dict, pdf_path: Path) -> tuple[s
     for item in items:
         grouped.setdefault(item['page'], []).append(item)
     displays = []
-    with fitz.open(pdf_path) as pdf:
+    with open_document(pdf_path) as pdf:
         for page, entries in grouped.items():
             if not 1 <= page <= len(pdf):
                 continue

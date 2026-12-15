@@ -10,7 +10,7 @@ from .abstracts import localize_abstracts
 from .active_search import ActiveSearch, explore_daily
 from .discovery import DiscoveryError, DiscoveryService
 from .arxiv_client import offline_demo_papers
-from ..config import AppConfig, runtime_llm
+from ..config import AppConfig
 from ..integrations.emailer import send_digest
 from ..papers.feedback import FeedbackStore
 from ..papers.paper_data import daily_search_summary
@@ -191,8 +191,7 @@ class DailyPipeline:
         """Keep one scoring session and one audit entry per paper across both rounds."""
         initial_ids = {paper.arxiv_id for paper in candidates}
         remaining = [p for p in eligible if p.arxiv_id not in initial_ids]
-        workers = runtime_llm(self.config.llm).scoring_workers
-        with daily_scoring(workers) as self._scoring:
+        with daily_scoring(self.config.llm.scoring_workers) as self._scoring:
             with task_progress_span(48, 61 if remaining else 66):
                 accepted = self._score_round(candidates, run_dir, new_plan, demo)
             shortfall = self.config.discovery.recommendation_count - sum(

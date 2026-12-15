@@ -4,7 +4,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from threading import Condition
 
-from ..config import LLMConfig, runtime_llm
+from ..config import LLMConfig
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress
 from ..runtime.model_access.llm import (
@@ -89,7 +89,7 @@ class ReportGenerator:
 
     def __init__(self, llm: ModelGateway, config: LLMConfig) -> None:
         self.llm = llm
-        self.config = runtime_llm(config)
+        self.config = config
 
     def _gateway(self, *, bounded: bool = False) -> ModelGateway:
         base = self.llm

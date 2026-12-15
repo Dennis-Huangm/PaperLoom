@@ -5,12 +5,13 @@ import runpy
 from fastapi.testclient import TestClient
 import pytest
 
-from paperloom.config import load_config, runtime_llm, runtime_pdf
+from paperloom.config import load_config, runtime_pdf
 from paperloom.papers.models import Author, Paper
 from paperloom.profiles.overview_downloads import OverviewDownloads
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_checkpoint import ReportCheckpoint
 from paperloom.runtime.jobs.job_requests import capture_request, restore_config
+from paperloom.runtime.jobs.manager import LOW_MEMORY_PARALLEL
 from paperloom.runtime.research_clients import ResearchClients
 from paperloom.sources.pdf_pipeline import PDFParser
 from paperloom.versions.version_batch import VersionSyncBatch
@@ -24,7 +25,7 @@ def _migrate_module():
     return runpy.run_path(str(script))
 
 
-def test_low_memory_is_runtime_only_and_covers_retries_and_batches(tmp_path, monkeypatch):
+def test_low_memory_limits_pdf_work_not_model_requests(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
     original = (
         "output_dir: run\n"
@@ -41,17 +42,15 @@ def test_low_memory_is_runtime_only_and_covers_retries_and_batches(tmp_path, mon
     assert cfg.llm.shard_mode == "chapter"
     assert cfg.pdf.parser == "docling" and cfg.pdf.use_docling_if_available
 
-    # Runtime helpers and execution consumers enforce low-memory limits.
-    eff_llm = runtime_llm(cfg.llm)
+    # PDFs are read with PyMuPDF only: Docling's models would not fit.
     eff_pdf = runtime_pdf(cfg.pdf)
-    assert eff_llm.analysis_workers == eff_llm.scoring_workers == 1
-    assert eff_llm.shard_mode == "economy"
     assert eff_pdf.parser == "pymupdf" and not eff_pdf.use_docling_if_available
 
     parser = PDFParser(cfg.pdf)
     assert parser.config.parser == "pymupdf" and not parser.config.use_docling_if_available
+    # Model requests wait on the network, so they keep the saved parallelism.
     reporter = ReportGenerator(object(), cfg.llm)
-    assert reporter.config.analysis_workers == 1 and reporter.config.shard_mode == "economy"
+    assert reporter.config.analysis_workers == 4 and reporter.config.shard_mode == "chapter"
     paper = Paper(
         arxiv_id="2401.00001",
         title="Test",
@@ -69,11 +68,11 @@ def test_low_memory_is_runtime_only_and_covers_retries_and_batches(tmp_path, mon
 
     downloads = OverviewDownloads(tmp_path / "run" / "overviews" / "a", archive=object())
     try:
-        assert downloads.pool._max_workers == 1
+        assert downloads.pool._max_workers == 2
     finally:
         downloads.close()
 
-    # Persisted job requests and version batches keep user preferences, while execution applies limits.
+    # Persisted job requests and version batches keep user preferences, while execution limits PDF parsing.
     request = capture_request("report", cfg, tmp_path, arxiv_id="2401.00001")
     assert request["config"]["llm"]["analysis_workers"] == 4
     assert request["config"]["llm"]["shard_mode"] == "chapter"
@@ -84,13 +83,12 @@ def test_low_memory_is_runtime_only_and_covers_retries_and_batches(tmp_path, mon
     with ResearchClients(batch_config, project_root=tmp_path) as clients:
         assert clients.parser.config.parser == "pymupdf"
         assert not clients.parser.config.use_docling_if_available
-        assert clients.reporter.config.analysis_workers == 1
-        assert clients.reporter.config.shard_mode == "economy"
+        assert clients.reporter.config.analysis_workers == 4
 
     with TestClient(create_app(path)) as client:
-        assert client.app.state.jobs.max_parallel == 1
+        assert client.app.state.jobs.max_parallel == LOW_MEMORY_PARALLEL
         client.app.state.jobs.set_max_parallel(4)
-        assert client.app.state.jobs.max_parallel == 1
+        assert client.app.state.jobs.max_parallel == LOW_MEMORY_PARALLEL
         page = client.get("/settings")
         assert "低内存模式已开启" in page.text
         assert page.context["config"].llm.analysis_workers == 4

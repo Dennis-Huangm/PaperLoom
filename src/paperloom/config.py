@@ -333,18 +333,8 @@ def low_memory_mode() -> bool:
     return os.environ.get("PAPERLOOM_LOW_MEMORY") == "1"
 
 
-def runtime_workers(default: int) -> int:
-    return 1 if low_memory_mode() else default
-
-
-def runtime_llm(config: LLMConfig) -> LLMConfig:
-    """Limit execution without changing settings or persisted job and batch snapshots."""
-    if not low_memory_mode():
-        return config
-    return replace(config, analysis_workers=1, scoring_workers=1, shard_mode="economy")
-
-
 def runtime_pdf(config: PDFConfig) -> PDFConfig:
+    """Limit execution without changing settings or persisted job and batch snapshots."""
     if not low_memory_mode():
         return config
     return replace(config, parser="pymupdf", use_docling_if_available=False)

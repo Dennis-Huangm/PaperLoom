@@ -16,6 +16,7 @@ from ...runtime.model_access.model_connection import connection_values, context_
 from ...runtime.model_access.model_presets import ModelPresets
 from ...discovery.conference_scope import scope_from_form
 from ...discovery import network_diagnostics
+from ...runtime.jobs.manager import LOW_MEMORY_PARALLEL
 from ...runtime.network_proxy import apply_proxy, inherited_proxy
 from ...runtime.model_access.settings import (
     build_config_update,
@@ -65,6 +66,7 @@ def register_routes(
                 request,
                 "settings",
                 low_memory=low_memory_mode(),
+                low_memory_parallel=LOW_MEMORY_PARALLEL,
                 private_socket=access.private_socket,
                 public_proxy=access.public_proxy,
                 inherited_proxy=inherited_proxy(),

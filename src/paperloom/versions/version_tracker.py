@@ -6,13 +6,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import pymupdf as fitz
-
 from ..config import AppConfig
 from ..discovery.arxiv_client import ArxivUnavailable
 from ..papers.reading_state import _locked
 from ..runtime.research_clients import ResearchClients
 from ..runtime.task_result import render_task_result
+from ..sources.pdf_documents import open_document
 from ..utils import read_json, write_json
 from ..runtime.jobs.task_runtime import task_progress, task_warning, task_subtask
 
@@ -207,7 +206,7 @@ class VersionTracker:
 
     @staticmethod
     def _section_sample(path: Path) -> str:
-        with fitz.open(path) as document:
+        with open_document(path) as document:
             text = "\n".join(page.get_text("text") for page in document)
         headings = re.compile(r"(?im)^\s*(abstract|introduction|method(?:ology)?|approach|experiment(?:s|al setup)?|results?|limitations?|conclusion)\s*$")
         matches = list(headings.finditer(text))

@@ -14,7 +14,7 @@ import shutil
 import uuid
 from zoneinfo import ZoneInfo
 
-from ..config import AppConfig, runtime_workers
+from ..config import AppConfig
 from ..papers.models import FigureCandidate, Paper, ReportArtifact, VerifiedMetadata
 from ..papers.paper_data import PaperResolver, local_paper_item
 from ..runtime.jobs.task_runtime import (
@@ -163,7 +163,7 @@ class PaperReportBuilder:
                 return self.clients.arxiv_html.fetch(f"{paper.arxiv_id}{revision}", html_stage)
 
             try:
-                with ThreadPoolExecutor(max_workers=runtime_workers(3),
+                with ThreadPoolExecutor(max_workers=3,
                                         thread_name_prefix="report-prefetch") as prefetch_pool:
                     meta_future = prefetch_pool.submit(copy_context().run, _verify_meta)
                     parse_future = (

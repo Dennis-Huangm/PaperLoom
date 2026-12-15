@@ -18,6 +18,7 @@ from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_sup
 from ..utils import normalize_space, read_json
 from .experiment_context import experiment_context
 from .figure_crops import figure_clip, overlaps_horizontally, save_figure
+from .pdf_documents import open_document
 from .figure_sections import (
     BACK_MATTER_HEADING_RE,
     END_EXPERIMENT_RE,
@@ -344,12 +345,9 @@ def extract_report_figures(
     output_dir: Path,
     max_pages: int = 60, *, only_number: int | None = None,
 ) -> list[FigureCandidate]:
-    document = fitz.open(pdf_path)
-    try:
+    with open_document(pdf_path) as document:
         page_count = min(len(document), max_pages)
         return _extract_report_figures(document, output_dir, page_count, only_number)
-    finally:
-        document.close()
 
 
 class PDFParser:
@@ -394,7 +392,7 @@ class PDFParser:
         # A page number is not a usable text layer. Require a large raster too,
         # so blank pages or sparse text with a small logo don't start Docling.
         needs_layout = False
-        with fitz.open(pdf_path) as document:
+        with open_document(pdf_path) as document:
             for page, text in zip(document, parsed.page_texts):
                 task_checkpoint()
                 # Adjacent decimal cells can become e.g. "1656.5010.20".
@@ -498,7 +496,7 @@ class PDFParser:
         markdown = result.document.export_to_markdown()
         # Docling Markdown has no stable physical page boundaries. Validate
         # quotes against the actual PDF, independently of the report parser.
-        with fitz.open(pdf_path) as source:
+        with open_document(pdf_path) as source:
             total_pages = len(source)
             page_texts = [source[i].get_text("text") for i in range(min(total_pages, self.config.max_pages))]
         return ParsedPaper(
@@ -512,7 +510,7 @@ class PDFParser:
     def _parse_pymupdf(self, pdf_path: Path, output_dir: Path, *, figures: bool = True) -> ParsedPaper:
         # Embedded image objects are never exported: reports use the captioned page
         # crops, and exporting every large raster dominated peak memory.
-        with fitz.open(pdf_path) as document:
+        with open_document(pdf_path) as document:
             total_pages = len(document)
             max_pages = min(total_pages, self.config.max_pages)
             page_texts: list[str] = []

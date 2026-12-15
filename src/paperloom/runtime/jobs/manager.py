@@ -8,7 +8,6 @@ import copy
 import hashlib
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -73,6 +72,12 @@ JOB_LABELS = {
 }
 
 FINISHED_STATUSES = {"succeeded", "succeeded_with_warnings", "failed", "cancelled", "interrupted"}
+
+# Low-memory mode runs at most this many tasks at once. Only one PDF is read at a time
+# there (sources.pdf_documents), and the rest of a task mostly waits for the model.
+LOW_MEMORY_PARALLEL = 2
+# A reading answer is short and waits for the model: it never queues behind other tasks.
+UNLIMITED_KINDS = frozenset({"reading"})
 
 
 def _checkpoint_keys(kind: str) -> frozenset[str]:
@@ -155,7 +160,8 @@ class _JobThreads:
 class JobManager:
     """Durable background jobs with explicit recovery requests.
 
-    Normal runs have no concurrency cap. Low-memory deployments run one job at a time.
+    Normal runs have no concurrency cap. Low-memory deployments run at most
+    LOW_MEMORY_PARALLEL tasks at once; reading answers never wait for that limit.
     """
 
     def __init__(self, output_root: Path, max_parallel: int | None = None, *,
@@ -163,14 +169,14 @@ class JobManager:
         self.output_root = output_root.resolve()
         self.low_memory = low_memory_mode()
         if self.low_memory:
-            max_parallel = 1
+            max_parallel = LOW_MEMORY_PARALLEL
         self.store = JobStore(self.output_root)
-        self.executor = _JobThreads() if max_parallel is None else ThreadPoolExecutor(
-            max_workers=1 if self.low_memory else 8, thread_name_prefix="paperloom-gui"
-        )
+        # The limit applies when a job is admitted, so a reading answer can start beside limited tasks.
+        self.executor = _JobThreads()
         self.jobs: dict[str, BackgroundJob] = {}
         self.pending: list[tuple[str, Callable[[], Path | None]]] = []
         self.active_count = 0
+        self.limited: set[str] = set()  # Running jobs that count toward max_parallel.
         self.max_parallel = self._bounded_parallelism(max_parallel) if max_parallel is not None else None
         self.lock = threading.RLock()
         self.profile_is_deleted = profile_is_deleted
@@ -378,16 +384,23 @@ class JobManager:
 
     def set_max_parallel(self, value: int) -> None:
         with self.lock:
-            self.max_parallel = 1 if self.low_memory else self._bounded_parallelism(value)
+            self.max_parallel = LOW_MEMORY_PARALLEL if self.low_memory else self._bounded_parallelism(value)
             self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:
-        while not self.closed and self.pending and (self.max_parallel is None or self.active_count < self.max_parallel):
-            job_id, function = self.pending.pop(0)
+        index = 0
+        while not self.closed and index < len(self.pending):
+            job_id, function = self.pending[index]
             cancel_event = self.cancel_events.get(job_id)
             job = self.jobs.get(job_id)
             if cancel_event is None or job is None or job.status != "queued" or cancel_event.is_set():
+                del self.pending[index]
                 continue
+            limited = job.kind not in UNLIMITED_KINDS
+            if limited and self.max_parallel is not None and len(self.limited) >= self.max_parallel:
+                index += 1  # Keeps its place until a limited task finishes.
+                continue
+            del self.pending[index]
             previous_detail = job.detail
             previous_progress = job.progress
             job.status = "running"
@@ -396,16 +409,19 @@ class JobManager:
             job.updated_at = datetime.now().isoformat(timespec="seconds")
             self._save(job)
             self.active_count += 1
+            if limited:
+                self.limited.add(job_id)
             try:
                 self.executor.submit(self._execute, job_id, function, cancel_event)
             except Exception:
                 self.active_count = max(0, self.active_count - 1)
+                self.limited.discard(job_id)
                 job.status = "queued"
                 job.detail = previous_detail
                 job.progress = previous_progress
                 job.updated_at = datetime.now().isoformat(timespec="seconds")
                 self._save(job)
-                self.pending.insert(0, (job_id, function))
+                self.pending.insert(index, (job_id, function))
                 raise
 
     def _execute(
@@ -498,6 +514,7 @@ class JobManager:
         finally:
             with self.lock:
                 self.active_count = max(0, self.active_count - 1)
+                self.limited.discard(job_id)
                 self._release_report_work(self._report_work(job_id))
                 self._dispatch_locked()
                 if self.closed and self.active_count == 0:

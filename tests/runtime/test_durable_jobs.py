@@ -545,6 +545,35 @@ def test_history_pages_retain_older_recoverable_failures_on_first_page(tmp_path)
         stop(manager)
 
 
+def test_low_memory_runs_two_tasks_at_once_and_never_queues_reading_answers(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPERLOOM_LOW_MEMORY", "1")
+    manager = JobManager(tmp_path)
+    release, started = threading.Event(), []
+
+    def work(name):
+        def run():
+            started.append(name)
+            release.wait(5)
+        return run
+
+    try:
+        first = manager.submit("report", "a", work("a"))
+        second = manager.submit("digest", "b", work("b"))
+        third = manager.submit("report", "c", work("c"))
+        answer = manager.submit("reading", "q", work("q"))
+        deadline = time.monotonic() + 5
+        while len(started) < 3 and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert sorted(started) == ["a", "b", "q"]
+        assert manager.get(third.id).status == "queued"
+        release.set()
+        assert all(wait_job(manager, job).status == "succeeded" for job in (first, second, third, answer))
+        assert started[-1] == "c"
+    finally:
+        release.set()
+        stop(manager)
+
+
 def test_pinned_recovery_does_not_coalesce_with_new_active_latest_request(tmp_path, monkeypatch):
     manager = JobManager(tmp_path, max_parallel=2)
     release, started = threading.Event(), threading.Event()

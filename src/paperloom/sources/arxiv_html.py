@@ -14,6 +14,7 @@ from .. import __version__
 from ..papers.models import FigureCandidate
 from ..utils import normalize_space
 from .figure_sections import END_EXPERIMENT_RE, FIGURE_CAPTION_RE, is_body_end, is_experiment_heading
+from .pdf_documents import open_document
 
 
 @dataclass(slots=True)
@@ -131,7 +132,7 @@ class ArxivHtmlFigureClient:
                     # MuPDF can draw clipped plot lines outside their axes. Use the PDF in that case.
                     if svg.find(".//{*}clipPath") is not None:
                         continue
-                    with pymupdf.open(stream=image_response.content, filetype="svg") as document:
+                    with open_document(stream=image_response.content, filetype="svg") as document:
                         page = document[0]
                         longest_side = max(page.rect.width, page.rect.height)
                         if not 0 < longest_side < float("inf"):

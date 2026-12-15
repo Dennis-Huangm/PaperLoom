@@ -16,6 +16,7 @@ from ..papers.paper_data import base_id, requested_version
 from ..runtime.jobs.task_runtime import supports_task_checkpoints, task_commit, task_checkpoint_data, task_progress, task_warning
 from ..runtime.model_access.llm import ProviderError
 from ..sources.arxiv_html import complete_raster
+from ..sources.pdf_documents import open_document
 from ..sources.pdf_pipeline import extract_report_figures
 from .synthesis import accept_rewritten_draft
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
@@ -34,7 +35,7 @@ def _source_text(folder, page_limit=None):
     if not pdf.is_file():
         return None
     try:
-        with fitz.open(pdf) as doc:
+        with open_document(pdf) as doc:
             total = len(doc)
             count = min(total, page_limit) if page_limit else total
             pages = [doc[i].get_text() for i in range(count)]

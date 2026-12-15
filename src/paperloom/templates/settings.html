@@ -37,7 +37,7 @@
   </header>
   <p id="restart-service-status" role="status" hidden></p>
   {% if low_memory %}
-  <div class="notice">低内存模式已开启。后台队列每次执行一个任务，评分和报告分析并发数为 1，使用经济模式和 PyMuPDF，停用 Docling。下方显示已保存的偏好，这些限制解除后才会按偏好执行。</div>
+  <div class="notice">低内存模式已开启。后台最多同时执行 {{ low_memory_parallel }} 个任务，阅读问答不排队；同一时间只读取一份 PDF，只用 PyMuPDF 解析，停用 Docling。其余设置（包括模型请求并发数）按下方偏好执行。</div>
   {% endif %}
   {% if saved == 'config' %}<div class="notice success">✓ 全局设置已写入 config.yaml，检索与排序参数已写入当前研究方向档案。</div>{% endif %}
   {% if saved == 'credentials' %}<div class="notice success">✓ 模型与凭据已保存，新创建的任务立即生效。</div>{% endif %}

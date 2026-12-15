@@ -128,6 +128,12 @@ DailyPipeline and feature orchestrators
   drawing content (their streams and the forms they place, such as LaTeX PDF plots)
   exceeds 1.5 MB skip vector extraction, which costs about 48 MiB per MB, and crop from
   images and text layout instead.
+- Every PyMuPDF document is opened through `sources/pdf_documents.open_document`. Reading
+  one paper can take over 100 MiB, and MuPDF's resource cache and glibc's free lists keep
+  that memory after the document closes. When no document is open the cache is emptied
+  and `malloc_trim` returns free memory to the system. In low-memory mode one document is
+  open at a time across threads, so concurrent tasks never parse at once; model requests
+  keep their configured parallelism.
 - `discovery/discovery.py` coordinates arXiv and alphaXiv. `hybrid` actively queries both;
   `auto` preserves legacy fallback semantics and `arxiv` uses only arXiv.
   Candidates merge by arXiv ID, retaining per-paper provenance. arXiv hydrates
@@ -310,8 +316,10 @@ analysis. Steps that swallow a quota exception through a content fallback are
 still marked degraded by the sync service. A manual continuation receives a new
 quota from the frozen policy; cumulative and per-execution counts are recorded.
 
-- The GUI queue starts every admitted job at once (one at a time in low-memory mode)
-  and coalesces duplicate active jobs. A legacy `jobs.max_parallel` setting is ignored.
+- The GUI queue starts every admitted job at once and coalesces duplicate active jobs.
+  In low-memory mode at most two tasks run at once (`LOW_MEMORY_PARALLEL`); reading
+  answers are short and wait on the model, so they never wait for that limit. A legacy
+  `jobs.max_parallel` setting is ignored.
 - Job configuration is copied at submission. Deduplication uses kind, operation
   parameters, project root and configuration, not display text. Historical report
   jobs capture their selected snapshot before queuing. Shutdown leaves recoverable
@@ -733,7 +741,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   start together only the last writer proceeds; renewals check the token, and imports renew
   during downloads so no device prunes packs they still need.
 - `runtime/jobs/cloud_backup_runner.py` runs one backup or import at a time on its own
-  thread, outside the job queue and its low-memory slot. A 60-second poller starts the
+  thread, outside the job queue and its low-memory limit. A 60-second poller starts the
   daily backup once its local time has passed and retries a failed one after 30 minutes,
   three attempts a day. Progress, the last results and the daily attempts live in
   `.cloud-backup/status.json`; the backups page polls a no-store status route. Settings

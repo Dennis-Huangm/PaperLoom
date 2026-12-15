@@ -8,6 +8,7 @@ import re
 import pymupdf
 
 from ..runtime.jobs.task_runtime import task_checkpoint
+from ..sources.pdf_documents import open_document
 
 
 def _rows(lines):
@@ -189,18 +190,17 @@ def aligned_text(pdf_path, parsed):
         return parsed.text
     text = parsed.text
     try:
-        pdf = pymupdf.open(pdf_path)
-    except (OSError, RuntimeError, ValueError):
-        return text
-    with pdf:
-        for i, page_text in enumerate(parsed.page_texts):
-            if not re.search(r"(?im)^(?:Table|表)\s*[\dA-Z]", page_text):
-                continue
-            task_checkpoint()
-            try:
-                replacement = _page_text(pdf[i], page_text)
-            except (ValueError, RuntimeError, IndexError):
-                continue
-            marker = f"[第 {i + 1} 页]\n"
-            text = text.replace(marker + page_text, marker + replacement, 1)
+        with open_document(pdf_path) as pdf:
+            for i, page_text in enumerate(parsed.page_texts):
+                if not re.search(r"(?im)^(?:Table|表)\s*[\dA-Z]", page_text):
+                    continue
+                task_checkpoint()
+                try:
+                    replacement = _page_text(pdf[i], page_text)
+                except (ValueError, RuntimeError, IndexError):
+                    continue
+                marker = f"[第 {i + 1} 页]\n"
+                text = text.replace(marker + page_text, marker + replacement, 1)
+    except (OSError, RuntimeError, ValueError):  # The PDF cannot be opened.
+        return parsed.text
     return text

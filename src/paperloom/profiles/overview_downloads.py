@@ -7,7 +7,6 @@ import re
 import shutil
 import time
 
-from ..config import runtime_workers
 from ..runtime.jobs.task_runtime import task_checkpoint
 from ..sources.pdf_download import reusable_pdf
 from ..utils import read_json
@@ -17,7 +16,7 @@ class OverviewDownloads:
     def __init__(self, destination, archive):
         self.destination = destination
         self.archive = archive
-        self.pool = ThreadPoolExecutor(max_workers=runtime_workers(2), thread_name_prefix="overview-pdf")
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="overview-pdf")
         self.pending = {}
         self.history = {}
         self.log = []

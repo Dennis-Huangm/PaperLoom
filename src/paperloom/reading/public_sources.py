@@ -11,9 +11,9 @@ import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from ..papers.paper_data import base_id, requested_version
+from ..sources.pdf_documents import open_document
 
 from bs4 import BeautifulSoup
-import pymupdf as fitz
 import httpx
 
 
@@ -108,7 +108,7 @@ def read_document(url):
     code_lines = truncated = False
     if data.startswith(b'%PDF-'):
         chunks, size = [], 0
-        with fitz.open(stream=data, filetype='pdf') as pdf:
+        with open_document(stream=data, filetype='pdf') as pdf:
             title = (pdf.metadata or {}).get('title') or title
             truncated = len(pdf) > 200
             for page in itertools.islice(pdf, 200):

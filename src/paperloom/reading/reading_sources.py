@@ -6,6 +6,7 @@ import pymupdf as fitz
 import httpx
 
 from ..papers.models import Paper
+from ..sources.pdf_documents import open_document
 from ..sources.pdf_download import validate_pdf
 from ..papers.paper_data import versioned
 
@@ -106,7 +107,7 @@ class ReadingSources:
                 finally:
                     temporary.unlink(missing_ok=True)
         validate_pdf(target, self.paper.arxiv_id)
-        with fitz.open(target) as doc:
+        with open_document(target) as doc:
             count = len(doc)
         self.pdf = target
         self.update(detail='原文已取得，按需读取页面', material={
@@ -154,7 +155,7 @@ class ReadingSources:
             pdf = self.ensure_pdf()
         except (OSError, RuntimeError, ValueError, httpx.HTTPError):
             return {'error': '该论文原文暂不可用；可用 read_report 查阅报告，原文未核实'}
-        with fitz.open(pdf) as doc:
+        with open_document(pdf) as doc:
             if name == 'search':
                 found = []
                 query = args['query'].casefold()

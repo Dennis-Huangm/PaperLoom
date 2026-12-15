@@ -88,7 +88,7 @@ def test_incremental_index_note_edit_removal_and_retained_notes(tmp_path):
     index = SearchIndex(tmp_path, "a")
     index.refresh()
     hit = index.search("Private", kind="notes")["items"][0]
-    with patch("paperloom.papers.search.pymupdf.open", side_effect=AssertionError("unchanged PDFs must be reused")):
+    with patch("paperloom.papers.search.open_document", side_effect=AssertionError("unchanged PDFs must be reused")):
         assert index.refresh()["changed"] == 0
     record = store.state.snapshot()["reading"]["2407.05600"]
     store.state.update_reading("2407.05600", status="read", notes="修改后的研究结论", tags=[], read_version=1,

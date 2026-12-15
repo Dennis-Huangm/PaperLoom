@@ -15,14 +15,13 @@ import unicodedata
 import uuid
 from urllib.parse import urlencode
 
-import pymupdf
-
 from .reading_state import ReadingStateStore, _locked
 from ..reports.report_store import profile_matches
 from .storage import read_recommendations
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_warning
 from ..utils import read_json
 from ..runtime.artifacts import artifact_url
+from ..sources.pdf_documents import open_document
 
 
 KINDS = {"metadata": "标题与摘要", "notes": "个人笔记与标签", "report": "报告正文", "pdf": "PDF 原文"}
@@ -189,17 +188,18 @@ class SearchIndex:
 
     def _documents(self, source: Source, warnings: list[str]):
         if source.kind == "pdf":
-            with pymupdf.open(source.path) as pdf:
-                empty = 0
-                for page_number, page in enumerate(pdf, 1):
+            # Read every page before indexing, so the document is open only while it is read.
+            with open_document(source.path) as pdf:
+                texts = []
+                for page in pdf:
                     task_checkpoint()
-                    text = page.get_text(sort=True)
-                    if not text.strip():
-                        empty += 1
-                    for chunk in self._chunks(text):
-                        yield page_number, chunk
-                if empty:
-                    warnings.append(f"{source.title}：{empty}/{len(pdf)} 页无可提取文字，未执行 OCR")
+                    texts.append(page.get_text(sort=True))
+            for page_number, text in enumerate(texts, 1):
+                for chunk in self._chunks(text):
+                    yield page_number, chunk
+            empty = sum(not text.strip() for text in texts)
+            if empty:
+                warnings.append(f"{source.title}：{empty}/{len(texts)} 页无可提取文字，未执行 OCR")
         else:
             text = source.path.read_text(encoding="utf-8") if source.path else source.text
             for chunk in self._chunks(text) if text else [""]:
