@@ -9,7 +9,9 @@ import unicodedata
 
 from ..reports.report_checkpoint import CheckpointWriteError
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_warning
-from ..runtime.model_access.llm import ModelRequest, ReportOutputError
+from ..runtime.model_access.llm import (
+    AnswerEmpty, AnswerInterrupted, AnswerTruncated, IncompleteAnswer, ModelRequest,
+)
 from ..utils import read_json, write_json
 from .overview_evidence import _ADAPTATION, _blocks
 from .overview_progress import backoff
@@ -316,11 +318,13 @@ def apply_review(draft, targets, sources, reply):
 def _failure(exc):
     # Do not persist provider text, credentials, paths or the draft in diagnostics.
     reason = type(exc).__name__
-    if isinstance(exc, ReportOutputError):
-        for marker, category in (("输出上限", "length"), ("传输中断", "interrupted"),
-                                 ("空内容", "empty"), ("结束标记", "missing_stop")):
-            if marker in str(exc):
-                return f"{reason}/{category}"
+    if isinstance(exc, AnswerTruncated):
+        return f"{reason}/length"
+    if isinstance(exc, AnswerEmpty):
+        return f"{reason}/empty"
+    if isinstance(exc, AnswerInterrupted):
+        return f"{reason}/{'interrupted' if exc.__cause__ is not None else 'missing_stop'}"
+    if isinstance(exc, IncompleteAnswer):
         return f"{reason}/incomplete"
     return reason
 
@@ -342,12 +346,12 @@ def _check_paper(llm, draft, targets, proof, checkpoint, *, issues=None):
             if not errors and isinstance(cached, dict) and cached.get("digest") == digest:
                 reply = cached["reply"]
             else:
-                response = llm.complete(ModelRequest(role="review", stage="overview-review", system=_SYSTEM,
+                response = llm.complete(ModelRequest(role="review", stage="overview-review", label="方向小综述实验核对", system=_SYSTEM,
                                                      user=prompt, json_mode=True, retry_on_error=False,
                                                      temperature=0.0, max_tokens=16384 if retried_format else 8192))
                 task_checkpoint()
                 if response.finish_reason != "stop":
-                    raise ReportOutputError("输出上限" if response.finish_reason == "length" else "结束标记")
+                    raise (AnswerTruncated("输出上限") if response.finish_reason == "length" else AnswerInterrupted("结束标记"))
                 reply = json.loads(response.text)
             updated, record = apply_review(draft, targets, proof, reply)
         except CheckpointWriteError:

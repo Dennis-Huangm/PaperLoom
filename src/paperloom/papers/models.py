@@ -37,6 +37,8 @@ class Paper:
     metadata_status: str = "complete"
     abstract_kind: str = "full"
     resolution_note: str = ""
+    # How active search found the paper, shown after its recommendation reason and detail.
+    discovery_note: str = ""
     ranking_explanation: dict[str, Any] = field(default_factory=dict)
     discovery_routes: list[str] = field(default_factory=list)
     conference_publications: list[dict[str, Any]] = field(default_factory=list)
@@ -70,6 +72,8 @@ class Paper:
         # Preserve fingerprints of older paper snapshots used by report resume.
         if not self.discovery_routes:
             value.pop("discovery_routes", None)
+        if not self.discovery_note:
+            value.pop("discovery_note", None)
         if not self.conference_publications:
             value.pop("conference_publications", None)
         value["published"] = self.published.isoformat() if self.published else ""
@@ -125,6 +129,7 @@ class Paper:
             metadata_status=partial,
             abstract_kind=str(value.get("abstract_kind") or ("full" if partial == "complete" else "preview")),
             resolution_note=str(value.get("resolution_note") or ""),
+            discovery_note=str(value.get("discovery_note") or ""),
             ranking_explanation=dict(value.get("ranking_explanation") or {}),
             discovery_routes=list(value.get("discovery_routes") or []),
             conference_publications=list(value.get("conference_publications") or []),

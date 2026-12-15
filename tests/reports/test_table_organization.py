@@ -1,5 +1,11 @@
 import json
 from paperloom.reports.tables import ReportTables, organize_tables
+from tests.model_fakes import MockModel, ScriptedGateway, offline_client
+
+
+def plan(chat):
+    """The model gateway for a ``chat(stage, system, prompt)`` test function."""
+    return ScriptedGateway(lambda request: chat(request.stage, request.system, request.user))
 
 
 def test_model_merges_semantic_duplicates_without_retyping_cells():
@@ -9,7 +15,7 @@ def test_model_merges_semantic_duplicates_without_retyping_cells():
     def chat(key, system, prompt):
         return json.dumps({'tables': [{'number': 4, 'caption': '迭代修正', 'variants': [
             {'schema': 'e1', 'condition': '', 'note': '从初稿开始迭代。', 'rows': [['e1-r1', 'e2-r1']]}]}]})
-    result = organize_tables(notes, [{'number': 4}], None, chat)
+    result = organize_tables(notes, [{'number': 4}], None, plan(chat))
     output = result.render('[[表格:table-4]]')
     assert output.count('| 0 | 29.76 |') == 1
     assert '迭代修正' in output and '从初稿开始迭代' in output
@@ -23,7 +29,7 @@ def test_model_text_is_not_reinterpreted_by_legacy_caption_rules():
     def chat(*args):
         return json.dumps({'tables': [{'number': 1, 'caption': '质量。成本与 N = 3', 'variants': [
             {'schema': 'e1', 'condition': '', 'note': '单位为秒。数值越低越好。', 'rows': [['e1-r1']]}]}]})
-    output = organize_tables([note], [], None, chat).render('[[表格:table-1]]')
+    output = organize_tables([note], [], None, plan(chat)).render('[[表格:table-1]]')
     assert '#### Table 1: 质量。成本与 N = 3\n' in output
     assert '**说明：** 单位为秒。数值越低越好。\n' in output
 
@@ -42,7 +48,7 @@ def test_failed_organization_keeps_readable_data_without_retry(response):
             raise response
         return response
     note = '### Table 1: 结果\n| Model | Score |\n|---|---|\n| A | 91.2 |'
-    output = organize_tables([note], [], None, chat).render('[[表格:table-1]]')
+    output = organize_tables([note], [], None, plan(chat)).render('[[表格:table-1]]')
     assert '| A | 91.2 |' in output
     assert len(calls) == 1
     assert '核查' not in output and '失败' not in output
@@ -52,7 +58,7 @@ def test_user_cancellation_is_not_swallowed():
     def chat(*args):
         raise TaskCancelled()
     with pytest.raises(TaskCancelled):
-        organize_tables(['### Table 1\n| A | B |\n|---|---|\n| x | 2 |'], [], None, chat)
+        organize_tables(['### Table 1\n| A | B |\n|---|---|\n| x | 2 |'], [], None, plan(chat))
 
 
 def test_model_retains_distinct_conditions_with_identical_numbers():
@@ -62,14 +68,13 @@ def test_model_retains_distinct_conditions_with_identical_numbers():
         return json.dumps({'tables': [{'number': 1, 'caption': '两个数据集', 'variants': [
             {'schema': f'e{i}', 'condition': name, 'note': '', 'rows': [[f'e{i}-r1']]}
             for i, name in enumerate(('甲', '乙'), 1)]}]})
-    result = organize_tables(notes, [], None, chat)
+    result = organize_tables(notes, [], None, plan(chat))
     output = result.render('[[表格:table-1]]')
     assert output.count('| A | 91.2 |') == 2
     assert '**实验条件：甲**' in output and '**实验条件：乙**' in output
 
 
 def test_report_generation_uses_organized_tables_without_semantic_rule_import(monkeypatch):
-    from types import SimpleNamespace
     from unittest.mock import Mock
     from paperloom.config import LLMConfig
     from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
@@ -85,7 +90,7 @@ def test_report_generation_uses_organized_tables_without_semantic_rule_import(mo
     monkeypatch.setattr(ReportTables, 'from_notes', legacy)
     # Multi-shard extraction with duplicate Table 1 triggers ADR 0008 LLM table organization.
     big_text = ('A' * 3000) + '\n\n' + ('B' * 3000)
-    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=[note, note, json.dumps(plan), prose]))
+    llm = MockModel(chat=Mock(side_effect=[note, note, json.dumps(plan), prose]))
     result = ReportGenerator(llm, LLMConfig(max_chunk_chars=4000, analysis_workers=1)).generate(
         Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
         VerifiedMetadata(), ParsedPaper(big_text, [big_text]), [])
@@ -95,19 +100,12 @@ def test_report_generation_uses_organized_tables_without_semantic_rule_import(mo
 
 
 def test_organization_api_failure_is_a_single_outbound_attempt():
-    from types import SimpleNamespace
     from unittest.mock import Mock
-    from paperloom.config import LLMConfig
-    from paperloom.runtime.model_access.llm import LLMClient
-    from paperloom.reports.report import ReportGenerator
     client = Mock()
     client.with_options.return_value = client
     client.chat.completions.create.side_effect = RuntimeError('offline')
-    llm = LLMClient.__new__(LLMClient)
-    llm.config, llm.client = LLMConfig(), client
-    generator = ReportGenerator(llm, llm.config)
     note = '### Table 1\n| A | B |\n|---|---|\n| x | 2 |'
-    output = organize_tables([note], [], None, generator._chat).render('[[表格:table-1]]')
+    output = organize_tables([note], [], None, offline_client(client)).render('[[表格:table-1]]')
     assert '| x | 2 |' in output
     assert client.chat.completions.create.call_count == 1
     assert client.with_options.call_args.kwargs["max_retries"] == 0
@@ -120,7 +118,7 @@ def test_source_marker_in_header_never_leaks_internal_mask():
         assert 'XXX' not in prompt
         return json.dumps({'tables': [{'number': 1, 'caption': '结果', 'variants': [
             {'schema': 'e1', 'condition': '', 'note': '', 'rows': [['e1-r1']]}]}]})
-    result = organize_tables([note], [], None, chat)
+    result = organize_tables([note], [], None, plan(chat))
     assert result.organization
     output = result.render('[[表格:table-1]]')
     assert 'XXX' not in output
@@ -135,7 +133,7 @@ def test_failed_organization_preserves_sibling_matrix_footnotes_and_conditions()
             '*乙实验使用额外训练数据。*')
     def offline(*args):
         raise RuntimeError('offline')
-    result = organize_tables([note], [{'number': 2}], None, offline)
+    result = organize_tables([note], [{'number': 2}], None, plan(offline))
     variants = result.tables[0].variants
     assert len(variants) == 2
     first = next(v for v in variants if v.rows[0].cells[1] == '1')
@@ -183,7 +181,7 @@ def test_headerless_fragment_requires_a_unique_source_and_an_already_present_mat
         prompts.append(prompt)
         raise RuntimeError('offline')
 
-    result = organize_tables(notes, source_table_inventory(parsed), parsed, offline)
+    result = organize_tables(notes, source_table_inventory(parsed), parsed, plan(offline))
     report = result.render('[[表格:table-2]]\n\n[[表格:table-3]]')
     if edit or 'Spatial' in headers:
         assert len(result.tables[0].variants) == 2
@@ -204,7 +202,7 @@ def test_checkpoint_write_failure_escapes_optional_organization():
     def fail(*args):
         raise CheckpointWriteError('disk full')
     with pytest.raises(CheckpointWriteError):
-        organize_tables(['### Table 1\n| A | B |\n|---|---|\n| x | 2 |'], [], None, fail)
+        organize_tables(['### Table 1\n| A | B |\n|---|---|\n| x | 2 |'], [], None, plan(fail))
 
 
 def test_table_organization_prompt_is_compact_and_places_rules_in_system_and_tail():
@@ -228,7 +226,7 @@ def test_table_organization_prompt_is_compact_and_places_rules_in_system_and_tai
         return json.dumps({'tables': [{'number': 2, 'caption': '主结果', 'variants': [
             {'schema': 'e1', 'condition': '标准测试集', 'note': '分数越高越好。', 'rows': [['e1-r1']]}]}]})
 
-    result = organize_tables([note], [{'number': 2, 'page': 1, 'title': 'Main results'}], parsed, chat)
+    result = organize_tables([note], [{'number': 2, 'page': 1, 'title': 'Main results'}], parsed, plan(chat))
     assert '"tables"' in captured['system']
     assert captured['prompt'].rstrip().endswith('不要输出任何额外说明或提问。')
     assert '无关背景段落' not in captured['prompt']

@@ -27,11 +27,11 @@ from paperloom.reports.report_citations import attach_citations
 from paperloom.reports.report_figures import FigureCue, read_figure
 from paperloom.reports.synthesis import DOSSIER_MARKER, ReportSynthesis, accept_rewritten_draft
 from paperloom.runtime.model_access.llm import (
+    AnswerTruncated,
     LLMClient,
     ModelEndpoint,
     ModelRequest,
     ModelResponse,
-    ReportOutputError,
     VISION_MAX_TOKENS,
 )
 from paperloom.runtime.model_access.model_presets import ModelPresets
@@ -205,7 +205,7 @@ def test_model_gateway_streams_applies_role_policies_and_memoizes_unsupported_pa
         assert r1.text == "ok" and r1.streamed is True and r1.completion_tokens == 123
         finished = [e for e in events if e["event"] == "finished"][-1]
         assert finished["prompt_tokens"] == 100 and finished["reasoning_tokens"] == 78
-        assert "first_event_seconds" not in finished and "first_content_seconds" not in finished
+        assert "first_event_seconds" in finished and "first_content_seconds" in finished
         # First request probed stream_options -> stripped, then reasoning_effort -> stripped, then succeeded with stream=True!
         assert [bool(p.get("stream")) for p in seen_payloads] == [True, True, True]
         assert "stream_options" in seen_payloads[0] and "stream_options" not in seen_payloads[1]
@@ -274,7 +274,7 @@ def test_vision_role_routes_to_figure_model_preset_and_caps_max_tokens(monkeypat
         assert finished["completion_tokens"] == 88 and finished["role"] == "vision"
         assert finished["prompt_tokens"] == 100 and "reasoning_tokens" not in finished
         finish = "length"
-        with pytest.raises(ReportOutputError, match="达到输出上限"):
+        with pytest.raises(AnswerTruncated, match="达到输出上限"):
             llm.complete(ModelRequest(role="vision", system="sys", user="describe", image_path=img))
     finally:
         for c in clients:
@@ -287,7 +287,7 @@ def test_model_presets_resolve_endpoint_and_clear_figure_preset_on_delete(monkey
     presets = ModelPresets(config_path)
     preset_id = presets.save("VisionFast", ("gemini-4-hydrogen", "vis-secret", "https://vis.example/v1"), 32768)
     # Emulate loaded .env variables
-    key_env, url_env = presets._env_names(preset_id)
+    key_env, url_env = presets.env_names(preset_id)
     monkeypatch.setenv(key_env, "vis-secret")
     monkeypatch.setenv(url_env, "https://vis.example/v1")
 
@@ -425,9 +425,9 @@ def test_stage2_q6_propagates_errors_and_falls_back_only_on_invalid_complete_out
             self.calls += 1
             if request.role == "extraction":
                 return ModelResponse(text="- 核心事实：完整方法与实验结果 [[证据ID:P1-S1]]。", finish_reason="stop")
-            raise ReportOutputError("精读改写达到输出上限")
+            raise AnswerTruncated("精读改写达到输出上限")
 
-    with bind_report_checkpoint(checkpoint), pytest.raises(ReportOutputError, match="输出上限"):
+    with bind_report_checkpoint(checkpoint), pytest.raises(AnswerTruncated, match="输出上限"):
         ReportGenerator(FailingStage2Gateway(), config.llm).compose(
             paper, VerifiedMetadata(title="Fast Paper"), parsed, []
         )
@@ -601,28 +601,12 @@ def test_settings_form_validates_new_chunk_limit_workers_and_figure_preset() -> 
         "recommendation_count": "5",
         "concept_groups": "",
         "minimum_concept_groups": "0",
-        "zotero_mode": "local",
-        "zotero_base_url": "http://127.0.0.1:23119/api",
-        "zotero_api_key_env": "ZOTERO_LOCAL_API_KEY",
-        "zotero_collection_name": "arXiv",
-        "zotero_pdf_attachment_mode": "imported_file",
-        "obsidian_vault_path": "",
-        "obsidian_root_folder": ".",
-        "obsidian_home_folder": "Home",
-        "obsidian_daily_folder": "Daily",
-        "obsidian_papers_folder": "Papers",
-        "obsidian_concepts_folder": "Topics",
-        "obsidian_weekly_folder": "Reviews/Weekly",
-        "obsidian_attachments_folder": "Attachments",
-        "obsidian_profiles_folder": "System/Profiles",
-        "obsidian_indexes_folder": "System/Indexes",
         "openalex_email": "",
         "openalex_api_key_env": "OPENALEX_API_KEY",
         "semantic_scholar_api_key_env": "SEMANTIC_SCHOLAR_API_KEY",
         "semantic_scholar_min_interval": "1.1",
         "semantic_scholar_max_retries": "3",
         "max_pages": "60",
-        "figure_dpi": "160",
         "smtp_host": "",
         "smtp_port": "465",
         "email_address_env": "QQ_EMAIL",
@@ -637,7 +621,6 @@ def test_settings_form_validates_new_chunk_limit_workers_and_figure_preset() -> 
         "alphaxiv_difficulty": "5",
         "alphaxiv_max_candidates": "15",
         "alphaxiv_minimum_concept_groups": "1",
-        "jobs_max_parallel": "4",
         "weekly_days": "7",
         "weekly_max_papers": "50",
         "weekly_weekday": "6",

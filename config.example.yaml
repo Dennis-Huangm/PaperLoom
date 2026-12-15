@@ -85,7 +85,6 @@ pdf:
   # 仅在扫描页或紧排表格需要时回退；parser: docling 则始终优先结构化解析。
   use_docling_if_available: true
   max_pages: 60
-  figure_dpi: 160
 
 delivery:
   # Enable optional delivery after the first successful manual run.
@@ -98,9 +97,6 @@ delivery:
   password_env: SMTP_PASSWORD
   from_address: ""
   to_addresses: []
-
-jobs:
-  max_parallel: 3
 
 weekly:
   enabled: true

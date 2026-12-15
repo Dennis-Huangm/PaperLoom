@@ -15,48 +15,20 @@ import fitz
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..papers.paper_data import versioned
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
-from ..sources.source_spans import source_table_inventory
-from ..utils import atomic_write_text, read_json, write_json
+from ..sources.source_spans import normalize_grouped_source_ids, source_table_inventory
+from ..utils import atomic_write_text, write_json
 from .render import render_report
 from .report_checkpoint import CheckpointWriteError
 from .report_citations import attach_citations, strip_tokens, unavailable_citations
 from .method_placement import place_method_figures
 from .report_excerpts import METHOD_BLOCK
-from .report_figures import figure_number, render_experiment_figures
+from .report_figures import expand_experiment_groups, figure_number, render_experiment_figures
 from .report_metadata import protect_metadata
 from .report_store import catalog_lock
 from .synthesis import REPORT_SECTION_ORDER
 from .tables import ReportTables
 from .tables.placement import destination
 from .tables.table_markdown import normalize_table_separators, normalize_table_titles
-
-
-def figure_record(figure):
-    row = {"filename": figure.path.name, "page": figure.page, "caption": figure.caption,
-           "source": figure.kind, "explanation": figure.explanation,
-           "explanation_basis": figure.explanation_basis or "unavailable"}
-    if figure.role == "experiment":
-        row.update(section=figure.section, image_available=figure.image_available,
-                   filename=figure.path.name if figure.image_available else None)
-        if figure.review_signature:
-            row["review_signature"] = figure.review_signature
-    return row
-
-
-def saved_figures(folder, role):
-    rows = read_json(folder / f"{role}-figures.json", [])
-    figures = []
-    for row in rows:
-        filename = row.get("filename")
-        if filename and Path(filename).name != filename:
-            raise ValueError("图像清单中的文件名无效")
-        path = folder / (filename or "missing.png")
-        figures.append(FigureCandidate(path, row["page"], row.get("caption", ""), role=role,
-                        section=row.get("section", ""), kind=row.get("source", "embedded"),
-                        image_available=bool(filename and path.is_file() and row.get("image_available", True)),
-                        explanation=row.get("explanation", ""), explanation_basis=row.get("explanation_basis", ""),
-                        review_signature=row.get("review_signature", "")))
-    return rows, figures
 
 
 def save_report_files(folder, report, paper, payload, report_id, *, catalog_root=None, write_markdown=True):
@@ -71,6 +43,12 @@ def save_report_files(folder, report, paper, payload, report_id, *, catalog_root
         with catalog_lock(catalog_root):
             task_checkpoint()
             write_json(folder / "metadata.json", payload)
+
+
+def prose_from_draft(draft: str, figures: list[FigureCandidate], paper_title: str) -> str:
+    """Publishable prose from a writer draft: figure groups expanded, source IDs and title normalized."""
+    prose = expand_experiment_groups(draft, figures)
+    return normalize_report_title(normalize_grouped_source_ids(prose), paper_title)
 
 
 def normalize_report_title(report: str, paper_title: str) -> str:

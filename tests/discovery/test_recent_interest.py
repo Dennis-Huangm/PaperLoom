@@ -11,7 +11,7 @@ from paperloom.config import AppConfig, DiscoveryConfig, load_config
 from paperloom.discovery.discovery import DiscoveryService
 from paperloom.papers.feedback import FeedbackStore
 from paperloom.papers.library import PaperLibraryStore
-from paperloom.runtime.model_access.llm import LLMClient
+from paperloom.discovery.rerank import rerank
 from paperloom.papers.models import Paper, VerifiedMetadata
 from paperloom.discovery.pipeline import DailyPipeline
 from paperloom.profiles.profiles import ProfileManager
@@ -253,8 +253,8 @@ def test_rerank_uses_selected_direction_without_hardcoded_topic():
     robot = configured()
     biology = AppConfig(profile_id="biology", profile_name="Biology")
     biology.discovery.interest_description = "Protein folding"
-    LLMClient.rerank(llm, [paper()], direction_description(robot))
-    LLMClient.rerank(llm, [paper()], direction_description(biology))
+    rerank(llm, [paper()], direction_description(robot))
+    rerank(llm, [paper()], direction_description(biology))
     assert "Robot manipulation with tactile sensing" in prompts[0]
     assert "Protein folding" in prompts[1] and "Robot manipulation with tactile sensing" not in prompts[1]
     assert all("Agent/LLM/VLM" not in text and "T2I/图像生成编辑" not in text for text in prompts)
@@ -281,12 +281,12 @@ def test_daily_run_publishes_profile_scoped_guidance_and_uses_one_snapshot(tmp_p
     prompts = []
     llm = focus_model()
 
-    def rerank(papers, context):
+    def score(_llm, papers, context):
         prompts.append(context)
         for candidate in papers:
             candidate.llm_score = 8
 
-    llm.rerank = rerank
+    monkeypatch.setattr("paperloom.discovery.pipeline.rerank", score)
     unrelated = paper("2609.00300", "Off-topic astronomy")
     unrelated.abstract = "An astronomy study."
     blocked = paper("2609.00400")

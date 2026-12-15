@@ -11,7 +11,6 @@ from paperloom.discovery.pipeline import DailyPipeline
 from paperloom.discovery.plan_selection import evaluate_plan
 from paperloom.papers.models import Paper
 from paperloom.runtime.jobs.task_runtime import TaskCancelled, TaskHooks, bind_task_hooks, task_progress_span
-from paperloom.runtime.model_access.llm import LLMClient
 from paperloom.runtime.model_access.model_budget import current_model_budget, model_request_budget
 from paperloom.runtime.model_access.scoring import daily_scoring, score_batches, scoring_rate_limited
 
@@ -46,7 +45,6 @@ def test_daily_scoring_parallel_matches_ids_preserves_progress_and_budget(tmp_pa
         return json.dumps({"papers": rows})
 
     llm = SimpleNamespace(chat=chat, enabled=True)
-    llm.rerank = lambda *args: LLMClient.rerank(llm, *args)
     pipeline = DailyPipeline(cfg, tmp_path, clients=SimpleNamespace(llm=llm))
     monkeypatch.setattr(pipeline, "_discover_papers", lambda *args, **kw: papers)
     hooks = TaskHooks(lambda _, pct: progress.append((get_ident(), pct)), lambda *a: None, lambda: False)
@@ -146,7 +144,8 @@ def test_one_extra_round_only_when_short(tmp_path, monkeypatch, structured, qual
         for p in batch:
             p.llm_score = score(p.arxiv_id)
 
-    llm = SimpleNamespace(enabled=True, rerank=rerank, chat=chat)
+    monkeypatch.setattr("paperloom.discovery.pipeline.rerank", lambda _llm, batch, interest: rerank(batch, interest))
+    llm = SimpleNamespace(enabled=True, chat=chat)
     pipeline = DailyPipeline(cfg, tmp_path, clients=SimpleNamespace(llm=llm))
     monkeypatch.setattr(pipeline, "_discover_papers", lambda *args, **kw: papers)
     ranked = pipeline._rank_candidates(tmp_path, False)
@@ -198,7 +197,8 @@ def test_initial_failure_does_not_start_an_extra_round(tmp_path, monkeypatch):
     def rerank(batch, context):
         calls.append(len(batch))
         raise TimeoutError()
-    pipeline = DailyPipeline(cfg, tmp_path, clients=SimpleNamespace(llm=SimpleNamespace(enabled=True, rerank=rerank)))
+    monkeypatch.setattr("paperloom.discovery.pipeline.rerank", lambda _llm, batch, context: rerank(batch, context))
+    pipeline = DailyPipeline(cfg, tmp_path, clients=SimpleNamespace(llm=SimpleNamespace(enabled=True)))
     monkeypatch.setattr(pipeline, "_discover_papers", lambda *args, **kw: papers)
     pipeline._rank_candidates(tmp_path, False)
     assert calls == [3]

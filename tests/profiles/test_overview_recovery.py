@@ -13,6 +13,7 @@ from paperloom.profiles.overview_review import _paper_names, _targets, apply_rev
 from paperloom.runtime.jobs.task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from tests.profiles.test_direction_overview import LiteratureAPI, direction
 from tests.profiles.test_overview_evidence import Editor, generate
+from tests.model_fakes import MockModel
 
 
 def failure(code, **headers):
@@ -41,7 +42,7 @@ def test_writing_recovery_reuses_search_selection_and_evidence_after_restart(tmp
         pytest.fail("completed retrieval or extraction repeated")
 
     clients = SimpleNamespace(llm=Author(), arxiv=LiteratureAPI(),
-                              parser=SimpleNamespace(parse=lambda *_: SimpleNamespace(text="Original evidence. " * 120)),
+                              parser=SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text="Original evidence. " * 120)),
                               conferences=SimpleNamespace(discover=lambda *_: ([], {})))
     profile = direction()
     with bind_task_hooks(hooks):
@@ -93,7 +94,7 @@ def test_resume_after_written_draft_replays_original_lookup_budget(tmp_path):
             return super().get(aid)
 
     clients = SimpleNamespace(llm=Author(), arxiv=Archive(),
-                              parser=SimpleNamespace(parse=lambda *_: SimpleNamespace(text="Original paper. " * 120)),
+                              parser=SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text="Original paper. " * 120)),
                               conferences=SimpleNamespace(discover=lambda *_: ([], {})))
     with bind_task_hooks(hooks):
         generator = OverviewGenerator(AppConfig(), tmp_path, clients=clients)
@@ -117,7 +118,7 @@ def test_no_retries_on_permanent_error_or_cooldown(exc):
         raise exc
 
     with pytest.raises(APIStatusError):
-        overview_chat(SimpleNamespace(chat=chat), "写作")
+        overview_chat(MockModel(chat=lambda *_: chat()), "写作", "system", "user")
     assert len(calls) == 1
 
 
@@ -130,7 +131,7 @@ def test_cancel_during_connection_backoff(monkeypatch):
         raise httpx.ReadError("connection lost")
 
     with bind_task_hooks(hooks), pytest.raises(TaskCancelled):
-        overview_chat(SimpleNamespace(chat=chat), "选材")
+        overview_chat(MockModel(chat=lambda *_: chat()), "选材", "system", "user")
     assert sleeps == [.25]
 
 
@@ -176,7 +177,7 @@ def test_reselection_without_new_evidence_keeps_draft_numbering(tmp_path):
 
     author = Author()
     _, saved = generate(tmp_path, LiteratureAPI(), author,
-                        SimpleNamespace(parse=lambda *_: SimpleNamespace(text="Original paper. " * 120)))
+                        SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text="Original paper. " * 120)))
     assert author.selections == 2 and author.drafts == 1
     assert [s["arxiv_id"] for s in saved["papers"]] == author.ids
     assert [s["arxiv_id"] for s in saved["writing_evidence"]] == author.ids
@@ -210,7 +211,7 @@ def test_failed_plan_is_retried_on_explicit_resume(tmp_path, monkeypatch):
         return '{"actions":[],"questions":["new"]}'
 
     config = AppConfig()
-    clients = SimpleNamespace(llm=SimpleNamespace(chat=plan))
+    clients = SimpleNamespace(llm=MockModel(chat=plan))
     checkpoints = {}
     hooks = TaskHooks(lambda *_: None, lambda *_: None, lambda: False, checkpoints.__setitem__)
     with bind_task_hooks(hooks):

@@ -16,12 +16,9 @@ from paperloom.profiles.direction_overview import OverviewGenerator
 from paperloom.reading.reading_model import create_completion, run_reading
 from paperloom.reports.comparison import ComparisonService, _bounded_comparison_input
 from paperloom.reports.weekly import WeeklySynthesizer
-from paperloom.runtime.model_access.llm import (
-    LLMClient,
-    _RERANK_BATCH_MAX_CHARS,
-    _RERANK_BATCH_MAX_PAPERS,
-)
+from paperloom.discovery.rerank import _BATCH_MAX_CHARS, _BATCH_MAX_PAPERS, rerank
 from paperloom.versions.version_tracker import VersionTracker
+from tests.model_fakes import ScriptedGateway
 
 
 def _paper(index: int, *, abstract_len: int = 1800) -> Paper:
@@ -50,8 +47,8 @@ def test_llm_rerank_splits_large_batches_normalizes_ids_and_backfills_omissions(
         assert json_mode is True
         ids = re.findall(r"(?m)^ID:\s*(\S+)", prompt)
         calls.append((len(prompt), ids))
-        assert len(ids) <= _RERANK_BATCH_MAX_PAPERS
-        assert len(prompt) <= _RERANK_BATCH_MAX_CHARS
+        assert len(ids) <= _BATCH_MAX_PAPERS
+        assert len(prompt) <= _BATCH_MAX_CHARS
         rows = []
         for idx, aid in enumerate(ids):
             if len(calls) == 1 and idx == 0:
@@ -61,7 +58,7 @@ def test_llm_rerank_splits_large_batches_normalizes_ids_and_backfills_omissions(
         return json.dumps({"papers": rows}, ensure_ascii=False)
 
     llm = SimpleNamespace(enabled=True, chat=chat)
-    LLMClient.rerank(llm, papers, "LLM autonomous research agents")
+    rerank(llm, papers, "LLM autonomous research agents")
 
     assert len(calls) >= 4  # At least 3 primary batches + 1 backfill batch.
     assert calls[-1][1] == ["2612.00000"]
@@ -85,7 +82,7 @@ def test_direction_overview_bounds_select_and_draft_prompts(tmp_path: Path) -> N
             )
         return "## 研究对象与问题边界\n内容 [1]。"
 
-    clients = SimpleNamespace(llm=SimpleNamespace(enabled=True, chat=chat), close=lambda: None)
+    clients = SimpleNamespace(llm=ScriptedGateway.from_chat(chat), close=lambda: None)
     gen = OverviewGenerator(AppConfig(), tmp_path, clients=clients)
     profile = {
         "id": "p1",

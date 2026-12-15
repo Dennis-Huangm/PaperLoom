@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 
 from paperloom.config import LLMConfig
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
@@ -6,6 +5,7 @@ from paperloom.reports.report_citations import attach_citations
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.tables.table_markdown import normalize_table_titles
 from paperloom.sources.source_spans import source_spans
+from tests.model_fakes import MockModel
 
 
 def test_neutral_table_heading_does_not_certify_completeness():
@@ -28,7 +28,7 @@ def test_generator_preserves_extracted_table_when_final_model_omits_it():
     key = next(iter(source_spans(parsed)))
     note = ('### Table 3 主结果\n\n| Model | Score | 依据 |\n|---|---|---|\n'
             f'| Alpha | 91.2 | [[证据ID:{key}]] |\n| Beta | 87.1 | [[证据ID:{key}]] |')
-    llm = SimpleNamespace(enabled=True, chat=lambda system, prompt:
+    llm = MockModel(chat=lambda system, prompt:
                           note if '这是论文第' in prompt else '# Paper\n\n## 关键结果\n表现良好。')
     report = ReportGenerator(llm, LLMConfig()).generate(
         Paper.from_dict({'arxiv_id': '2501.00001', 'title': 'Paper'}), VerifiedMetadata(title='Paper'), parsed, None)

@@ -1,11 +1,11 @@
 """Regressions motivated by the local, real-paper audit (no live requests)."""
-from types import SimpleNamespace
 
 from paperloom.reports.comparison import ComparisonService, select_citations
 from paperloom.config import LLMConfig
 from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator, source_supplement
+from tests.model_fakes import MockModel
 
 
 def test_primary_front_matter_and_wrapped_resource_survive_lossy_chunk_notes():
@@ -20,7 +20,7 @@ def test_primary_front_matter_and_wrapped_resource_survive_lossy_chunk_notes():
     paper = Paper("2506.15903", "VectorEdits", [], "abstract", ["cs.LG"], "cs.LG",
                   None, None, "https://arxiv.org/abs/2506.15903v1", "", version=1)
     parsed = ParsedPaper(front, [front], total_pages=1)
-    ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(
+    ReportGenerator(MockModel(chat=chat), LLMConfig()).generate(
         paper, VerifiedMetadata(), parsed, None)
     assert len(prompts) == 2
     synthesis = prompts[1][1]

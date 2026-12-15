@@ -873,7 +873,8 @@ class OverviewGenerator:
                 task_checkpoint()
                 stage = "解析"
                 try:
-                    parsed = self.clients.parser.parse(pdf, pdf.parent)
+                    # The overview reads text only; no figure crops on disk or in memory.
+                    parsed = self.clients.parser.parse(pdf, pdf.parent, figures=False)
                     if len(parsed.text.strip()) < 120:
                         stage = "正文不足"
                         raise ValueError("未提取到足够正文")

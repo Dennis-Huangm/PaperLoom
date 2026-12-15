@@ -8,9 +8,10 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from paperloom.config import AppConfig, LLMConfig, VersionSyncConfig, load_config
+from paperloom.config import AppConfig, VersionSyncConfig, load_config
 from paperloom.papers.library import PaperLibraryStore
-from paperloom.runtime.model_access.llm import LLMClient
+from paperloom.runtime.model_access.llm import ModelRequest
+from tests.model_fakes import offline_client
 from paperloom.runtime.model_access.model_budget import ModelBudgetExceeded, current_model_budget, model_request_budget
 from paperloom.profiles.profiles import ProfileManager
 from paperloom.runtime.jobs.task_runtime import TaskCancelled
@@ -179,11 +180,8 @@ def fake_llm(responses=None):
         return httpx.Response(200, json={"id": "test", "object": "chat.completion",
             "created": 0, "model": "test", "choices": [{"index": 0, "finish_reason": "stop",
             "message": {"role": "assistant", "content": "Test response"}}]})
-    llm = LLMClient.__new__(LLMClient)
-    llm.config = LLMConfig()
-    llm.enabled = True
-    llm.client = OpenAI(api_key="test", base_url="https://offline.test/v1",
-                        http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    llm = offline_client(OpenAI(api_key="test", base_url="https://offline.test/v1",
+                                http_client=httpx.Client(transport=httpx.MockTransport(respond))))
     return llm, requests
 
 
@@ -194,7 +192,7 @@ def test_model_budget_counts_vision_and_text_and_resets_outside_scope(tmp_path):
             llm.chat("s", "u")
             path = tmp_path / "figure.png"
             path.write_bytes(b"fake-image-for-mock")
-            llm.describe_figure(path, "paper", "abstract", "caption")
+            llm.complete(ModelRequest(role="vision", system="figure", user="caption", image_path=path))
             with pytest.raises(ModelBudgetExceeded):
                 llm.chat("s", "u")
             assert budget.used == len(requests) == 2

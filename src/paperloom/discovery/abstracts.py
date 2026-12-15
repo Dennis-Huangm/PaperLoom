@@ -8,8 +8,9 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from ..config import AppConfig
+from ..config import AppConfig, LLMConfig
 from ..runtime.model_access.llm import LLMClient
+from ..runtime.model_access.model_connection import connection_address
 from ..runtime.model_access.paper_batches import BatchPaperIds, paper_prompt_batches
 from ..utils import extract_json_object, normalize_space, read_json, write_json
 from ..runtime.jobs.task_runtime import task_checkpoint, task_subprogress, task_warning
@@ -55,7 +56,20 @@ def _cache_key(config: AppConfig, arxiv_id: str) -> str:
     return f"{config.profile_id or 'default'}::{arxiv_id}"
 
 
-def _signature(config: AppConfig, paper: dict[str, Any]) -> str:
+def _with_discovery_note(detail: str, paper: dict[str, Any]) -> str:
+    """Append how active search found the paper; the cache keeps only the model's text."""
+    note = str(paper.get("discovery_note") or "").strip()
+    return f"{detail} {note}".strip() if note and note not in detail else detail
+
+
+def _signature(config: AppConfig, paper: dict[str, Any], *, address_variable: str | None = None) -> str:
+    """Identify the inputs of one localization; the service is its address.
+
+    ``address_variable`` reproduces older entries, which hashed the variable that holds
+    the address and its value instead.
+    """
+    service = ([connection_address(config.llm)] if address_variable is None
+               else [address_variable, os.getenv(address_variable, "")])
     source = "\n".join(
         [
             str(_CACHE_VERSION),
@@ -67,11 +81,17 @@ def _signature(config: AppConfig, paper: dict[str, Any]) -> str:
             str(paper.get("abstract", "")),
             str(paper.get("version")),
             config.llm.model,
-            config.llm.base_url_env,
-            os.getenv(config.llm.base_url_env, ""),
+            *service,
         ]
     )
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _known_signatures(config: AppConfig, paper: dict[str, Any]) -> set[str]:
+    # Entries from before connections were pinned to presets used the configured or
+    # default variable name; tasks pinned to a preset read the preset's own variable.
+    variables = {config.llm.base_url_env, LLMConfig().base_url_env}
+    return {_signature(config, paper)} | {_signature(config, paper, address_variable=name) for name in variables}
 
 
 def _extract_section(markdown: str, heading: str) -> str:
@@ -216,7 +236,7 @@ def localize_abstracts(
         existing_detail = clean_summary_text(str(paper.get("recommendation_detail") or ""))
         if (
             cached.get("version") == _CACHE_VERSION
-            and cached.get("signature") == _signature(config, paper)
+            and cached.get("signature") in _known_signatures(config, paper)
             and cached.get("abstract_zh")
             and cached.get("recommendation_detail")
             and (
@@ -228,10 +248,11 @@ def localize_abstracts(
             )
         ):
             paper["abstract_zh"] = clean_summary_text(str(cached["abstract_zh"]))
-            paper["recommendation_detail"] = clean_summary_text(str(cached["recommendation_detail"]))
+            paper["recommendation_detail"] = _with_discovery_note(
+                clean_summary_text(str(cached["recommendation_detail"])), paper)
         elif not generate and existing_abstract_zh and existing_detail:
             paper["abstract_zh"] = existing_abstract_zh
-            paper["recommendation_detail"] = existing_detail
+            paper["recommendation_detail"] = _with_discovery_note(existing_detail, paper)
         elif (
             paper.get("abstract")
             or existing_abstract_zh
@@ -367,7 +388,7 @@ def localize_abstracts(
         abstract_zh = clean_summary_text(abstract_zh)
         recommendation_detail = clean_summary_text(recommendation_detail)
         paper["abstract_zh"] = abstract_zh
-        paper["recommendation_detail"] = recommendation_detail
+        paper["recommendation_detail"] = _with_discovery_note(recommendation_detail, paper)
         if generate:
             cache_updates[_cache_key(config, arxiv_id)] = {
                 "version": _CACHE_VERSION,

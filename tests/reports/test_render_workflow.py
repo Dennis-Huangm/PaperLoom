@@ -5,6 +5,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from paperloom.reports.render import markdown_with_math, render_report
+from tests.model_fakes import MockModel
 
 
 @pytest.mark.parametrize('delimiters', [('$$', '$$'), ('$', '$'), (r'\[', r'\]')])
@@ -152,6 +153,16 @@ def test_render_gate_prevents_table_cell_data_loss(tmp_path):
     assert '| 1 | 2 | 3 |' in BeautifulSoup(target.read_text(encoding='utf-8'), 'html.parser').get_text()
 
 
+def test_layout_fallback_is_reported_to_the_running_task(tmp_path):
+    from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
+    warnings = []
+    hooks = TaskHooks(progress=lambda *_: None, warning=lambda component, _message: warnings.append(component),
+                      is_cancelled=lambda: False)
+    with bind_task_hooks(hooks):
+        render_report('| A | B |\n| --- | --- |\n| 1 | 2 | 3 |', tmp_path / 'report.html', 'Test')
+    assert warnings == ['报告排版']
+
+
 def test_literals_images_html_safety_and_duplicate_heading_navigation():
     source = r'''# 标题
 ## 方法
@@ -190,7 +201,7 @@ def test_pipeline_automatically_renders_model_lists_and_stops_on_structure_loss(
         pdf.save(source)
     config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='render-test')
     config.pdf = PDFConfig(parser='pymupdf', max_pages=1, use_docling_if_available=False)
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=r'''# Test
+    llm = MockModel(chat=Mock(return_value=r'''# Test
 ## 核心方法
 \[rMSE = \sqrt{1-x}\]
 方法说明：

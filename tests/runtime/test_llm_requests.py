@@ -7,12 +7,17 @@ import pytest
 from openai import APIStatusError, APITimeoutError, OpenAI
 
 from paperloom.config import AppConfig, LLMConfig
-from paperloom.runtime.model_access.llm import LLMClient
+from paperloom.runtime.model_access.llm import AnswerTruncated, LLMClient, ModelRequest
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
-from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint, request_stage
+from paperloom.reports.report_checkpoint import CachedModelGateway, ReportCheckpoint, bind_report_checkpoint
 from paperloom.runtime.model_access.model_budget import ModelBudgetExceeded, model_request_budget
 from paperloom.runtime.jobs.task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
+
+
+# A writing request and an extraction chunk, both requiring complete answers as report steps do.
+FINAL = ModelRequest(role="writing", system="system", user="paper", stage="report", label="最终整合")
+CHUNK = ModelRequest(role="extraction", system="system", user="chunk", stage="chunk-3", label="第 3 个正文分片")
 
 
 def stream_events(finish="stop", parts=("streamed answer",)):
@@ -94,7 +99,7 @@ def test_live_model_progress_distinguishes_connection_from_text(
 
     def run():
         task_progress("Report", percent)
-        llm.complete(ModelRequest(role=role, stage=stage, system="secret", user="private draft"))
+        llm.complete(ModelRequest(role=role, stage=stage, label=label, system="secret", user="private draft"))
 
     try:
         job = manager.submit("report", "fixture", run)
@@ -167,12 +172,11 @@ def test_overview_backoff_does_not_multiply_sdk_retries(offline_llm):
 
 def test_overview_does_not_accept_truncated_draft(offline_llm):
     from paperloom.profiles.overview_progress import overview_chat
-    from paperloom.runtime.model_access.llm import ReportOutputError
 
     data = completion().json()
     data["choices"][0]["finish_reason"] = "length"
     llm, requests, _ = offline_llm(lambda _: httpx.Response(200, json=data))
-    with pytest.raises(ReportOutputError, match="输出上限"):
+    with pytest.raises(AnswerTruncated, match="输出上限"):
         overview_chat(llm, "写作", "system", "paper")
     assert len(requests) == 1
 
@@ -207,7 +211,7 @@ def test_incomplete_table_plan_uses_report_limit_and_is_not_cached(offline_llm, 
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
     note = '### Table 1\n| A | B |\n|---|---|\n| x | 2 |'
     with bind_report_checkpoint(checkpoint):
-        result = organize_tables([note], [], None, ReportGenerator(llm, config.llm)._chat)
+        result = organize_tables([note], [], None, CachedModelGateway(llm, checkpoint))
     assert '| x | 2 |' in result.render('[[表格:table-1]]')
     payload, = [json.loads(req.content) for req in requests]
     assert payload.get("max_tokens") == 32768
@@ -294,8 +298,7 @@ def test_final_synthesis_retry_transport(offline_llm, failure):
         return completion(request)
 
     llm, requests, _ = offline_llm(respond, LLMConfig(report_output_limit=32768))
-    with request_stage("report"):
-        result = llm.chat("system", "paper")
+    result = llm.complete(FINAL).text
     streaming_retry = failure in {"524", "disconnect_before_content"}
     assert result == ("streamed answer" if streaming_retry else "complete report")
     payloads = [json.loads(req.content) for req in requests]
@@ -305,8 +308,7 @@ def test_final_synthesis_retry_transport(offline_llm, failure):
 
 def test_final_synthesis_accepts_complete_json_from_gateway_ignoring_stream(offline_llm):
     llm, requests, _ = offline_llm(lambda request: completion())
-    with request_stage("report"):
-        assert llm.chat("system", "paper") == "complete report"
+    assert llm.complete(FINAL).text == "complete report"
     assert [json.loads(req.content).get("stream") for req in requests] == [True]
 
 
@@ -338,7 +340,7 @@ def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, 
     reporter = ReportGenerator(llm, config.llm)
     args = (paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
     with bind_report_checkpoint(checkpoint):
-        with pytest.raises(RuntimeError, match="手动继续"):
+        with pytest.raises(RuntimeError, match="继续全文分析"):
             reporter.generate(*args)
         assert len(requests) == 2
         assert (checkpoint.root / "chunk-1.json").is_file()
@@ -362,12 +364,11 @@ def test_final_synthesis_validates_multi_part_output(offline_llm, finish, discon
     response = httpx.Response(200, headers={"content-type": "text/event-stream"},
                               stream=FinalStream())
     llm, requests, _ = offline_llm(lambda request: response)
-    with request_stage("report"):
-        if finish == "stop":
-            assert llm.chat("system", "paper") == "first second"
-        else:
-            with pytest.raises(RuntimeError, match="最终整合达到输出上限"):
-                llm.chat("system", "paper")
+    if finish == "stop":
+        assert llm.complete(FINAL).text == "first second"
+    else:
+        with pytest.raises(AnswerTruncated, match="最终整合达到输出上限"):
+            llm.complete(FINAL)
     assert len(requests) == 1
 
 
@@ -491,7 +492,7 @@ def test_vision_uses_the_same_two_attempt_policy(offline_llm, tmp_path):
     image = tmp_path / "figure.png"
     image.write_bytes(b"offline-image")
     with pytest.raises(APITimeoutError):
-        llm.describe_figure(image, "paper", "abstract", "caption")
+        llm.complete(ModelRequest(role="vision", system="figure", user="caption", image_path=image, stage="figure-0"))
     assert len(requests) == 2 and requests[0].content == requests[1].content
 
 
@@ -649,9 +650,12 @@ def test_table_organization_records_json_error_diagnostics(offline_llm, tmp_path
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
-    with bind_report_checkpoint(checkpoint), request_stage(TABLE_ORGANIZATION_STAGE):
-        with pytest.raises(json.JSONDecodeError):
-            llm.chat("system", "tables", json_mode=True, retry_on_error=False)
+    from paperloom.utils import extract_json_object
+
+    request = ModelRequest(role="table_org", system="system", user="tables", json_mode=True, retry_on_error=False,
+                           stage=TABLE_ORGANIZATION_STAGE, validate=extract_json_object)
+    with bind_report_checkpoint(checkpoint), pytest.raises(json.JSONDecodeError):
+        llm.complete(request)
     rows = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text("utf-8").splitlines()]
     finished = [r for r in rows if r["event"] == "finished"][-1]
     assert finished["outcome"] == "JSONDecodeError"
@@ -678,8 +682,8 @@ def test_empty_stop_completion_retries_once_and_recovers(offline_llm, tmp_path):
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
-    with bind_report_checkpoint(checkpoint), request_stage("chunk-3"):
-        assert llm.chat("system", "chunk") == "streamed answer"
+    with bind_report_checkpoint(checkpoint):
+        assert llm.complete(CHUNK).text == "streamed answer"
     assert len(requests) == 2
     assert sum(sleeps) == pytest.approx(1.0)
     rows = [json.loads(line) for line in (checkpoint.root / "model-requests.jsonl").read_text("utf-8").splitlines()]
@@ -697,24 +701,25 @@ def test_persistent_empty_completion_stops_after_two_attempts(offline_llm):
                      "message": {"role": "assistant", "content": ""}}],
     })
     llm, requests, sleeps = offline_llm(lambda _request: empty)
-    with request_stage("chunk-3"), pytest.raises(RuntimeError, match="第 3 个正文分片.*返回空内容"):
-        llm.chat("system", "chunk")
+    with pytest.raises(RuntimeError, match="第 3 个正文分片.*返回空内容"):
+        llm.complete(CHUNK)
     assert len(requests) == 2 and sum(sleeps) == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("stage,retry_on_error,reason", [
-    ("table-organization-v2", False, "stop"),
-    ("chunk-3", True, "content_filter"),
+@pytest.mark.parametrize("role,stage,retry_on_error,reason", [
+    ("table_org", "table-organization-v2", False, "stop"),
+    ("extraction", "chunk-3", True, "content_filter"),
 ])
-def test_non_transient_or_single_attempt_empty_completion_never_retries(offline_llm, stage, retry_on_error, reason):
+def test_non_transient_or_single_attempt_empty_completion_never_retries(offline_llm, role, stage, retry_on_error, reason):
     empty = httpx.Response(200, json={
         "id": "offline", "object": "chat.completion", "created": 0, "model": "test",
         "choices": [{"index": 0, "finish_reason": reason,
                      "message": {"role": "assistant", "content": ""}}],
     })
     llm, requests, sleeps = offline_llm(lambda _request: empty)
-    with request_stage(stage), pytest.raises(RuntimeError):
-        llm.chat("system", "payload", retry_on_error=retry_on_error)
+    with pytest.raises(RuntimeError):
+        llm.complete(ModelRequest(role=role, system="system", user="payload", stage=stage,
+                                  retry_on_error=retry_on_error))
     assert len(requests) == 1 and not sleeps
 
 
@@ -730,11 +735,10 @@ def test_timeout_retry_respects_rejected_stream_within_request_budget(offline_ll
         return completion(request)
 
     llm, requests, _ = offline_llm(respond)
-    with request_stage("report"):
-        if prior_request:
-            assert llm.chat("system", "first") == "complete report"
-        with model_request_budget(2 if prior_request else 3):
-            assert llm.chat("system", "next") == "complete report"
+    if prior_request:
+        assert llm.complete(FINAL).text == "complete report"
+    with model_request_budget(2 if prior_request else 3):
+        assert llm.complete(FINAL).text == "complete report"
     modes = [json.loads(request.content).get("stream", False) for request in requests]
     assert modes == [True] + [False] * timeout_at
 
@@ -767,20 +771,27 @@ def test_unrelated_rejection_keeps_system_role(offline_llm):
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize(("role", "stage", "seconds"), [
-    ("general", "other", 300), ("writing", "report-rewrite", 300),
-    ("extraction", "chunk-1", 300), ("review", "overview-review", 300),
-    ("vision", "figure-1", 180),
-    ("extraction", "figure-1-text", 180), ("table_org", "table-organization-v2", 180),
+@pytest.mark.parametrize(("role", "stage", "short", "seconds"), [
+    ("general", "other", False, 300), ("writing", "report-rewrite", False, 300),
+    ("extraction", "chunk-1", False, 300), ("review", "overview-review", False, 300),
+    ("vision", "figure-1", False, 180),
+    ("extraction", "figure-1-text", True, 180), ("table_org", "table-organization-v2", False, 180),
 ])
-def test_stage_timeout_only_affects_this_request(offline_llm, role, stage, seconds):
-    from paperloom.runtime.model_access.llm import ModelRequest
-
+def test_stage_timeout_only_affects_this_request(offline_llm, role, stage, short, seconds):
     llm, requests, _ = offline_llm(completion)
     history = []
-    llm.complete(ModelRequest(role, "system", "paper", stage=stage), on_attempt=history.append)
+    llm.complete(ModelRequest(role, "system", "paper", stage=stage, short_timeout=short), on_attempt=history.append)
     llm.chat("system", "next")
     assert requests[0].extensions["timeout"] == {
         "read": seconds, "write": 60, "pool": 5, "connect": 10}
     assert requests[1].extensions["timeout"]["read"] == 300
     assert history[-1]["read_timeout_seconds"] == seconds
+
+
+def test_report_output_limit_caps_only_report_steps(offline_llm):
+    llm, requests, _ = offline_llm(completion, LLMConfig(report_output_limit=1234))
+    llm.complete(ModelRequest(role="general", system="system", user="draft", require_complete=True,
+                              stage="overview-draft"))
+    llm.complete(FINAL)
+    assert "max_tokens" not in json.loads(requests[0].content)
+    assert json.loads(requests[1].content)["max_tokens"] == 1234

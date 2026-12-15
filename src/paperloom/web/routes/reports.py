@@ -119,7 +119,7 @@ def register_routes(
 
     def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None) -> str:
         # Same lock order as direction deletion. Publishers serialize the final catalog change.
-        with jobs.lock, _locked(profiles.root / "profiles.lock"):
+        with jobs.exclusive(), _locked(profiles.root / "profiles.lock"):
             hidden = profiles.deleted_ids()
             try:
                 delete_selected_reports(output_root, report_ids, tokens, expected_paper=expected_paper,

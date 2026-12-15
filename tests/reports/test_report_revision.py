@@ -8,6 +8,7 @@ from paperloom.papers.models import FigureCandidate, VerifiedMetadata
 from paperloom.reports.report_figures import experiment_block
 from paperloom.reports.report_revision import revise_report
 from paperloom.utils import read_json, write_json
+from tests.model_fakes import MockModel
 
 
 @pytest.fixture
@@ -62,6 +63,23 @@ def test_figure_updates_one_reading_and_reviews_its_shared_finding(saved):
     assert '新的中文解读' in result and '旧解读2' in result and '旧解读3' not in result
     assert '跨图结论待复核' in result and '旧结论' not in result and result.endswith('无关段落。')
     assert read_json(path.with_name('experiment-figures.json'))[0] == read_json(saved/'experiment-figures.json')[0]
+
+
+def test_provider_error_during_shared_finding_check_still_publishes_the_reading(saved, monkeypatch):
+    import httpx
+    from openai import APIConnectionError
+    warnings = []
+    monkeypatch.setattr('paperloom.reports.report_revision.task_warning',
+                        lambda component, message: warnings.append((component, message)))
+    def explain(n, paper, fig, parsed):
+        fig.explanation = '新的中文解读'
+        fig.explanation_basis = 'text'
+    def unavailable(system, prompt):
+        raise APIConnectionError(request=httpx.Request('POST', 'https://model.invalid/v1/chat/completions'))
+    clients = SimpleNamespace(reporter=SimpleNamespace(explain_figure=explain), llm=SimpleNamespace(chat=unavailable))
+    result = revise(saved, 'figure', clients, figure=3).read_text(encoding='utf-8')
+    assert '新的中文解读' in result and '跨图结论待复核' in result
+    assert ('跨图结论', '核对未完成（APIConnectionError）。') in warnings
 
 
 def test_failed_scoped_revision_does_not_publish_or_modify_source(saved):
@@ -152,7 +170,7 @@ def test_rewrite_revision_upgrades_legacy_draft_and_prefers_saved_fact_draft(sav
 
     seen_inputs = []
 
-    def rewrite_for_readability(fact_draft, paper, *, tables=None, figures=None):
+    def rewrite_for_readability(fact_draft, paper, *, tables=None, figures=None, metadata=None, parsed=None):
         seen_inputs.append(fact_draft)
         return (
             '# Paper\n\n## 核心方法\n先建立直觉再看细节。\n\n'
@@ -332,7 +350,7 @@ def test_local_rewrite_can_cite_saved_pdf_and_upgrades_only_the_copy(saved):
         token = re.search(r'\[\[证据ID:S1-[\da-f]+-2-\d+-\d+\]\]', user)[0]
         return '# Paper\n\n## 核心方法\n加入记忆模块。\n\n## 关键结果\n去掉记忆后准确率下降。' + token
 
-    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat, client=None), AppConfig().llm)
+    generator = ReportGenerator(MockModel(chat=chat), AppConfig().llm)
     revised = revise(saved, 'rewrite', SimpleNamespace(reporter=generator))
     assert len(calls) == 1 and 'paper.pdf#page=2' in revised.read_text(encoding='utf-8')
     assert read_json(revised.with_name('metadata.json'))['report_delivery'] == 'readable'
@@ -371,7 +389,7 @@ def test_interrupted_local_revision_reuses_completed_steps(saved, monkeypatch):
     hooks = TaskHooks(lambda *a: None, lambda *a: None, lambda: False, state.__setitem__)
     with bind_task_hooks(hooks):
         with monkeypatch.context() as patch:
-            patch.setattr(report_revision, 'save_report_files', fail_save)
+            patch.setattr('paperloom.reports.report_attempt.save_report_files', fail_save)
             with pytest.raises(OSError, match='disk full'):
                 revise(saved, stage, clients)
         assert calls == expected and 'report_progress' not in state

@@ -20,13 +20,14 @@ from paperloom.reports.report_checkpoint import (
     ReportCheckpoint,
     bind_report_checkpoint,
     report_text_stage,
-    request_stage,
 )
 from paperloom.reports.report_publication import GeneratedReport
 from paperloom.reports.tables import ReportTables
 from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
-from paperloom.runtime.model_access.llm import LLMClient, ReportOutputError
+from paperloom.reports.report_figures import build_figure_prompt
+from paperloom.runtime.model_access.llm import AnswerTruncated, ModelRequest
 from paperloom.utils import read_json
+from tests.model_fakes import ScriptedGateway, offline_client
 
 
 def _sample_paper() -> Paper:
@@ -125,7 +126,7 @@ def test_compose_runs_two_stages_and_uses_higher_temperature_for_rewrite() -> No
             return "- 核心机制：发现自适应 Huber、渐进式 Q 混合与 Symlog；强基线仅增 0.6%。"
         return rewritten_draft
 
-    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    llm = ScriptedGateway.from_chat(chat)
     generator = ReportGenerator(llm, LLMConfig(temperature=0.1))
     parsed = ParsedPaper("RLDiscover full paper text about PCE and PPE.", ["RLDiscover full paper text about PCE and PPE."])
     result = generator.compose(_sample_paper(), VerifiedMetadata(title=_sample_paper().title), parsed, [])
@@ -161,7 +162,7 @@ def test_stage2_runtime_error_propagates_and_preserves_stage1_checkpoint(tmp_pat
     paper = _sample_paper()
     parsed = ParsedPaper("Paper text", ["Paper text"])
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
-    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    llm = ScriptedGateway.from_chat(chat)
     with bind_report_checkpoint(checkpoint), pytest.raises(RuntimeError, match="temporary rewrite failure"):
         ReportGenerator(llm, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
     assert (checkpoint.root / "chunk-1.json").is_file()
@@ -200,7 +201,7 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path:
     parsed = ParsedPaper("Paper text", ["Paper text"])
     exp_fig = FigureCandidate(path=tmp_path / "exp2.png", page=1, caption="Figure 2: Results", role="experiment", section="Experiments")
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
-    llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+    llm = ScriptedGateway.from_chat(chat)
     generator = ReportGenerator(llm, config.llm)
     hooks = TaskHooks(lambda *_: None, lambda stage, msg: warnings.append((stage, msg)), lambda: False)
     with bind_task_hooks(hooks), bind_report_checkpoint(checkpoint):
@@ -243,10 +244,10 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
             calls.append("chunk")
             return "- 紧凑事实档案：PCE 与 PPE。"
         calls.append("rewrite")
-        raise ReportOutputError("精读改写达到输出上限，请调整报告输出上限后继续全文分析。")
+        raise AnswerTruncated("精读改写达到输出上限，请调整报告输出上限后继续全文分析。")
 
-    llm = SimpleNamespace(enabled=True, chat=failing_chat, client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
-    with bind_report_checkpoint(checkpoint), pytest.raises(ReportOutputError, match="精读改写"):
+    llm = ScriptedGateway.from_chat(failing_chat)
+    with bind_report_checkpoint(checkpoint), pytest.raises(AnswerTruncated, match="精读改写"):
         ReportGenerator(llm, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
 
     assert calls == ["chunk", "rewrite"]
@@ -264,7 +265,7 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
         calls.append("rewrite")
         return rewritten_draft
 
-    llm2 = SimpleNamespace(enabled=True, chat=succeeding_chat, client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
+    llm2 = ScriptedGateway.from_chat(succeeding_chat)
     with bind_report_checkpoint(restored):
         result = ReportGenerator(llm2, config.llm).compose(paper, VerifiedMetadata(title=paper.title), parsed, [])
 
@@ -288,7 +289,7 @@ def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_p
         reporter=SimpleNamespace(compose=Mock(return_value=generated)),
         verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata(title=_sample_paper().title))),
         arxiv=SimpleNamespace(download_pdf=lambda p, target: target.write_bytes(b"pdf")),
-        parser=SimpleNamespace(parse=lambda *args: ParsedPaper("Paper text", ["Paper text"])),
+        parser=SimpleNamespace(parse=lambda *args, **_options: ParsedPaper("Paper text", ["Paper text"])),
         arxiv_html=SimpleNamespace(fetch=lambda *args: []),
     )
     builder = PaperReportBuilder(config, tmp_path, clients=clients)
@@ -337,46 +338,24 @@ def test_llm_client_chat_supports_per_call_temperature_and_streams_rewrite_stage
     client.with_options.return_value = client
     client.chat.completions.create.side_effect = create
 
-    llm = LLMClient.__new__(LLMClient)
-    llm.config = LLMConfig(temperature=0.1, report_output_limit=16384)
-    llm.client = client
-    llm.enabled = True
+    llm = offline_client(client, LLMConfig(temperature=0.1, report_output_limit=16384))
 
     assert llm.chat("sys", "usr", temperature=0.35) == "ok"
     assert recorded_kwargs[0]["temperature"] == 0.35
 
-    with request_stage(REWRITE_STAGE), pytest.raises(ReportOutputError, match="精读改写达到输出上限"):
-        llm.chat("sys", "usr", temperature=0.35)
+    with pytest.raises(AnswerTruncated, match="精读改写达到输出上限"):
+        llm.complete(ModelRequest(role="writing", system="sys", user="usr", temperature=0.35, stage=REWRITE_STAGE))
 
     assert recorded_kwargs[1]["stream"] is True
     assert recorded_kwargs[1]["max_tokens"] == 16384
     assert recorded_kwargs[1]["temperature"] == 0.35
 
 
-def test_figure_reading_prompts_request_structured_short_bullets_for_method_and_experiment(tmp_path: Path) -> None:
-    prompts: list[str] = []
-
-    def create(**kwargs):
-        content = kwargs["messages"][1]["content"]
-        prompts.append(content[0]["text"] if isinstance(content, list) else content)
-        return SimpleNamespace(
-            usage=None,
-            choices=[SimpleNamespace(message=SimpleNamespace(content="- **一句话看懂**：示意解读。"), finish_reason="stop")],
-        )
-
-    client = Mock()
-    client.with_options.return_value = client
-    client.chat.completions.create.side_effect = create
-    llm = LLMClient.__new__(LLMClient)
-    llm.config = LLMConfig()
-    llm.client = client
-    llm.enabled = True
-
-    img = tmp_path / "fig.png"
-    img.write_bytes(b"\x89PNG\r\n\x1a\n")
-
-    llm.describe_figure(img, "RLDiscover", "Abstract", "Figure 1: Overview", role="method")
-    llm.describe_figure(img, "RLDiscover", "Abstract", "Figure 2: Results", role="experiment", context="Page 8")
+def test_figure_reading_prompts_request_structured_short_bullets_for_method_and_experiment() -> None:
+    prompts = [
+        build_figure_prompt("RLDiscover", "Abstract", "Figure 1: Overview", figure_role="method")[1],
+        build_figure_prompt("RLDiscover", "Abstract", "Figure 2: Results", figure_role="experiment", context="Page 8")[1],
+    ]
 
     assert "一句话看懂" in prompts[0] and "核心流程" in prompts[0] and "重点抓住" in prompts[0]
     assert "在比什么" in prompts[1] and "图上能直接看到什么" in prompts[1] and "原文补充与边界" in prompts[1]
@@ -472,7 +451,7 @@ def test_rewrite_receives_bounded_locatable_excerpts_without_extra_model_calls()
         calls.append(user)
         return '- 模型训练。' if len(calls) == 1 else _sample_rewritten_draft()
 
-    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat, client=None), LLMConfig())
+    generator = ReportGenerator(ScriptedGateway.from_chat(chat), LLMConfig())
     result = generator.compose(_sample_paper(), VerifiedMetadata(title='Test'), parsed, [])
     assert len(calls) == 2 and 'rare dialects' not in result.fact_draft
     prompt = calls[1]

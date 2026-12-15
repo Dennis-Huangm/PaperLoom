@@ -26,7 +26,6 @@ from .figure_sections import (
     is_experiment_heading,
 )
 
-CAPTION_RE = re.compile(r"^(?:figure|fig\.?|图)\s*\d+[.:：|\s]", re.I)
 FIGURE_LABEL_RE = re.compile(r"(?:figure|fig\.?)\s*(\d+)", re.I)
 APPENDIX_REFERENCE_RE = re.compile(r"(?i:\bappendix)\s+([A-Z])\b")
 FIGURE_REFERENCE_RE = re.compile(r"\b(?:figures?|figs?\.?)\s*(\d+(?:(?:,\s*|\s+and\s+)\d+)*)\b", re.I)
@@ -52,22 +51,6 @@ def score_figure(candidate: FigureCandidate) -> float:
     early_page_score = max(0, 5 - candidate.page) * 0.6
     figure_one = 3 if re.search(r"(?:figure|fig\.?)\s*1(?:\D|$)", caption, re.I) else 0
     return round(keyword_score + early_page_score + figure_one, 3)
-
-
-def is_reliable_main_figure(candidate: FigureCandidate) -> bool:
-    """Reject small page fragments and figures without method/overview evidence."""
-    caption = candidate.caption.casefold()
-    semantic_signal = any(term in caption for term in MAIN_FIGURE_TERMS) or bool(
-        re.search(r"(?:figure|fig\.?)\s*[12](?:\D|$)", caption, re.I)
-    )
-    if candidate.score < 6 or not semantic_signal:
-        return False
-    try:
-        pixmap = fitz.Pixmap(str(candidate.path))
-        width, height = pixmap.width, pixmap.height
-    except (RuntimeError, ValueError):
-        return False
-    return width >= 640 and height >= 360 and width * height >= 500_000
 
 
 def _caption_label(line: dict) -> re.Match[str] | None:
@@ -183,6 +166,19 @@ def _figure_caption_blocks(blocks: list[dict]) -> list[tuple[int, str, fitz.Rect
             caption_rect |= line_rect
         captions.append((int(match.group(1)), caption, caption_rect))
     return captions
+
+
+# Vector extraction costs about 48 MiB per MB of drawing content (a dense scatter plot
+# can reach hundreds). Above this size a crop uses images and text layout only.
+_DRAWING_CONTENT_LIMIT = 1_500_000
+
+
+def _bounded_drawings(page: fitz.Page) -> list[dict]:
+    document = page.parent
+    # Count the forms the page places too: LaTeX embeds PDF plots as Form XObjects.
+    streams = [*page.get_contents(), *(item[0] for item in page.get_xobjects())]
+    size = sum(len(document.xref_stream(xref) or b"") for xref in streams)
+    return page.get_drawings(extended=True) if size <= _DRAWING_CONTENT_LIMIT else []
 
 
 @dataclass(frozen=True)
@@ -320,7 +316,7 @@ def _extract_report_figures(
                 default=page.rect.y0,
             )
             if drawings is None:
-                drawings = page.get_drawings(extended=True)
+                drawings = _bounded_drawings(page)
             clip = figure_clip(page, drawings, text_blocks, caption_rect, previous_caption_bottom, body_size, captions)
             previous_captions.append(caption_rect)
             available = not clip.is_empty
@@ -356,17 +352,12 @@ def extract_report_figures(
         document.close()
 
 
-def extract_pre_experiment_figures(pdf_path: Path, output_dir: Path, max_pages: int = 60) -> list[FigureCandidate]:
-    """Compatibility entry point for callers requesting method figures only."""
-    return [figure for figure in extract_report_figures(pdf_path, output_dir, max_pages)
-            if figure.role == "method" and figure.image_available]
-
-
 class PDFParser:
     def __init__(self, config: PDFConfig) -> None:
         self.config = runtime_pdf(config)
 
-    def parse(self, pdf_path: Path, output_dir: Path) -> ParsedPaper:
+    def parse(self, pdf_path: Path, output_dir: Path, *, figures: bool = True) -> ParsedPaper:
+        """Text and physical page text; with ``figures``, the captioned page figures as image crops."""
         task_checkpoint()
         parser = self.config.parser.strip().casefold()
         if parser not in {"pymupdf", "docling"}:
@@ -375,7 +366,7 @@ class PDFParser:
         parsed = None
         needs_docling, do_ocr = parser == "docling", True
         if parser != "docling":
-            parsed = self._parse_pymupdf(pdf_path, output_dir)
+            parsed = self._parse_pymupdf(pdf_path, output_dir, figures=figures)
             if self.config.use_docling_if_available:
                 needs_docling, do_ocr = self._docling_requirements(pdf_path, parsed)
         if needs_docling:
@@ -383,19 +374,20 @@ class PDFParser:
                           else "正在使用 Docling 解析表格版面…")
             try:
                 convert = self._parse_docling_isolated if task_supports_cancellation() else self._parse_docling
-                enhanced = convert(pdf_path, output_dir, do_ocr=do_ocr)
+                enhanced = convert(pdf_path, output_dir, do_ocr=do_ocr, figures=figures)
                 if not enhanced.text.strip():
                     raise ValueError("Docling 未提取到有效正文")
-                enhanced.figures = extract_report_figures(
-                    pdf_path, output_dir, self.config.max_pages
-                ) + enhanced.figures
+                if figures:
+                    enhanced.figures = extract_report_figures(
+                        pdf_path, output_dir, self.config.max_pages
+                    ) + enhanced.figures
                 return enhanced
             except (ImportError, ModuleNotFoundError):
                 task_warning("PDF 版面解析", "Docling 不可用，已保留 PDF 文本层；扫描内容可能不完整。")
             except Exception as exc:
                 (output_dir / "docling-error.txt").write_text(str(exc), encoding="utf-8")
                 task_warning("PDF 版面解析", "Docling 解析失败，已保留 PDF 文本层；扫描内容可能不完整。")
-        return parsed if parsed is not None else self._parse_pymupdf(pdf_path, output_dir)
+        return parsed if parsed is not None else self._parse_pymupdf(pdf_path, output_dir, figures=figures)
 
     @staticmethod
     def _docling_requirements(pdf_path: Path, parsed: ParsedPaper) -> tuple[bool, bool]:
@@ -419,7 +411,8 @@ class PDFParser:
                         return True, True
         return needs_layout, False
 
-    def _parse_docling_isolated(self, pdf_path: Path, output_dir: Path, *, do_ocr: bool) -> ParsedPaper:
+    def _parse_docling_isolated(self, pdf_path: Path, output_dir: Path, *, do_ocr: bool,
+                                figures: bool = True) -> ParsedPaper:
         # Docling's converter can spend minutes inside native code. Stage its
         # outputs in a child process that cancellation can stop and reap.
         executable = sys.executable
@@ -433,7 +426,7 @@ class PDFParser:
             log_path = stage / "worker.log"
             command = [executable, "-m", "paperloom.sources.docling_worker",
                        str(pdf_path.resolve()), str(stage), str(self.config.max_pages),
-                       str(int(do_ocr))]
+                       str(int(do_ocr)), str(int(figures))]
             task_checkpoint()
             with log_path.open("wb") as log, subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
@@ -459,15 +452,15 @@ class PDFParser:
                     detail = log.read().decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"Docling 进程退出（{process.returncode}）\n{detail}")
             data = read_json(stage / "parsed.json")
-            figures = [FigureCandidate(**{**figure, "path": output_dir / "figures" / figure["path"]})
-                       for figure in data.pop("figures")]
-            if figures and data["text"].strip():
+            pictures = [FigureCandidate(**{**figure, "path": output_dir / "figures" / figure["path"]})
+                        for figure in data.pop("figures")]
+            if pictures and data["text"].strip():
                 (output_dir / "figures").mkdir(exist_ok=True)
-                for figure in figures:
+                for figure in pictures:
                     shutil.move(stage / "figures" / figure.path.name, figure.path)
-            return ParsedPaper(**data, figures=figures)
+            return ParsedPaper(**data, figures=pictures)
 
-    def _parse_docling(self, pdf_path: Path, output_dir: Path, *, do_ocr: bool) -> ParsedPaper:
+    def _parse_docling(self, pdf_path: Path, output_dir: Path, *, do_ocr: bool, figures: bool = True) -> ParsedPaper:
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import DocumentConverter, PdfFormatOption
@@ -475,21 +468,21 @@ class PDFParser:
 
         options = PdfPipelineOptions()
         options.do_ocr = do_ocr
-        options.generate_picture_images = True
+        options.generate_picture_images = figures
         options.generate_page_images = True
         converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
         result = converter.convert(pdf_path, max_num_pages=self.config.max_pages)
         figures_dir = output_dir / "figures"
-        figures_dir.mkdir(parents=True, exist_ok=True)
-        figures: list[FigureCandidate] = []
+        pictures: list[FigureCandidate] = []
         index = 0
-        for element, _level in result.document.iterate_items():
+        for element, _level in result.document.iterate_items() if figures else ():
             if not isinstance(element, PictureItem):
                 continue
             image = element.get_image(result.document)
             if image is None:
                 continue
             index += 1
+            figures_dir.mkdir(parents=True, exist_ok=True)
             path = figures_dir / f"figure-{index:02d}.png"
             image.save(path, "PNG")
             try:
@@ -501,7 +494,7 @@ class PDFParser:
                 page = int(element.prov[0].page_no)
             candidate = FigureCandidate(path=path, page=page, caption=caption, kind="docling")
             candidate.score = score_figure(candidate)
-            figures.append(candidate)
+            pictures.append(candidate)
         markdown = result.document.export_to_markdown()
         # Docling Markdown has no stable physical page boundaries. Validate
         # quotes against the actual PDF, independently of the report parser.
@@ -511,57 +504,26 @@ class PDFParser:
         return ParsedPaper(
             text=markdown,
             page_texts=page_texts,
-            figures=sorted(figures, key=lambda item: item.score, reverse=True),
+            figures=sorted(pictures, key=lambda item: item.score, reverse=True),
             parser="docling",
             total_pages=total_pages,
         )
 
-    def _parse_pymupdf(self, pdf_path: Path, output_dir: Path) -> ParsedPaper:
+    def _parse_pymupdf(self, pdf_path: Path, output_dir: Path, *, figures: bool = True) -> ParsedPaper:
+        # Embedded image objects are never exported: reports use the captioned page
+        # crops, and exporting every large raster dominated peak memory.
         with fitz.open(pdf_path) as document:
-            page_texts: list[str] = []
-            figures: list[FigureCandidate] = []
-            figures_dir = output_dir / "figures"
-            figures_dir.mkdir(parents=True, exist_ok=True)
-            seen_xrefs: set[int] = set()
             total_pages = len(document)
             max_pages = min(total_pages, self.config.max_pages)
+            page_texts: list[str] = []
             for page_index in range(max_pages):
                 task_checkpoint()
-                page = document[page_index]
-                text = page.get_text("text")
-                page_texts.append(text)
-                captions = [
-                    normalize_space(line)
-                    for line in text.splitlines()
-                    if CAPTION_RE.match(normalize_space(line))
-                ]
-                caption = " | ".join(captions[:4])
-                for image_index, info in enumerate(page.get_images(full=True), start=1):
-                    xref = int(info[0])
-                    width, height = int(info[2]), int(info[3])
-                    if xref in seen_xrefs or width < 180 or height < 120:
-                        continue
-                    seen_xrefs.add(xref)
-                    try:
-                        pixmap = fitz.Pixmap(document, xref)
-                        if pixmap.colorspace is None:
-                            continue  # A standalone mask has no color image to export.
-                        # Indexed JPX images may report one channel while still
-                        # requiring palette expansion before PNG encoding.
-                        pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
-                        path = figures_dir / f"page-{page_index + 1:02d}-image-{image_index:02d}.png"
-                        pixmap.save(path)
-                        candidate = FigureCandidate(path=path, page=page_index + 1, caption=caption)
-                        candidate.score = score_figure(candidate) + min(width * height / 1_000_000, 2)
-                        figures.append(candidate)
-                    except (RuntimeError, ValueError, fitz.mupdf.FzErrorArgument):
-                        continue
-            page_figures = _extract_report_figures(document, output_dir, max_pages)
+                page_texts.append(document[page_index].get_text("text"))
             return ParsedPaper(
                 text=("\n\n".join(f"[第 {i + 1} 页]\n{text}" for i, text in enumerate(page_texts))
                       if any(text.strip() for text in page_texts) else ""),
                 page_texts=page_texts,
-                figures=page_figures + sorted(figures, key=lambda item: item.score, reverse=True),
+                figures=_extract_report_figures(document, output_dir, max_pages) if figures else [],
                 parser="pymupdf",
                 total_pages=total_pages,
             )

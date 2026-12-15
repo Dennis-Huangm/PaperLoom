@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import hashlib
+import logging
 import os
 import re
 from paperloom.resources import PACKAGE_ROOT
@@ -16,7 +17,10 @@ from .tables import MANAGED_TABLE_BLOCK
 from .report_presentation import compact_report
 from .markdown_rendering import ReportRenderError, render_markdown
 from ..utils import atomic_write_text
+from ..runtime.jobs.task_runtime import task_warning
 from .summary_cleaning import clean_summary_text
+
+logger = logging.getLogger(__name__)
 
 
 STYLE = """
@@ -336,9 +340,11 @@ def report_content(markdown_text: str, image_root: Path | None = None) -> tuple[
         body, toc = markdown_with_math(markdown_text)
         tree = BeautifulSoup(body, 'html.parser')
         _check_managed_table_html(markdown_text, tree)
-    except Exception:
+    except Exception as exc:
         # Keep valid paragraphs and tables rendered; expose only malformed
         # blocks as escaped draft text. Saving errors remain real errors.
+        logger.warning("报告排版检查未通过，已按段落降级显示：%s", exc)
+        task_warning("报告排版", "部分段落未通过排版检查，已按原文显示；原始 Markdown 已保留。")
         body, toc = _readable_draft(markdown_text)
         tree = BeautifulSoup(body, 'html.parser')
     _decorate_front_metadata(tree)

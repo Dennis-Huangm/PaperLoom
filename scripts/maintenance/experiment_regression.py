@@ -17,7 +17,7 @@ from paperloom.config import load_config
 from paperloom.papers.models import Author, Paper, VerifiedMetadata
 from paperloom.reports.report_citations import attach_citations
 from paperloom.reports.report_figures import figure_cues
-from paperloom.reports.report_publication import saved_figures
+from paperloom.reports.report_attempt import saved_figures
 from paperloom.reports.report_revision import _source_text
 from paperloom.reports.synthesis import ReportSynthesis
 from paperloom.reports.tables import ReportTables

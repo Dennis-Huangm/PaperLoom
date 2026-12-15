@@ -350,7 +350,7 @@ def test_partial_paper_report_and_render_support_unknown_dates(tmp_path):
     p = paper(partial=True, published=None)
     metadata = VerifiedMetadata(sources=[p.metadata_label])
     generator = ReportGenerator(SimpleNamespace(enabled=False), AppConfig().llm)
-    markdown = generator._extractive_report(p, metadata, None)
+    markdown = generator.abstract_report(p, metadata, None)
     assert "未核实" in markdown and "摘要预览（待补全）" in markdown
     html = render_recommendations([p], {p.arxiv_id: metadata}, tmp_path / "index.html", "2026-09-16")
     assert "摘要预览（待补全）" in html

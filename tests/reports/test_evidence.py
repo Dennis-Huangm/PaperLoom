@@ -11,6 +11,7 @@ from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.render import markdown_with_math
 from paperloom.utils import read_json
+from tests.model_fakes import MockModel
 
 
 QUOTE = "Our method improves accuracy by ten percent on the test benchmark."
@@ -122,7 +123,7 @@ def test_real_pdf_parser_and_pipeline_store_validated_evidence(tmp_path):
         pdf.save(source)
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="a")
     config.pdf = PDFConfig(parser="pymupdf", max_pages=2, use_docling_if_available=False)
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=f"# Test\n\n## 关键结果\n结果。[[证据:{QUOTE}]]"))
+    llm = MockModel(chat=Mock(return_value=f"# Test\n\n## 关键结果\n结果。[[证据:{QUOTE}]]"))
     parser = PDFParser(config.pdf)
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, config.llm), parser=parser,
         verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title)), arxiv_html=SimpleNamespace(fetch=lambda *a: []))

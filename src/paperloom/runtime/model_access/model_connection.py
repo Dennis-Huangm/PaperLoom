@@ -1,4 +1,4 @@
-"""Connection identity, queued report guards and non-persistent settings probe."""
+"""Connection identity, the queued-task connection guard and the non-persistent settings probe."""
 from __future__ import annotations
 
 import os
@@ -25,7 +25,7 @@ def figure_address(vision_endpoint):
     return vision_endpoint.base_url or "https://api.openai.com/v1"
 
 
-def report_connections(model, address, vision_endpoint):
+def connection_ids(model, address, vision_endpoint):
     main = connection_id(model, address)
     vision = (connection_id(vision_endpoint.model, figure_address(vision_endpoint))
               if vision_endpoint else main)
@@ -33,12 +33,13 @@ def report_connections(model, address, vision_endpoint):
 
 
 _EXPECTED_CONNECTION: ContextVar[tuple[str | None, str | None]] = ContextVar(
-    "expected_report_connection", default=(None, None)
+    "expected_connection", default=(None, None)
 )
 
 
 @contextmanager
-def bind_report_connection(identity, figure_identity=None):
+def bind_connection(identity, figure_identity=None):
+    """Model clients opened below must still use the connection a task was submitted with."""
     token = _EXPECTED_CONNECTION.set((identity, figure_identity))
     try:
         yield
@@ -46,13 +47,13 @@ def bind_report_connection(identity, figure_identity=None):
         _EXPECTED_CONNECTION.reset(token)
 
 
-def verify_report_connection(model, address, vision_endpoint=None):
+def verify_connection(model, address, vision_endpoint=None):
     expected = _EXPECTED_CONNECTION.get()
     if not any(expected):
         return
-    actual = report_connections(model, address, vision_endpoint)
+    actual = connection_ids(model, address, vision_endpoint)
     if any(old and old != new for old, new in zip(expected, actual)):
-        raise ValueError("排队期间模型连接已变化，请重新查看连接后继续全文分析。")
+        raise ValueError("提交后模型连接已变化，请在任务页确认当前连接后重新执行。")
 
 
 def context_window_tokens(form, config):

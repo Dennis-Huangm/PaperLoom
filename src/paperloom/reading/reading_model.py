@@ -5,6 +5,8 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError
 
+from ..runtime.model_access.llm import is_transient, retry_delay
+
 from .reading_sources import TOOLS
 
 
@@ -37,12 +39,14 @@ def create_completion(client, update, checkpoint, **kwargs):
         try:
             return client.with_options(max_retries=0, timeout=60).chat.completions.create(**kwargs)
         except (APIConnectionError, APIStatusError) as exc:
-            code = getattr(exc, 'status_code', None)
-            if attempt == 2 or (code is not None and code not in {408, 409, 429} and code < 500):
+            # The gateway's policy: honour Retry-After, never retry a long cooldown early.
+            wait = retry_delay(exc) if is_transient(exc) else None
+            if attempt == 2 or wait is None:
                 raise
             update(detail=f'模型服务暂时不可用，正在重试当前请求（{attempt + 1}/2）')
             # The user can stop during backoff; completed tools are never replayed.
-            for _ in range(5 * (attempt + 1)):
+            deadline = time.monotonic() + max(wait, .5 * (attempt + 1))
+            while time.monotonic() < deadline:
                 checkpoint()
                 time.sleep(.1)
     raise RuntimeError('模型请求未完成')

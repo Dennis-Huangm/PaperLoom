@@ -46,6 +46,8 @@ REPORT_SECTION_ORDER = (
 )
 
 REWRITE_TEMPERATURE = 0.35
+# Appended to an incomplete-answer message from report extraction or writing.
+RESUME_HINT = "可从任务页继续全文分析。"
 _CORE_SECTIONS = ("研究问题与背景", "核心方法", "实验设置", "关键结果", "局限性")
 
 EXTRACTION_SYSTEM = """你是严谨的 AI 论文事实与原表抽取助手。你的任务是产出**紧凑、高密度、可核验的结构化事实档案**，供下一阶段一次性撰写面向人类读者的精读报告；**不要撰写长篇润色散文、套话导语或逐句翻译**。
@@ -59,9 +61,6 @@ EXTRACTION_SYSTEM = """你是严谨的 AI 论文事实与原表抽取助手。�
 
 ANCHOR_ID_GUIDANCE = """引用规则：正文中的 `[P页-S段]` 是物理页短锚点。请在重要事实、关键公式、核心数值行和局限论断旁输出 `[[证据ID:P页-S段]]`（同一句可附 1–2 个，如 `[[证据ID:P3-S4]]`）。
 不要把短锚点改写成页码或长句摘录，不要编造不存在的锚点；没有合适锚点时省略即可。"""
-
-# Retained guidance constant summarizing core-method walkthrough expectations.
-CORE_METHOD_GUIDANCE = """“核心方法”必须独立于“方法图解析”讲清完整方法链：先给直觉总览与输入输出，再按真实依赖展开核心模块（输入来源 → 具体操作与中间状态 → 输出去向 + 设计目的）；关键公式必须定义所有主要符号，解释计算顺序与输入输出，说明它如何影响训练信号、推理决策或最终结果，并用教学示例（标明“教学示例（非论文实验结果）”）与流程走读串起完整过程；不得根据常识虚构论文未给出的公式、符号含义或因果结论，禁止把核心改动缩写成“融合特征”“优化表示”等空泛标签。"""
 
 REWRITE_SYSTEM = """你是擅长把顶会 AI 论文讲透的资深研究员兼审稿人。你的任务是基于提供的结构化“事实底稿”与冻结原文表格，撰写一篇好读、有直觉、有批判性思考、同时严格忠实于原文事实的完整中文精读报告。
 你不是翻译官，也不是摘要压缩器；要像带研究生精读论文一样，先帮读者建立直观认识，再拆清真正关键的方法机制与实验证据。"""
@@ -422,7 +421,8 @@ class ReportSynthesis:
 
 每条关键事实、公式与数值行旁标注短锚点 `[[证据ID:P页-S段]]`。未在本部分出现的内容直接省略。"""
         return ModelRequest(role="extraction", system=system, user=prompt,
-                            stage=f"chunk-{shard_index}", cache_key=f"chunk-{shard_index}")
+                            stage=f"chunk-{shard_index}", label=f"第 {shard_index} 个正文分片",
+                            resume_hint=RESUME_HINT, cache_key=f"chunk-{shard_index}")
 
     def extract_dossier(
         self,
@@ -711,6 +711,8 @@ class ReportSynthesis:
                 user=prompt,
                 temperature=REWRITE_TEMPERATURE,
                 stage=REWRITE_STAGE,
+                label="精读改写",
+                resume_hint=RESUME_HINT,
                 cache_key=REWRITE_STAGE,
                 cache_salt=tuple(aliases.values()),
                 accept=validator,

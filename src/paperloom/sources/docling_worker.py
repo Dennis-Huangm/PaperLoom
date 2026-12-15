@@ -8,11 +8,11 @@ from ..utils import write_json
 from .pdf_pipeline import PDFParser
 
 
-def main(pdf: str, staging: str, max_pages: str, do_ocr: str) -> int:
+def main(pdf: str, staging: str, max_pages: str, do_ocr: str, figures: str = "1") -> int:
     directory = Path(staging)
     parser = PDFParser(PDFConfig(max_pages=int(max_pages)))
     try:
-        parsed = parser._parse_docling(Path(pdf), directory, do_ocr=do_ocr == "1")
+        parsed = parser._parse_docling(Path(pdf), directory, do_ocr=do_ocr == "1", figures=figures == "1")
     except ImportError:
         return 2
     data = asdict(parsed)

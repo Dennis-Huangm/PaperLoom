@@ -9,7 +9,7 @@ import pytest
 from openai import APIStatusError, OpenAI
 
 from paperloom.config import AppConfig, LLMConfig
-from paperloom.runtime.model_access.llm import LLMClient
+from tests.model_fakes import offline_client
 from paperloom.papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_checkpoint import ReportCheckpoint, bind_report_checkpoint
@@ -49,10 +49,8 @@ def report_case(tmp_path):
                 "created": 0, "model": "test", "choices": [{"index": 0, "finish_reason": "stop",
                 "message": {"role": "assistant", "content": content}}]})
 
-        llm = LLMClient.__new__(LLMClient)
-        llm.enabled, llm.config = True, config.llm
-        llm.client = OpenAI(api_key="offline", base_url="https://offline.test/v1",
-            http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+        llm = offline_client(OpenAI(api_key="offline", base_url="https://offline.test/v1",
+            http_client=httpx.Client(transport=httpx.MockTransport(transport))), config.llm)
         clients.append(llm.client)
         checkpoint = ReportCheckpoint(config.output_dir, config, paper)
         generator = ReportGenerator(llm, config.llm)

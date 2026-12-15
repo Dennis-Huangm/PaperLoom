@@ -22,10 +22,10 @@ def test_pipeline_publishes_frozen_tables_or_preserves_them_after_failed_review(
     generated = GeneratedReport(catalogue.render(draft), catalogue, draft)
     clients = SimpleNamespace(
         llm=SimpleNamespace(enabled=True),
-        reporter=SimpleNamespace(generate=Mock(return_value=generated)),
+        reporter=SimpleNamespace(compose=Mock(return_value=generated)),
         verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata(title='Paper'))),
         arxiv=SimpleNamespace(download_pdf=lambda paper, target: target.write_bytes(b'fixture PDF')),
-        parser=SimpleNamespace(parse=lambda *args: ParsedPaper('Sparse source', ['Sparse source'])),
+        parser=SimpleNamespace(parse=lambda *args, **_options: ParsedPaper('Sparse source', ['Sparse source'])),
         arxiv_html=SimpleNamespace(fetch=lambda *args: []))
     if stage == 'outline':
         import paperloom.reports.report_publication as module

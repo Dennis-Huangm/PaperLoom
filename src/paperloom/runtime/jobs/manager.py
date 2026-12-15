@@ -19,15 +19,18 @@ from ...config import AppConfig, low_memory_mode
 from .task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from .job_store import JobStore
 from .job_requests import (
-    RECOVERABLE,
+    OPERATIONS,
     full_report,
+    recorded_connection_opens,
     report_retry_plan,
     recovery_note,
     recovery_request,
     recovery_runner,
     request_runner,
     restore_config,
+    uses_model,
 )
+from ..model_access.model_route import ROUTE_FIELDS, capture_route, pin_route
 from ...papers.paper_data import base_id
 
 
@@ -40,7 +43,10 @@ class JobContext:
 
     @classmethod
     def capture(cls, config: AppConfig, project_root: Path) -> "JobContext":
-        return cls(copy.deepcopy(config), project_root.resolve())
+        config = copy.deepcopy(config)
+        # A task keeps its model connection while it waits, even across preset switches.
+        config.llm = pin_route(config.llm, project_root)
+        return cls(config, project_root.resolve())
 
     def identity(self, kind: str, **parameters: object) -> str:
         payload = {"kind": kind, "parameters": parameters, "config": asdict(self.config),
@@ -67,6 +73,21 @@ JOB_LABELS = {
 }
 
 FINISHED_STATUSES = {"succeeded", "succeeded_with_warnings", "failed", "cancelled", "interrupted"}
+
+
+def _checkpoint_keys(kind: str) -> frozenset[str]:
+    operation = OPERATIONS.get(kind)
+    return operation.checkpoint_keys if operation else frozenset()
+
+
+def _recoverable(kind: str, request: dict | None) -> bool:
+    return bool(request) and kind in OPERATIONS and OPERATIONS[kind].recoverable(request)
+
+
+def _continuable(job: "BackgroundJob") -> bool:
+    """A finished attempt that can run again: it stopped early, or kept resumable work."""
+    return (job.status in {"interrupted", "failed", "cancelled"}
+            or job.status == "succeeded_with_warnings" and bool(job.report_progress.get("resumable")))
 
 
 @dataclass(slots=True)
@@ -183,6 +204,7 @@ class JobManager:
 
     @staticmethod
     def _dismiss_content_warning(job):
+        """Drop warnings of retired report checks from records written by older versions."""
         warnings = [w for w in job.warnings if w.get("component") not in {"报告数值核对", "精读审读"}
                     and not (w.get('component') == '报告恢复' and
                              w.get('message') == '部分模型输入或提示词已变化，对应步骤将重新生成。')]
@@ -195,11 +217,12 @@ class JobManager:
         return True
 
     @staticmethod
-    def _pdf_failure(job: BackgroundJob) -> str | None:
-        if job.kind == "report":
-            return next((warning["message"] for warning in job.warnings
-                         if warning.get("component") == "PDF 下载与解析"), None)
-        return None
+    def _failure(job: BackgroundJob) -> str | None:
+        """A warning that means the task failed although it returned a result."""
+        operation = OPERATIONS.get(job.kind)
+        component = operation.failure_component if operation else ""
+        return next((warning["message"] for warning in job.warnings
+                     if component and warning.get("component") == component), None)
 
     def _restore(self):
         loaded = []
@@ -227,20 +250,17 @@ class JobManager:
             self.identities[job.id] = value["identity"]
             self.requests[job.id] = value.get("request")
             self.checkpoints[job.id] = value.get("checkpoint") or {}
-            if job.kind == "report":
-                job.paper_title = self._paper_title(self.checkpoints[job.id])
+            job.paper_title = self._paper_title(self.checkpoints[job.id])
             self.cancel_events[job.id] = threading.Event()
             request = self.requests[job.id]
-            job.recoverable = bool(request) and job.kind in RECOVERABLE and not (
-                job.kind == "report" and request.get("parameters", {}).get("stage") == "review"
-            )
+            job.recoverable = _recoverable(job.kind, request)
             job.recovery_note = recovery_note(job.kind, self.requests[job.id])
             if self._dismiss_content_warning(job):
                 self._save(job)
-            pdf_failure = self._pdf_failure(job)
-            if job.status == "succeeded_with_warnings" and pdf_failure:
+            failure = self._failure(job)
+            if job.status == "succeeded_with_warnings" and failure:
                 job.status = "failed"
-                job.detail = f"任务失败：{pdf_failure}"
+                job.detail = f"任务失败：{failure}"
                 job.progress = None
                 self._save(job)
             if job.status in {"queued", "running", "cancelling"}:
@@ -256,21 +276,36 @@ class JobManager:
             parent = self.jobs.get(job.retry_of)
             if parent and parent.status in FINISHED_STATUSES and parent.profile_id == job.profile_id:
                 self._forget(parent.id)
+        from ...reports.report_checkpoint import discard_report_work
+        # Nothing runs yet: remove work folders that no retained task can resume.
+        discard_report_work(self.output_root, self._report_work_in_use())
+
+    def _report_work(self, job_id: str) -> str:
+        work = (self.checkpoints.get(job_id) or {}).get("report_work")
+        return str(work.get("id") or "") if isinstance(work, dict) else ""
+
+    def _report_work_in_use(self) -> set[str]:
+        """Work folders of tasks that are active or can still be retried or continued."""
+        return {self._report_work(job.id) for job in self.jobs.values()
+                if self._report_work(job.id) and (job.status not in FINISHED_STATUSES or _continuable(job))}
+
+    def _release_report_work(self, identifier: str) -> None:
+        if identifier:
+            from ...reports.report_checkpoint import discard_report_work
+            discard_report_work(self.output_root, self._report_work_in_use(), only={identifier})
 
     def _checkpoint_data(self, job_id, key, value):
         with self.lock:
-            if self.jobs[job_id].kind == "direction-overview" and key == "overview_review":
-                self.checkpoints[job_id][key] = copy.deepcopy(value)
-                self._save(self.jobs[job_id])
+            job = self.jobs[job_id]
+            # A nested workflow must not replace the checkpoints of its parent task.
+            if key not in _checkpoint_keys(job.kind):
                 return
-            # A nested daily/version workflow must not replace a report request.
-            if self.jobs[job_id].kind == "report" and key in {"paper", "report_work", "report_progress"}:
-                self.checkpoints[job_id][key] = copy.deepcopy(value)
-                if key == "report_progress":
-                    self.jobs[job_id].report_progress = copy.deepcopy(value)
-                elif key == "paper":
-                    self.jobs[job_id].paper_title = self._paper_title(self.checkpoints[job_id])
-                self._save(self.jobs[job_id])
+            self.checkpoints[job_id][key] = copy.deepcopy(value)
+            if key == "report_progress":
+                job.report_progress = copy.deepcopy(value)
+            elif key == "paper":
+                job.paper_title = self._paper_title(self.checkpoints[job_id])
+            self._save(job)
 
     @staticmethod
     def _bounded_parallelism(value: int) -> int:
@@ -305,7 +340,7 @@ class JobManager:
             )
             if duplicate:
                 return duplicate
-            revision_stage = (request or {}).get("parameters", {}).get("stage", "") if kind == "report" else ""
+            revision_stage = (request or {}).get("parameters", {}).get("stage", "")
             job = BackgroundJob(
                 id=uuid.uuid4().hex[:12],
                 kind=kind,
@@ -316,11 +351,11 @@ class JobManager:
                 updated_at=now,
                 detail=f"排队中 · {detail}",
                 profile_id=profile_id,
-                recoverable=bool(request) and kind in RECOVERABLE,
+                recoverable=_recoverable(kind, request),
                 recovery_note=recovery_note(kind, request), retry_of=retry_of,
                 submitted_detail=detail,
                 report_progress=copy.deepcopy((checkpoint or {}).get("report_progress", {})),
-                paper_title=self._paper_title(checkpoint or {}) if kind == "report" else "",
+                paper_title=self._paper_title(checkpoint or {}),
             )
             # Persist before dispatch. A failed write must not start side effects.
             self.store.save({"version": 1, "job": asdict(job), "identity": identity,
@@ -400,6 +435,7 @@ class JobManager:
                 job = self.jobs.get(job_id)
                 if job is None:
                     return
+                records_checkpoints = bool(_checkpoint_keys(job.kind))
                 if cancel_event.is_set():
                     self._update(
                         job_id, status="interrupted" if self.closed else "cancelled",
@@ -414,7 +450,8 @@ class JobManager:
                     job_id, component, message
                 ),
                 is_cancelled=cancel_event.is_set,
-                checkpoint_data=lambda key, value: self._checkpoint_data(job_id, key, value),
+                checkpoint_data=((lambda key, value: self._checkpoint_data(job_id, key, value))
+                                 if records_checkpoints else None),
                 commit=commit,
                 model_progress=lambda key, value: self._model_progress(job_id, key, value),
             )
@@ -423,21 +460,21 @@ class JobManager:
             with self.lock:
                 if cancel_event.is_set() and not committed:
                     raise TaskCancelled()
-                pdf_failure = self._pdf_failure(self.jobs[job_id])
+                failure = self._failure(self.jobs[job_id])
                 self._update(
                     job_id,
                     status=(
-                        "failed" if pdf_failure else "succeeded_with_warnings"
+                        "failed" if failure else "succeeded_with_warnings"
                         if self.jobs[job_id].warnings
                         else "succeeded"
                     ),
                     detail=(
-                        f"任务失败：{pdf_failure}" if pdf_failure else
+                        f"任务失败：{failure}" if failure else
                         f"任务已完成，但有 {len(self.jobs[job_id].warnings)} 个组件异常"
                         if self.jobs[job_id].warnings
                         else "任务已完成"
                     ),
-                    progress=None if pdf_failure else 100,
+                    progress=None if failure else 100,
                     result_url=result_artifact_url(result, self.output_root) if result is not None else None,
                 )
         except TaskCancelled:
@@ -461,6 +498,7 @@ class JobManager:
         finally:
             with self.lock:
                 self.active_count = max(0, self.active_count - 1)
+                self._release_report_work(self._report_work(job_id))
                 self._dispatch_locked()
                 if self.closed and self.active_count == 0:
                     self.store.close()
@@ -528,8 +566,6 @@ class JobManager:
     def get(self, job_id: str) -> BackgroundJob | None:
         with self.lock:
             job = self.jobs.get(job_id)
-            if job and self._dismiss_content_warning(job):
-                self._save(job)
             return copy.deepcopy(job) if job is not None else None
 
     def clear_finished(self) -> int:
@@ -554,12 +590,15 @@ class JobManager:
             self._forget(job_id)
 
     def _forget(self, job_id: str) -> None:
+        work = self._report_work(job_id)
         self.store.delete(job_id)
         del self.jobs[job_id]
         self.identities.pop(job_id, None)
         self.requests.pop(job_id, None)
         self.checkpoints.pop(job_id, None)
         self.cancel_events.pop(job_id, None)
+        # A retry shares its parent's folder and is created before the parent is forgotten.
+        self._release_report_work(work)
 
     def cancel(self, job_id: str) -> BackgroundJob | None:
         """Cancel queued work immediately or request cancellation at a safe boundary."""
@@ -621,9 +660,6 @@ class JobManager:
     def recent(self, limit: int | None = 8, *, kind: str | None = None,
                profile_id: str | None = None) -> list[BackgroundJob]:
         with self.lock:
-            for job in self.jobs.values():
-                if self._dismiss_content_warning(job):
-                    self._save(job)
             # Reading turns expose their progress and history in the conversation.
             ordered = [job for job in reversed(list(self.jobs.values())) if job.kind != "reading"
                        and (kind is None or job.kind == kind)
@@ -633,9 +669,6 @@ class JobManager:
 
     def history(self, page: int, size: int = 25) -> dict:
         with self.lock:
-            for job in self.jobs.values():
-                if self._dismiss_content_warning(job):
-                    self._save(job)
             ordered = [job for job in reversed(list(self.jobs.values())) if job.kind != "reading"]
             pages = max(1, (len(ordered) + size - 1) // size)
             page = max(1, min(page, pages))
@@ -644,8 +677,7 @@ class JobManager:
                 shown = {job.id for job in selected}
                 selected.extend(job for job in ordered if job.id not in shown and not job.retry_job_id
                                 and (job.status in {"queued", "running", "cancelling", "interrupted"}
-                                     or job.recoverable and (job.status in {"failed", "cancelled"}
-                                         or job.status == "succeeded_with_warnings" and job.report_progress.get("resumable"))))
+                                     or job.recoverable and _continuable(job)))
             return {"items": [asdict(job) for job in selected], "page": page, "pages": pages}
 
     def report_retry_preview(self, job_id: str, config: AppConfig) -> dict:
@@ -677,38 +709,26 @@ class JobManager:
             child = self.jobs.get(previous.retry_job_id) or next((job for job in self.jobs.values() if job.retry_of == job_id), None)
             if child:
                 return child
-            fallback_report = (previous.kind == "report" and previous.status == "succeeded_with_warnings"
-                               and previous.report_progress.get("resumable")
-                               and self.checkpoints[job_id].get("report_work"))
-            if not previous.recoverable or (previous.status not in {"interrupted", "failed", "cancelled"} and not fallback_report):
+            # A resumable abstract fallback continues from its saved analysis.
+            if (not previous.recoverable or not _continuable(previous)
+                    or previous.status == "succeeded_with_warnings" and not self.checkpoints[job_id].get("report_work")):
                 raise ValueError("该任务当前不可重新执行")
             request = recovery_request(self.requests[job_id])
-            if llm is not None and (
-                full_report(request)
-                or (request["kind"] == "report" and request["parameters"].get("stage") in {"rewrite", "figure"})
-            ):
-                llm_updates = {
-                    "model": llm.model,
-                    "base_url_env": llm.base_url_env,
-                    "api_key_env": llm.api_key_env,
-                    "report_output_limit": llm.report_output_limit,
-                    "context_window_tokens": llm.context_window_tokens,
-                    "analysis_workers": llm.analysis_workers,
-                    "request_timeout_seconds": llm.request_timeout_seconds,
-                    "short_request_timeout_seconds": llm.short_request_timeout_seconds,
-                    "figure_model_preset_id": llm.figure_model_preset_id,
-                }
+            operation = OPERATIONS[previous.kind]
+            if llm is not None and uses_model(request) and (
+                    operation.rebind_on_retry or not recorded_connection_opens(request)):
+                # Reports move to the current connection (a full report previews it first);
+                # other tasks keep the submitted connection while it still opens.
                 if full_report(request):
                     plan = report_retry_plan(request, llm)
                     if not preview_token and plan["requires_preview"]:
                         raise ValueError("请先查看本次使用的模型连接和需要重新生成的步骤。")
                     if preview_token and preview_token != plan["token"]:
                         raise ValueError("模型连接或输出上限已变化，请刷新任务后继续。")
-                    request["config"]["llm"].update(llm_updates)
-                    request["report_connection"] = plan["connection"]
-                    request["figure_connection"] = plan["figure_connection"]
-                else:
-                    request["config"]["llm"].update(llm_updates)
+                current, connection = capture_route(llm, Path(request["project_root"]))
+                request["config"]["llm"].update({name: getattr(current, name) for name in ROUTE_FIELDS})
+                request.pop("report_connection", None)
+                request.update(connection)
             checkpoint = copy.deepcopy(self.checkpoints[job_id])
             runner = recovery_runner(request, self.output_root, checkpoint)
             job = self.submit(previous.kind, previous.submitted_detail or previous.label, runner,
@@ -716,11 +736,30 @@ class JobManager:
                               # active request with the original submission hash.
                               identity=f"recovery:{job_id}", profile_id=profile_id, request=request,
                               retry_of=job_id, checkpoint=checkpoint)
-            if previous.kind == "direction-overview":
-                from ...profiles.direction_overview import OverviewStore
-                OverviewStore(self.output_root).attach_job(request["parameters"]["profile"], job.id)
+            if operation.after_retry is not None:
+                operation.after_retry(self.output_root, request, job.id)
             self._forget(job_id)
             return job
+
+    @property
+    def busy(self) -> bool:
+        """Whether any task is queued or running."""
+        with self.lock:
+            return bool(self.active_count or self.pending)
+
+    def wait_until_idle(self, poll_seconds: float = .1) -> None:
+        while self.busy:
+            threading.Event().wait(poll_seconds)
+
+    @contextmanager
+    def exclusive(self):
+        """Hold off submissions and task updates, e.g. while reports are deleted."""
+        with self.lock:
+            yield
+
+    def wait_for_workers(self) -> None:
+        """After close(), wait until running tasks have stopped at a safe point."""
+        self.executor.shutdown(wait=True)
 
     def close(self) -> None:
         """Release executor threads when the FastAPI application shuts down."""

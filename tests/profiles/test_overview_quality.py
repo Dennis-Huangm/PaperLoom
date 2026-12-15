@@ -198,7 +198,7 @@ def test_writer_can_reopen_search_after_editor_budget_and_resolve_compound_passa
     doc = " ".join(f"Training ablation on SVG sample {i}." for i in range(3000))
     doc += " Training objective: rare supervision."
     writer = Writer()
-    article, saved = generate(tmp_path, Archive(), writer, SimpleNamespace(parse=lambda *_: SimpleNamespace(text=doc)))
+    article, saved = generate(tmp_path, Archive(), writer, SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text=doc)))
     assert writer.drafts == 2
     assert [r["tool"] for r in article["article"]["search_log"] if "query" in r] == ["topic"] * 6 + ["read"]
     assert saved["papers"][0]["passages"] == ["training objective"]
@@ -234,7 +234,7 @@ def test_overlong_delta_table_preserves_same_backbone_control():
 
 
 def test_review_retries_one_paper_and_replays_successful_batches_only(tmp_path):
-    from paperloom.runtime.model_access.llm import ReportOutputError
+    from paperloom.runtime.model_access.llm import AnswerTruncated
     evidence = [{"number": i, "material": "fulltext", "arxiv_id": str(i), "version": 1} for i in (1, 2)]
     documents = {("1", 1): "Base 11.1 improved to 12.1.", ("2", 1): "Base 22.2 improved to 24.2."}
     calls = []
@@ -246,7 +246,7 @@ def test_review_retries_one_paper_and_replays_successful_batches_only(tmp_path):
         n = int(key[0])
         assert list(payload["正文"]) == [str(n)]
         if n == 2 and calls.count(key) <= 2:
-            raise ReportOutputError("private: 达到输出上限")
+            raise AnswerTruncated("private: 达到输出上限")
         edit = {"line": n, "source": key, "old": ("11.1", "22.2")[n-1], "new": ("12.1", "24.2")[n-1]}
         return SimpleNamespace(text=json.dumps({"edits": [edit]}), finish_reason="stop")
 
@@ -254,7 +254,7 @@ def test_review_retries_one_paper_and_replays_successful_batches_only(tmp_path):
     text, record = review_overview(*args, checkpoint_dir=tmp_path)
     assert text == "结果 12.1[1]。\n结果 22.2[2]。" and record["status"] == "partial"
     assert record["pending"] == [2] and calls == ["1.1", "2.1", "2.1"]
-    assert "private" not in str(record) and record["batches"][1]["errors"] == ["ReportOutputError/length"] * 2
+    assert "private" not in str(record) and record["batches"][1]["errors"] == ["AnswerTruncated/length"] * 2
     text, record = review_overview(*args, checkpoint_dir=tmp_path)
     assert record["status"] == "completed" and record["applied"] == [1, 2]
     assert text == "结果 12.1[1]。\n结果 24.2[2]。" and calls == ["1.1", "2.1", "2.1", "2.1"]
@@ -279,7 +279,7 @@ def test_three_draft_probes_rewrite_only_when_evidence_changes(tmp_path):
 
     writer = Writer()
     doc = "Introduction. " * 120 + "Test method 1. Test method 2. Test method 3. Test method 4."
-    _, saved = generate(tmp_path, LiteratureAPI(), writer, SimpleNamespace(parse=lambda *_: SimpleNamespace(text=doc)))
+    _, saved = generate(tmp_path, LiteratureAPI(), writer, SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text=doc)))
     assert writer.probes == 3 and writer.drafts == 4
     assert saved["followup_usage"]["复查轮数"] == 3 and saved["followup_usage"]["初稿复查"] == 3
     assert saved["papers"][0]["passages"] == [f"test method {i}" for i in (1, 2, 3)]
@@ -302,7 +302,9 @@ def test_interrupted_job_resumes_review_without_new_search_or_draft(tmp_path):
             self.drafts += 1
             return "## 主要技术路线\n\n结果 35.1[1]。\n结果 35.1[2]。"
 
-        def complete(self, request):
+        def complete(self, request, **options):
+            if request.role != "review":
+                return super().complete(request, **options)
             key = next(iter(json.loads(request.user)["原文"]))
             self.calls.append(key)
             if len(self.calls) == 2:
@@ -317,7 +319,7 @@ def test_interrupted_job_resumes_review_without_new_search_or_draft(tmp_path):
 
     model = Author()
     clients = SimpleNamespace(arxiv=Archive(), llm=model, conferences=SimpleNamespace(discover=lambda *_: ([], {})),
-                              parser=SimpleNamespace(parse=lambda *_: SimpleNamespace(text="Score 35.1. " * 50)))
+                              parser=SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text="Score 35.1. " * 50)))
     saved = {}
     hooks = TaskHooks(lambda *_: None, lambda *_: None, lambda: False, lambda k, v: saved.update({k: v}))
     generator = OverviewGenerator(AppConfig(), tmp_path, clients=clients)
@@ -365,7 +367,7 @@ def test_all_four_phases_share_a_hard_limit_of_thirty_actions(tmp_path):
     writer = Writer()
     doc = " ".join(f"criterion-{i:02d} results." for i in range(60))
     article, saved = generate(tmp_path, LiteratureAPI(), writer,
-                              SimpleNamespace(parse=lambda *_: SimpleNamespace(text=doc)))
+                              SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text=doc)))
     usage = saved["followup_usage"]
     assert usage == {"选材": 16, "写作": 8, "初稿复查": 6, "本地回查": 0, "复查轮数": 2}
     actions = [row for row in article["article"]["search_log"] if "query" in row]
@@ -432,7 +434,7 @@ def test_smooth_draft_triggers_goal_audit_and_original_read(tmp_path):
 
     author = Author()
     doc = "Introduction. " * 4000 + "Injection rank 16 with LoRA."
-    article, saved = generate(tmp_path, LiteratureAPI(), author, SimpleNamespace(parse=lambda *_: SimpleNamespace(text=doc)),
+    article, saved = generate(tmp_path, LiteratureAPI(), author, SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text=doc)),
                               dict(direction(), description="对ScanNet++评测3B/8B模型LoRA微调"))
     assert author.drafts == author.checked == 2
     assert saved["followup_usage"]["初稿复查"] == 1
@@ -503,7 +505,7 @@ def test_goal_audit_fulltext_before_rewrite_and_prior_work_only_as_a_lead(tmp_pa
             return "## 主要技术路线\n\n实验说明训练策略会影响表现[1]。"
 
     _, saved = generate(tmp_path, Archive(), Writer(),
-                        SimpleNamespace(parse=lambda *_: SimpleNamespace(text="Training setup. " * 20)), profile)
+                        SimpleNamespace(parse=lambda *_, **_options: SimpleNamespace(text="Training setup. " * 20)), profile)
     assert calls == ["draft", "lookup", "original", "draft"]
     assert saved["followup_usage"]["初稿复查"] == 2
     assert next(s for s in saved["papers"] if s["arxiv_id"] == sid)["material"] == "fulltext"

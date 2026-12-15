@@ -16,6 +16,7 @@ from paperloom.config import AppConfig
 from paperloom.reports.report_builder import PaperReportBuilder
 from paperloom.runtime.research_clients import ResearchClients
 from paperloom.papers.models import VerifiedMetadata
+from paperloom.reports.report_publication import GeneratedReport
 
 
 def paper(version=2):
@@ -115,7 +116,7 @@ def test_report_pipeline_uses_same_revision_for_metadata_pdf_and_figures(tmp_pat
     arxiv = SimpleNamespace(get=Mock(side_effect=AssertionError("snapshot already complete")), download_pdf=Mock())
     figures = SimpleNamespace(fetch=Mock(return_value=[]))
     parser = SimpleNamespace(parse=Mock(return_value=SimpleNamespace(figures=[], parser="test", text="Paper text", page_texts=["Paper text"], total_pages=1)))
-    reporter = SimpleNamespace(generate=Mock(return_value="# Test\n\nReport"))
+    reporter = SimpleNamespace(compose=Mock(return_value=GeneratedReport("# Test\n\nReport")))
     clients = ResearchClients(config, arxiv=arxiv, alphaxiv=SimpleNamespace(enabled=False),
                               arxiv_html=figures, parser=parser, reporter=reporter,
                               verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata())))

@@ -9,7 +9,8 @@ import fitz
 
 from paperloom.config import PDFConfig
 from paperloom.papers.models import FigureCandidate
-from paperloom.sources.pdf_pipeline import PDFParser, extract_report_figures, extract_pre_experiment_figures, is_reliable_main_figure, score_figure
+from paperloom.sources import pdf_pipeline
+from paperloom.sources.pdf_pipeline import PDFParser, extract_report_figures, score_figure
 
 
 def test_framework_figure_beats_late_result_plot() -> None:
@@ -43,7 +44,7 @@ def _indexed_jpx_pdf(path: Path) -> None:
         document.save(path)
 
 
-def test_indexed_jpx_image_is_exported_as_rgb_without_losing_text(tmp_path):
+def test_embedded_images_are_not_exported_and_text_is_kept(tmp_path):
     pdf = tmp_path / 'indexed.pdf'
     _indexed_jpx_pdf(pdf)
 
@@ -52,37 +53,8 @@ def test_indexed_jpx_image_is_exported_as_rgb_without_losing_text(tmp_path):
     assert 'before the indexed image' in parsed.text
     assert 'on the next page' in parsed.text
     assert len(parsed.page_texts) == parsed.total_pages == 2
-    assert len(parsed.figures) == 1
-    image = fitz.Pixmap(str(parsed.figures[0].path))
-    assert image.colorspace.n == 3
-    assert image.pixel(0, 0) == (255, 0, 0)
-
-
-@pytest.mark.parametrize('error_type', [RuntimeError, ValueError, fitz.mupdf.FzErrorArgument])
-def test_embedded_image_export_error_keeps_remaining_text_and_images(tmp_path, monkeypatch, error_type):
-    pdf = tmp_path / 'indexed.pdf'
-    _indexed_jpx_pdf(pdf)
-    with fitz.open(pdf) as document:
-        picture = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 160), False)
-        picture.clear_with(255)
-        document[1].insert_image(fitz.Rect(40, 80, 280, 240), pixmap=picture)
-        document.saveIncr()
-    save = fitz.Pixmap.save
-
-    def fail_first_image(self, filename, *args, **kwargs):
-        if Path(filename).name == 'page-01-image-01.png':
-            raise error_type('pixmap must be grayscale or rgb to write as png')
-        return save(self, filename, *args, **kwargs)
-
-    monkeypatch.setattr(fitz.Pixmap, 'save', fail_first_image)
-    parsed = PDFParser(PDFConfig(use_docling_if_available=False)).parse(pdf, tmp_path / 'out')
-
-    assert 'before the indexed image' in parsed.text
-    assert 'on the next page' in parsed.text
-    assert len(parsed.page_texts) == parsed.total_pages == 2
-    assert len(parsed.figures) == 1
-    assert parsed.figures[0].page == 2
-    assert parsed.figures[0].path.is_file()
+    assert parsed.figures == []
+    assert not list((tmp_path / 'out').rglob('*.png'))
 
 
 def _render_test_image(path: Path, width: int, height: int) -> None:
@@ -93,22 +65,55 @@ def _render_test_image(path: Path, width: int, height: int) -> None:
     document.close()
 
 
-def test_reliable_main_figure_rejects_small_page_fragment(tmp_path: Path) -> None:
-    path = tmp_path / "small.png"
-    _render_test_image(path, 192, 191)
-    candidate = FigureCandidate(path, 2, "Figure 1: Overview of our framework")
-    candidate.score = score_figure(candidate)
+def _captioned_figure_pdf(path: Path, strokes: int = 0) -> None:
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    page.draw_rect(fitz.Rect(108, 72, 504, 185), color=(0, 0, 0), fill=(0.9, 0.9, 0.9))
+    for index in range(strokes):
+        x = 110 + index % 390
+        page.draw_line((x, 80), (x, 180), color=(0, 0, 0))
+    page.insert_text((108, 210), "Figure 1: Overview of the method.", fontsize=10)
+    document.save(path)
+    document.close()
 
-    assert not is_reliable_main_figure(candidate)
+
+def test_text_only_parse_writes_no_figure_images(tmp_path):
+    pdf = tmp_path / 'paper.pdf'
+    _captioned_figure_pdf(pdf)
+    parser = PDFParser(PDFConfig(use_docling_if_available=False))
+
+    text_only = parser.parse(pdf, tmp_path / 'text', figures=False)
+    assert 'Overview of the method' in text_only.text and text_only.figures == []
+    assert not list((tmp_path / 'text').rglob('*.png'))
+    full = parser.parse(pdf, tmp_path / 'full')
+    assert [figure.kind for figure in full.figures] == ['page_figure'] and full.figures[0].path.is_file()
 
 
-def test_reliable_main_figure_accepts_large_overview(tmp_path: Path) -> None:
-    path = tmp_path / "overview.png"
-    _render_test_image(path, 900, 600)
-    candidate = FigureCandidate(path, 2, "Figure 1: Overview of our framework")
-    candidate.score = score_figure(candidate)
+def _placed_plot_pdf(path: Path, strokes: int) -> None:
+    plot = fitz.open()
+    page = plot.new_page(width=400, height=120)
+    for index in range(strokes):
+        page.draw_line((5 + index % 390, 10), (5 + index % 390, 110), color=(0, 0, 1))
+    document = fitz.open()
+    paper = document.new_page(width=612, height=792)
+    paper.show_pdf_page(fitz.Rect(108, 72, 504, 185), plot, 0)  # How LaTeX places a PDF plot.
+    paper.insert_text((108, 210), "Figure 1: Overview of the method.", fontsize=10)
+    document.save(path)
 
-    assert is_reliable_main_figure(candidate)
+
+@pytest.mark.parametrize('placed', [False, True])
+def test_dense_vector_page_skips_drawing_extraction(tmp_path, monkeypatch, placed):
+    pdf = tmp_path / 'dense.pdf'
+    (_placed_plot_pdf if placed else _captioned_figure_pdf)(pdf, strokes=400)
+    calls = []
+    original = fitz.Page.get_drawings
+    monkeypatch.setattr(fitz.Page, 'get_drawings', lambda page, *a, **k: calls.append(1) or original(page, *a, **k))
+    monkeypatch.setattr(pdf_pipeline, '_DRAWING_CONTENT_LIMIT', 1000)
+
+    figures = extract_report_figures(pdf, tmp_path / 'out')
+
+    assert not calls
+    assert [figure.page for figure in figures] == [1]
 
 
 def test_extracts_complete_figures_before_experiments_only(tmp_path: Path) -> None:
@@ -125,7 +130,8 @@ def test_extracts_complete_figures_before_experiments_only(tmp_path: Path) -> No
     document.save(pdf_path)
     document.close()
 
-    figures = extract_pre_experiment_figures(pdf_path, tmp_path / "output")
+    figures = [figure for figure in extract_report_figures(pdf_path, tmp_path / "output")
+               if figure.role == "method" and figure.image_available]
 
     assert [figure.page for figure in figures] == [1, 2]
     assert all(figure.kind == "page_figure" for figure in figures)
@@ -747,3 +753,20 @@ def test_experiment_float_uses_its_discussion_across_pages(tmp_path):
     figure, = extract_report_figures(pdf, tmp_path / 'out')
     assert figure.page == 2 and figure.role == 'experiment'
     assert figure.section == '4.2 Comparison at Fixed Rounds'
+
+
+def test_text_only_docling_parse_renders_no_pictures(tmp_path, monkeypatch):
+    def convert(path, **options):
+        def no_items():
+            raise AssertionError('a text-only parse must not walk pictures')
+        return SimpleNamespace(document=SimpleNamespace(
+            export_to_markdown=lambda: 'Structured method text from the converter.', iterate_items=no_items))
+
+    pipeline_options = _install_docling_adapter(monkeypatch, convert)
+    monkeypatch.setattr(PDFParser, '_parse_docling_isolated', PDFParser._parse_docling)
+    pdf = tmp_path / 'text.pdf'
+    _text_pdf(pdf)
+    parsed = PDFParser(PDFConfig(parser='docling')).parse(pdf, tmp_path / 'out', figures=False)
+    assert parsed.parser == 'docling' and parsed.figures == []
+    assert pipeline_options[-1].generate_picture_images is False
+    assert not list((tmp_path / 'out').rglob('*.png'))

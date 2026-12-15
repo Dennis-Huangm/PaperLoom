@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -9,6 +8,7 @@ from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_citations import attach_citations
 from paperloom.reports.render import report_document
 from paperloom.sources.source_spans import SourceMaterial, source_spans
+from tests.model_fakes import MockModel
 
 
 @pytest.mark.parametrize('content', [
@@ -185,7 +185,7 @@ def test_generation_survives_optional_table_organization_failure(monkeypatch, fa
             raise RuntimeError('optional editor unavailable')
         return draft
 
-    llm = SimpleNamespace(enabled=True, chat=Mock(side_effect=chat))
+    llm = MockModel(chat=Mock(side_effect=chat))
     generator = ReportGenerator(llm, LLMConfig())
     result = generator.generate(Paper.from_dict({'arxiv_id': '2501.12345', 'title': 'Paper'}),
                                 VerifiedMetadata(), ParsedPaper(note, [note]), [])

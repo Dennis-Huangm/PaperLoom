@@ -20,6 +20,7 @@ from paperloom.reports.render import markdown_with_math
 from paperloom.reports.report import ReportGenerator
 from paperloom.utils import read_json, write_json
 from paperloom.web import create_app
+from tests.model_fakes import MockModel
 
 
 def paper(version=1):
@@ -51,7 +52,7 @@ $$x^2$$
 
 @pytest.mark.parametrize('text', ['', ' \n\t '])
 def test_empty_fulltext_does_not_call_model(text):
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value='# Wrong full report'))
+    llm = MockModel(chat=Mock(return_value='# Wrong full report'))
     result = ReportGenerator(llm, AppConfig().llm).generate(paper(), VerifiedMetadata(), ParsedPaper(text, []), [])
     assert '摘要级报告' in result
     llm.chat.assert_not_called()
@@ -66,13 +67,12 @@ def test_empty_replacement_runs_optional_tasks_without_sending_old_papers(tmp_pa
     monkeypatch.setattr(pipeline, '_rank_candidates', lambda *a, **k: [])
     monkeypatch.setattr(pipeline, '_select_candidates', lambda *a: ([], set(), tmp_path / 'state-a.json'))
     integrations = Mock()
-    monkeypatch.setattr(pipeline, '_run_optional_integrations', integrations)
+    monkeypatch.setattr(pipeline, '_run_follow_ups', integrations)
     delivery = Mock()
     monkeypatch.setattr('paperloom.discovery.pipeline.send_digest', delivery)
     result = pipeline.run(deliver=True)
     assert result.is_file()
     integrations.assert_called_once()
-    assert integrations.call_args.args[3] == []
     delivery.assert_called_once()
     assert paper().arxiv_id not in delivery.call_args.args[2]
     assert read_json(tmp_path / day / 'recommendations-a.json') == []
@@ -82,7 +82,7 @@ def test_empty_replacement_runs_optional_tasks_without_sending_old_papers(tmp_pa
 
 def test_fallback_abstract_retries_only_on_explicit_generation(tmp_path, monkeypatch):
     cfg = AppConfig(profile_id='a')
-    llm = SimpleNamespace(enabled=True, client=SimpleNamespace(close=lambda: None), chat=Mock(
+    llm = MockModel(chat=Mock(
         side_effect=[TimeoutError('temporary'), '{"papers":[{"id":"2407.05600","abstract_zh":"中文摘要","recommendation_detail":"推荐依据"}]}']))
     monkeypatch.setattr('paperloom.discovery.abstracts.LLMClient', lambda _: llm)
     original = {'paper': paper().to_dict()}
@@ -178,12 +178,12 @@ def test_failed_regeneration_retains_previous_full_artifact_and_evidence(tmp_pat
     from paperloom.reports.report_store import matching_report
     from paperloom.web.web_catalog import preferred_report_index, report_library
     cfg = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='alpha')
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value='# Successful full report\n\n## 核心方法\nSource evidence'))
+    llm = MockModel(chat=Mock(return_value='# Successful full report\n\n## 核心方法\nSource evidence'))
     clients = SimpleNamespace(
         llm=llm, reporter=ReportGenerator(llm, cfg.llm),
         verifier=SimpleNamespace(verify=lambda value: VerifiedMetadata(title=value.title)),
         arxiv=SimpleNamespace(download_pdf=lambda value, path: path.write_bytes(b'fixture PDF')),
-        parser=SimpleNamespace(parse=lambda *a: ParsedPaper('Original paper text', ['Original paper text'])),
+        parser=SimpleNamespace(parse=lambda *a, **_options: ParsedPaper('Original paper text', ['Original paper text'])),
         arxiv_html=SimpleNamespace(fetch=lambda *a: []))
     pipeline = PaperReportBuilder(cfg, tmp_path, clients=clients)
     directory = tmp_path / 'run/2026-09-24'

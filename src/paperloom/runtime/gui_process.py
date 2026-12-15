@@ -81,7 +81,7 @@ def run(config, port, managed_nonce=None, open_browser=False):
     server.run()
     if restart.is_set():
         # Lifespan shutdown requested cancellation. Finish before reopening the same job store.
-        app.state.jobs.executor.shutdown(wait=True)
+        app.state.jobs.wait_for_workers()
         return RESTART
     return 0 if server.started else 1
 

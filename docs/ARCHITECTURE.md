@@ -56,7 +56,9 @@ DailyPipeline and feature orchestrators
   separated into `web/web_catalog.py` (read models), `runtime/model_access/settings.py` (validated
   configuration writes), and `runtime/jobs/manager.py` (persistent cross-entry task execution).
 - `discovery/pipeline.py` coordinates one daily run. Its stages are deliberately separate:
-  ranking, selection, metadata verification, publication, and optional exports.
+  ranking, selection, metadata verification, publication, and follow-ups (weekly report,
+  version check). The offline `demo` sample uses keyword ranking only and publishes under
+  `run/demo/`, never touching the live daily page, history or deduplication state.
 - `papers/storage.py` defines profile-aware artifact paths and backward-compatible
   recommendation reads. Core orchestration must not depend on a web module.
 - `utils.py` contains dependency-free primitives, including atomic UTF-8 and
@@ -66,8 +68,14 @@ DailyPipeline and feature orchestrators
   directly; `web/web_catalog.py` adds URLs, translated status labels and event order.
 - Single-paper CLI commands, queued report jobs and version sync call
   `PaperReportBuilder`. `ReportGenerator.compose` returns a `GeneratedReport`
-  with Markdown, frozen tables and the drafts needed for revision.
-  `ReportGenerator.generate` returns ready-to-read Markdown.
+  with Markdown, frozen tables and the drafts needed for revision; when the model or
+  full text is unavailable it returns `abstract_report`. `ReportGenerator.generate`
+  lays a report out without a folder, so its citation markers stay unresolved.
+- `reports/report_attempt.py` owns one attempt folder: report.md/html, metadata.json,
+  the drafts and frozen tables, the figure inventories and evidence.json. Fresh
+  reports and revisions publish through `ReportAttempt.assemble` (run warnings,
+  layout, tables, citations, evidence summary) and `save`; comparisons read located
+  evidence through it. `prose_from_draft` is the one cleanup of a writer draft.
 - In `reports/tables/`, `table_markdown.py` reads numbered matrices from notes.
   `report_tables.py` freezes their headers, conditions, cells and footnotes.
   `table_organization.py` optionally organizes repeated extractions in one model
@@ -78,6 +86,21 @@ DailyPipeline and feature orchestrators
   revisions use the same outline, figure placement, structured metadata and
   frozen-table rendering. The publisher binds available source links after
   layout and falls back to the original cells if presentation changes them.
+- `runtime/model_access/llm.py` is the model gateway seam: `complete(ModelRequest)` returns a
+  `ModelResponse` or raises. `LLMClient` is the OpenAI-compatible adapter and owns the
+  transport (streaming, gateways that ignore `stream`, learned fallbacks for unsupported
+  parameters, `Retry-After`, budgets); tests use the in-memory adapters in
+  `tests/model_fakes.py`. Callers state their policy on the request instead of relying on
+  stage names: `require_complete` (default: report roles), `transport_retry` (off when the
+  caller backs off itself, as the direction overview does), `short_timeout`, `validate`,
+  and the `label` and `resume_hint` used in progress and failure messages. A missing
+  complete answer raises `AnswerTruncated`, `AnswerInterrupted` or `AnswerEmpty` (all
+  `IncompleteAnswer`); `is_transient` and `retry_delay` are the one retry policy, shared
+  by the overview backoff and the reading chat's tool loop. `chat()` is a shortcut for a
+  general request. Attempt events go to an explicit `on_attempt` observer or to observers
+  bound with `observe_model_attempts` (report request logs, daily scoring's 429 signal).
+  Feature prompts stay with their features: candidate scoring in `discovery/rerank.py`,
+  figure readings in `reports/report_figures.py`.
 - `static/app.js` retains shared requests, notifications and job state. Settings
   and conference entry scripts load only on their respective pages, after the
   shared script, using content-versioned asset URLs. Page scripts use the small
@@ -93,6 +116,12 @@ DailyPipeline and feature orchestrators
   before publication and pinned-cache reuse; invalid caches are replaced only after a
   valid download. These checks reject obvious error bodies, not all damaged PDFs;
   parsing still belongs to the configured PDF parser.
+- `sources/pdf_pipeline.py` returns the text, the physical page texts and, unless a
+  caller asks for text only (`figures=False`, as direction overviews do), the captioned
+  page figures as image crops. Embedded image objects are never exported. Pages whose
+  drawing content (their streams and the forms they place, such as LaTeX PDF plots)
+  exceeds 1.5 MB skip vector extraction, which costs about 48 MiB per MB, and crop from
+  images and text layout instead.
 - `discovery/discovery.py` coordinates arXiv and alphaXiv. `hybrid` actively queries both;
   `auto` preserves legacy fallback semantics and `arxiv` uses only arXiv.
   Candidates merge by arXiv ID, retaining per-paper provenance. arXiv hydrates
@@ -171,9 +200,9 @@ Daily recommendation data is stored per research direction as
 `recommendations.json` remains a compatibility alias. Deduplication, feedback,
 and document-library state are also profile scoped.
 
-Daily publication merges snapshots by `(arxiv_id, version)` under a profile
+Daily publication replaces the day's recommendation snapshot under a profile
 file lock. Each publication stores its input and the preceding daily snapshot
-under `YYYY-MM-DD/batches/<profile>/<batch-id>/`. SMTP sends only that batch;
+under `YYYY-MM-DD/batches/<profile>/<batch-id>/`, so a superseded list stays recoverable. SMTP sends only that batch;
 processed IDs are merged with current state only after delivery succeeds.
 Weekly recommendation collection keeps the highest revision among the same day's
 snapshots; research activity can select the revision actually read instead.
@@ -237,8 +266,7 @@ an `AppConfig` snapshot, and performs no downloads or model calls. Execution is
 sequential under a batch file lock; each paper uses the existing revision-pinned
 sync service. Successful papers are skipped on resume, and unfinished papers reuse
 successful single-paper stages. Explicit batch options never inherit additional
-model or integration work from earlier single-paper requests. Export reuse also
-checks the destination settings. `task_subtask` maps single-paper progress into the
+model work from earlier single-paper requests. `task_subtask` maps single-paper progress into the
 batch range while forwarding warnings and cancellation. Durable plans and item
 outcomes survive process loss; the GUI queue now also retains task records. Credentials
 remain environment-variable references, not copied secret values. GET catalogs
@@ -276,7 +304,8 @@ analysis. Steps that swallow a quota exception through a content fallback are
 still marked degraded by the sync service. A manual continuation receives a new
 quota from the frozen policy; cumulative and per-execution counts are recorded.
 
-- The GUI queue accepts 1–8 concurrent jobs and coalesces duplicate active jobs.
+- The GUI queue starts every admitted job at once (one at a time in low-memory mode)
+  and coalesces duplicate active jobs. A legacy `jobs.max_parallel` setting is ignored.
 - Job configuration is copied at submission. Deduplication uses kind, operation
   parameters, project root and configuration, not display text. Historical report
   jobs capture their selected snapshot before queuing. Shutdown leaves recoverable
@@ -442,13 +471,8 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   matrix. Publication remains immutable and does not rewrite old comparisons.
   The guards add no model requests. Prompt changes flow through existing exact
   prompt signatures, invalidating incompatible report checkpoints on retry.
-- `reports/prose_review.py` makes at most one independent review request to
-  the main model after a complete draft passes structural checks and the
-  dossier has evidence that resolves against the same PDF. The reviewer can
-  suggest local edits to prose. The application checks the target line,
-  quoted evidence and new numbers before applying an edit. These checks
-  cannot establish that a comparison uses the correct denominator.
-  Failed or incomplete reviews leave the draft available for publication.
+- The independent prose review stage has been retired. Task records of a report
+  `review` stage remain readable in the history but cannot be retried.
 - Report synthesis additionally receives bounded, uncompressed first-page text
   (5,000 characters) and up to 12 URL contexts (500 characters each), drawn from
   physical page text and parser text. These remain untrusted paper material;
@@ -484,12 +508,28 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   references; current runtime values are resolved by the existing clients.
   Recovery reuses the saved profile/configuration and current queue's output root.
   A stale or different-profile retry is rejected before execution.
+- `runtime/model_access/model_route.py` decides which model connection a task uses.
+  Capture (`JobContext.capture`, `capture_request`) keeps the active preset's own
+  credential references when the live connection is a saved preset, so a task waiting
+  in the queue stays on that preset after a switch; version batch plans pin it when
+  they are frozen. Saved requests (`capture_request`) also record secret-free
+  identities of the main and figure connections, and a model client opened for the
+  task refuses to start if that connection itself changed meanwhile. A retry keeps the
+  recorded connection while it still opens; reports, and tasks whose connection no
+  longer opens, move to the current one (`ROUTE_FIELDS`), a full report after a
+  preview. Older report records keep their identity under `report_connection`.
 - Web and scheduled recoverable tasks use `JobManager.submit_request`: the saved
   request determines task kind, profile and execution, so callers do not maintain
-  a separate execution closure. `job_requests.request_runner` owns the shared
-  execution definitions for first attempts and recovery. Recovery normalizes
-  delivery intent before persistence and supplies report checkpoints; task record
-  version 1, submission identities and the queue's cancellation rules are unchanged.
+  a separate execution closure. Each recoverable kind is one `Operation` in
+  `job_requests.OPERATIONS`: how it runs from the saved request (first attempts and
+  recovery alike), which checkpoint keys the queue keeps, which parameters a retry
+  changes (a digest never resends email), the retry note, the warning that fails it
+  (a report's PDF failure), whether a retry moves to the current model connection and
+  what happens once a retry is queued. `JobManager` consults the operation; beyond
+  storing records, dispatching, cancelling and deduplicating it releases report work
+  folders and serves the full-report retry preview. Callers use `busy`,
+  `wait_until_idle`, `exclusive` and `wait_for_workers` instead of its lock and executor. Task record version 1,
+  submission identities and the queue's cancellation rules are unchanged.
   Nonrecoverable operations continue to use the queue's callable submission.
 - Supported recovery requests are report, digest, weekly, comparison and version
   batch. Report hooks persist the resolved public paper before PDF/model work;
@@ -501,7 +541,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 - Digest recovery preserves retrieval options but forces `deliver=False`, even
   when the initial request selected email. This avoids repeating a possibly sent
   email after an ambiguous interruption. It re-queries sources and applies current
-  reading preferences. Other configured optional integrations can run again.
+  reading preferences. Configured follow-ups (weekly report, version check) can run again.
 - Retrying creates a new attempt without replacing the original. A stored child
   `retry_of` repairs a missing parent link after a crash between the two writes.
   Duplicate retry submissions return the existing child, including after success.
@@ -551,9 +591,14 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   first history page retains these unresolved fallback tasks. Metadata and HTML
   figure discovery still run.
 - The existing backup allowlist deliberately excludes these cache directories;
-  task records and selected published artifacts remain backed up. CLI reports,
-  daily/nested report workflows and version batches do not acquire this new
-  generic checkpoint scope. Version batches retain their existing step ledger.
+  task records and selected published artifacts remain backed up. Only report and
+  direction-overview tasks offer checkpoints, so CLI reports, daily/nested report
+  workflows and version batches run without a work folder. Version batches retain
+  their existing step ledger.
+- A work folder lives only while a retained task can still resume it: an active,
+  interrupted, failed or cancelled report task, or a resumable abstract fallback.
+  It is deleted after a full success, when its record is cleared, and at startup
+  when no record references it; a retry shares its parent's folder.
 
 ### Local full-text search
 
@@ -729,11 +774,13 @@ uses sanitized `align` attributes. Wide tables scroll within the article.
 
 Before any caller publishes HTML, the common renderer checks for recognizable
 unparsed bullet/table syntax in paragraphs, then compares parsed structural
-counts and heading targets with sanitized HTML. `ReportRenderError` stops
-publication before atomic replacement. Single-paper, weekly, comparison and
-version reports all use this entry point; GUI/CLI callers receive the error.
-Generation saves Markdown first, retaining it for diagnosis. Legacy HTTP views
-return a readable 422 error and source link on a rendering check failure.
+counts and heading targets with sanitized HTML. Single-paper reports, direction
+overviews, weekly reports and comparisons (`report_content`) contain a failed
+check to the affected blocks: those blocks are shown as escaped source text, the
+rest renders normally, and the running task and the server log record a warning.
+Version-tracking results (`task_document`) stop on `ReportRenderError` before
+atomic replacement; their HTTP view returns a readable 422 error and source link.
+Generation saves Markdown first, retaining it for diagnosis.
 The tests inject parser/sanitizer failures and exercise the actual paper
 pipeline, so a passing syntax-only unit test cannot stand in for publication
 behavior. These checks do not assess semantic truth, validate all TeX commands,

@@ -1,5 +1,6 @@
 """The table catalogue is the source of displayed cells, independent of prose."""
 from paperloom.reports.tables import MANAGED_TABLE_BLOCK, ReportTables
+from tests.model_fakes import MockModel
 
 
 def test_multiple_category_columns_survive_json_roundtrip():
@@ -126,7 +127,6 @@ def test_catalogue_cannot_be_silently_modified_or_lose_source_references():
 
 
 def test_generator_keeps_owned_tables_without_a_citation_repair_call(monkeypatch):
-    from types import SimpleNamespace
     from paperloom.config import LLMConfig
     from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
     from paperloom.reports.report import ReportGenerator
@@ -150,7 +150,7 @@ def test_generator_keeps_owned_tables_without_a_citation_repair_call(monkeypatch
         assert '[[表格:table-1]]' in prose
         return prose
     assert not hasattr(module, "repair_numeric_citations")
-    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig())
+    generator = ReportGenerator(MockModel(chat=chat), LLMConfig())
     paper = Paper.from_dict({'arxiv_id':'2502.19453', 'title':'Paper', 'version':1})
     composed = generator.compose(paper, VerifiedMetadata(), ParsedPaper(note, [note]), [])
     output = generator.generate(paper, VerifiedMetadata(), ParsedPaper(note, [note]), [])

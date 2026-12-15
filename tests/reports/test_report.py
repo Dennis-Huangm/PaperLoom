@@ -1,8 +1,9 @@
 from pathlib import Path
 
 from paperloom.papers.models import FigureCandidate
-from paperloom.reports.report import CORE_METHOD_GUIDANCE, ReportGenerator
+from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_publication import finalize_report_structure, normalize_report_title
+from tests.model_fakes import MockModel
 
 
 def test_overflow_keeps_evidence_from_each_chapter_and_preserves_full_dossier():
@@ -178,7 +179,6 @@ def test_publication_layout_fallback_keeps_the_figure_and_its_reading(monkeypatc
 
 
 def test_generation_keeps_text_evidence_when_both_figure_interpretations_fail() -> None:
-    from types import SimpleNamespace
     from paperloom.config import LLMConfig
     from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 
@@ -191,7 +191,7 @@ def test_generation_keeps_text_evidence_when_both_figure_interpretations_fail() 
         raise RuntimeError("vision unavailable")
 
     figure = FigureCandidate(Path("figure.png"), 1, "Figure 5: Revision budget results.", role="experiment")
-    generator = ReportGenerator(SimpleNamespace(enabled=True, chat=chat, describe_figure=vision), LLMConfig())
+    generator = ReportGenerator(MockModel(chat=chat, describe_figure=vision), LLMConfig())
     paper = Paper.from_dict({"arxiv_id": "2501.00001", "title": "Paper"})
     report = generator.generate(paper, VerifiedMetadata(), ParsedPaper("Revision results", ["Revision results"]), [figure])
     final = finalize_report_structure(report, [figure])
@@ -474,12 +474,6 @@ def test_finalize_removes_legacy_figure_source_metadata() -> None:
     assert "Figure 2 · arXiv HTML" not in final
     assert "**通俗解读**" in final
 
-
-def test_core_method_guidance_requires_detailed_formula_explanation() -> None:
-    assert "定义所有主要符号" in CORE_METHOD_GUIDANCE
-    assert "计算顺序与输入输出" in CORE_METHOD_GUIDANCE
-    assert "训练信号、推理决策或最终结果" in CORE_METHOD_GUIDANCE
-    assert "不得根据常识虚构" in CORE_METHOD_GUIDANCE
 
 
 def test_finalize_removes_model_authored_duplicate_figure_sections() -> None:

@@ -11,6 +11,7 @@ from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_publication import finalize_report_structure
 from paperloom.reports.report_metadata import protect_metadata
 from paperloom.sources.source_spans import source_spans
+from tests.model_fakes import MockModel
 
 
 def test_grouped_ids_expand_but_unknown_ids_never_become_valid_sources():
@@ -118,7 +119,7 @@ def test_production_generation_carries_ids_into_final_report_and_protects_names(
             '## 研究问题与背景\n背景。\n\n## 核心方法\n方法。\n\n## 实验设置\n设置。\n\n'
             '## 关键结果\nGPT-4o mini MSE 8526 ' + marker.format(key=key) + '\n\n## 局限性\n局限。'
         )
-    raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
+    raw = ReportGenerator(MockModel(chat=chat), LLMConfig()).generate(paper(), VerifiedMetadata(), parsed, None)
     final, evidence = attach_citations(finalize_report_structure(raw, None), parsed, pdf_available=True, full_report=True)
     assert len(calls) == 2 and '8526' in calls[1]
     assert 'paper.pdf#page=1' in final
@@ -160,7 +161,7 @@ def test_page_only_source_changes_invalidate_checkpoint_prompts(tmp_path):
         '# Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nBody\n\n'
         '## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。'
     )
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=valid_report), client=None)
+    llm = MockModel(chat=Mock(return_value=valid_report))
     generator = ReportGenerator(llm, config.llm)
     checkpoint = ReportCheckpoint(tmp_path, config, paper())
     with bind_report_checkpoint(checkpoint):
@@ -197,7 +198,7 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
             '# Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\n方法。\n\n'
             f'## 实验设置\n设置。\n\n## 关键结果\nMSE 8526 [[证据ID:{key}]]\n\n## 局限性\n局限。'
         )
-    llm = SimpleNamespace(enabled=True, chat=chat)
+    llm = MockModel(chat=chat)
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, config.llm), parser=parser,
                               verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata()),
                               arxiv_html=SimpleNamespace(fetch=lambda *a: []))

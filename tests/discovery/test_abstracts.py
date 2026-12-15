@@ -516,3 +516,26 @@ def test_localize_abstracts_regenerates_previously_clipped_cache_entries_only(
     assert recs_regen[1]["paper"]["abstract_zh"] == "重新生成的完整摘要 2612.00001。"
 
 
+
+
+def test_cache_entries_from_before_pinned_connections_still_hit(tmp_path, monkeypatch):
+    import hashlib
+    from dataclasses import replace
+    from paperloom.discovery import abstracts
+    from paperloom.utils import write_json
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://relay.example/v1")
+    config = AppConfig(profile_id="alpha", profile_name="Alpha")
+    paper = {"arxiv_id": "2501.00001", "title": "Paper", "abstract": "Abstract.", "version": 1}
+    legacy = "\n".join([str(abstracts._CACHE_VERSION), "alpha", "Alpha", config.discovery.interest_description,
+                        "|".join(config.discovery.positive_keywords), "Paper", "Abstract.", "1",
+                        config.llm.model, "LLM_BASE_URL", "https://relay.example/v1"])
+    write_json(tmp_path / "abstract-translations.json", {abstracts._cache_key(config, "2501.00001"): {
+        "version": abstracts._CACHE_VERSION, "signature": hashlib.sha256(legacy.encode()).hexdigest(),
+        "abstract_zh": "旧缓存摘要", "recommendation_detail": "旧缓存推荐依据"}})
+    pinned = replace(config, llm=replace(config.llm, base_url_env="PAPERLOOM_MODEL_ABC_BASE_URL"))
+    monkeypatch.setenv("PAPERLOOM_MODEL_ABC_BASE_URL", "https://relay.example/v1")
+    for current in (config, pinned):
+        item = {"paper": dict(paper)}
+        abstracts.localize_abstracts(current, tmp_path, [item], generate=False)
+        assert item["paper"]["recommendation_detail"] == "旧缓存推荐依据"

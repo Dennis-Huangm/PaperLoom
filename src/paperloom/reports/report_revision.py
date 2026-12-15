@@ -1,7 +1,6 @@
 """Publish an independent revision of a selected local report from saved material."""
 from __future__ import annotations
 
-import inspect
 import re
 import shutil
 from datetime import datetime
@@ -12,21 +11,20 @@ from zoneinfo import ZoneInfo
 import fitz
 import httpx
 
-from ..papers.models import Author, Paper, ParsedPaper, VerifiedMetadata
+from ..papers.models import Paper, ParsedPaper
 from ..papers.paper_data import base_id, requested_version
 from ..runtime.jobs.task_runtime import supports_task_checkpoints, task_commit, task_checkpoint_data, task_progress, task_warning
+from ..runtime.model_access.llm import ProviderError
 from ..sources.pdf_pipeline import extract_report_figures
-from ..sources.source_spans import normalize_grouped_source_ids
-from ..utils import atomic_write_text, read_json, write_json
 from .synthesis import accept_rewritten_draft
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
-from .report_figures import experiment_block, expand_experiment_groups, figure_cues, figure_number
+from .report_attempt import ReportAttempt, figure_record, verified_metadata
+from .report_figures import experiment_block, figure_cues, figure_number
 from .report_metadata import protect_metadata
 from .report_citations import strip_tokens
 from .report_checkpoint import ReportCheckpoint, bind_report_checkpoint
-from .report_publication import ReportPublisher, figure_record, figure_source_pdf, normalize_report_title, saved_figures, save_report_files
+from .report_publication import figure_source_pdf, normalize_report_title, prose_from_draft
 from .report_store import catalog_lock, explicit_report
-from .tables import ReportTables
 
 
 def _source_text(folder, page_limit=None):
@@ -44,63 +42,35 @@ def _source_text(folder, page_limit=None):
     return ParsedPaper("\n\n".join(pages), pages, total_pages=total)
 
 
-def _republish(folder, paper, payload, parsed):
-    draft = folder / "report-draft.md"
-    if not draft.is_file() or not (folder / "tables.json").is_file():
+def _republish(attempt, paper, payload, parsed):
+    draft, catalogue = attempt.draft(), attempt.tables()
+    if draft is None or catalogue is None:
         raise ValueError("这份历史报告没有完整的草稿和表格快照，可选择仅更新排版。")
-    catalogue = ReportTables.from_dict(read_json(folder / "tables.json", {}))
-    figures = saved_figures(folder, "method")[1] + saved_figures(folder, "experiment")[1]
-    verified = dict(payload["verified"])
-    verified["authors"] = [Author(**a) for a in verified.get("authors", [])]
-    prose = expand_experiment_groups(draft.read_text(encoding="utf-8"), figures)
-    prose = normalize_grouped_source_ids(prose)
+    figures = attempt.figures()
+    prose = prose_from_draft(draft, figures, paper.title)
     corrections = payload.get("finding_revisions", {})
     if corrections:
         prose = "\n\n".join(corrections.get(_finding_key(p), p) for p in prose.split("\n\n"))
-    if payload.get("errors"):
-        prose += "\n\n## 运行警告\n\n" + "\n".join("- " + error for error in payload["errors"])
-    publisher = ReportPublisher(paper, VerifiedMetadata(**verified), figures, catalogue)
-    report, evidence = publisher.assemble(
-        prose, parsed, folder, payload.get("report_quality"),
-    )
-    write_json(folder / "evidence.json", evidence)
-    payload["evidence"] = {k: v for k, v in evidence.items() if k != "citations"}
+    report = attempt.assemble(prose, paper=paper, verified=verified_metadata(payload), figures=figures,
+                              tables=catalogue, parsed=parsed, quality=payload.get("report_quality"),
+                              errors=payload.get("errors"), payload=payload)
     return _mark_old_fields(report, payload.get("superseded_publication_fields", []))
 
 
-def _rewrite_from_draft(folder, paper, payload, clients):
-    fact_path = folder / "report-fact-draft.md"
-    draft_path = folder / "report-draft.md"
-    tables_path = folder / "tables.json"
-    source_path = fact_path if fact_path.is_file() else draft_path
-    if not source_path.is_file() or not tables_path.is_file():
+def _rewrite_from_draft(attempt, paper, payload, clients):
+    fact_draft, catalogue = attempt.fact_draft(), attempt.tables()
+    if fact_draft is None or catalogue is None:
         raise ValueError("这份历史报告没有完整的底稿和表格快照，无法执行精读改写。")
-    fact_draft = source_path.read_text(encoding="utf-8")
-    catalogue = ReportTables.from_dict(read_json(tables_path, {}))
-    figures = saved_figures(folder, "method")[1] + saved_figures(folder, "experiment")[1]
-    verified_data = dict(payload.get("verified") or {})
-    verified_data["authors"] = [Author(**a) for a in verified_data.get("authors", [])]
-    verified = VerifiedMetadata(**verified_data) if verified_data else None
+    figures = attempt.figures()
     task_progress("正在基于已保存底稿进行精读改写…", 45)
-    rewrite_fn = clients.reporter.rewrite_for_readability
-    kwargs = {"tables": catalogue, "figures": figures}
-    parsed = _source_text(folder, payload.get("parsed_pages"))
-    try:
-        params = inspect.signature(rewrite_fn).parameters
-        arbitrary = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        for key, value in (("metadata", verified), ("parsed", parsed)):
-            if arbitrary or key in params:
-                kwargs[key] = value
-    except (TypeError, ValueError):
-        pass
-    rewritten = rewrite_fn(fact_draft, paper, **kwargs)
+    parsed = _source_text(attempt.folder, payload.get("parsed_pages"))
+    rewritten = clients.reporter.rewrite_for_readability(
+        fact_draft, paper, tables=catalogue, figures=figures, metadata=verified_metadata(payload), parsed=parsed)
     if not accept_rewritten_draft(fact_draft, rewritten, tables=catalogue, figure_cues=figure_cues(figures)):
         raise ValueError("精读改写结果不完整，未发布修订副本；原报告保持不变。")
-    rewritten = normalize_report_title(rewritten, paper.title)
-    atomic_write_text(fact_path, fact_draft)
-    atomic_write_text(draft_path, rewritten)
+    attempt.save_rewrite(fact_draft, normalize_report_title(rewritten, paper.title))
     payload["report_delivery"] = "readable"
-    return _republish(folder, paper, payload, parsed)
+    return _republish(attempt, paper, payload, parsed)
 
 
 def refresh_metadata(report, paper, previous, verified):
@@ -134,9 +104,8 @@ def _finding_key(paragraph):
     return re.sub(r"\s+", "", re.sub(r"\[\d+\]\(paper\.pdf#page=\d+\)", "", strip_tokens(paragraph)))
 
 
-def _retain_used_citations(folder, report, payload):
-    evidence_path = folder / "evidence.json"
-    evidence = read_json(evidence_path, {})
+def _retain_used_citations(attempt, report, payload):
+    evidence = attempt.evidence()
     citations = evidence.get("citations") or []
     references = {(int(n), int(page)) for n, page in re.findall(r"\[(\d+)\]\(paper\.pdf#page=(\d+)\)", report)}
     kept = [c for c in citations if (c["id"], c["page"]) in references]
@@ -146,8 +115,7 @@ def _retain_used_citations(folder, report, payload):
                     status="located" if kept else "unavailable")
     if "source_spans" in evidence:
         evidence["source_spans"]["cited"] = sum("source_id" in c for c in kept)
-    write_json(evidence_path, evidence)
-    payload["evidence"] = {k: v for k, v in evidence.items() if k != "citations"}
+    attempt.save_evidence(evidence, payload)
 
 
 def _review_findings(report, draft, number, figures, llm, corrections):
@@ -170,7 +138,7 @@ def _review_findings(report, draft, number, figures, llm, corrections):
             try:
                 answer = llm.chat("核对跨图结论是否仍受所有相关图解支持。仅回复 KEEP 或 REVIEW。",
                                   f"图解：\n{readings}\n已有结论：\n{paragraph}")
-            except (ValueError, RuntimeError, httpx.HTTPError) as exc:
+            except (ValueError, RuntimeError, httpx.HTTPError, ProviderError) as exc:
                 task_warning("跨图结论", f"核对未完成（{type(exc).__name__}）。")
             else:
                 if answer.strip() == "KEEP":
@@ -203,8 +171,9 @@ def _review_findings(report, draft, number, figures, llm, corrections):
     return "".join(parts)
 
 
-def _revise_figure(folder, report, paper, number, clients, corrections, readings):
-    rows, figures = saved_figures(folder, "experiment")
+def _revise_figure(attempt, report, paper, number, clients, corrections, readings):
+    folder = attempt.folder
+    rows, figures = attempt.figure_rows("experiment")
     matches = [i for i, f in enumerate(figures) if figure_number(f) == number]
     pattern = re.compile(rf"<!-- experiment-figure:{number} -->.*?<!-- /experiment-figure -->", re.S)
     if len(matches) != 1 or len(pattern.findall(report)) != 1:
@@ -235,14 +204,12 @@ def _revise_figure(folder, report, paper, number, clients, corrections, readings
         rows[index].pop("review_signature", None)
         clients.reporter.explain_figure(number, paper, figure, _source_text(folder))
     rows[index].update(figure_record(figure))
-    write_json(folder / "experiment-figures.json", rows)
+    attempt.save_figure_rows("experiment", rows)
     pdf_url = figure_source_pdf(folder, paper)
     report = pattern.sub(lambda _: experiment_block(figure, number, pdf_url=pdf_url), report, count=1)
     if reuse and figure.explanation == old_explanation:
         return report
-    draft = folder / "report-draft.md"
-    return _review_findings(report, draft.read_text(encoding="utf-8") if draft.exists() else "",
-                            number, figures, clients.llm, corrections)
+    return _review_findings(report, attempt.draft() or "", number, figures, clients.llm, corrections)
 
 
 def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revision_id, revision_date, figure=0,
@@ -254,11 +221,12 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
         raise ValueError("找不到指定版本的本地报告")
     if not re.fullmatch(r"[a-f0-9]{12}", revision_id) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", revision_date):
         raise ValueError("无效的报告修订标识")
-    dest = root / revision_date / "reports" / f"revision-{revision_id}"
-    if (dest / "metadata.json").is_file():
-        if read_json(dest / "metadata.json", {}).get("revision_of") != report_id:
+    published = ReportAttempt(root / revision_date / "reports" / f"revision-{revision_id}")
+    dest = published.folder
+    if (saved := published.metadata()) is not None:
+        if saved.get("revision_of") != report_id:
             raise ValueError("本地报告修订标识已被使用")
-        return dest / "report.md"
+        return published.report_path
     payload = record.metadata
     paper = Paper.from_dict(record.paper)
     task_checkpoint_data("paper", record.paper)
@@ -268,7 +236,8 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
     with TemporaryDirectory(dir=staging, prefix="revision-") as tmp:
         folder = Path(tmp) / "report"
         shutil.copytree(record.metadata_path.parent, folder)
-        report = (folder / "report.md").read_text(encoding="utf-8")
+        attempt = ReportAttempt(folder)
+        report = attempt.markdown()
         if stage == "metadata":
             verified = clients.verifier.verify(paper)
             if not {"OpenAlex", "Semantic Scholar", "Crossref"}.intersection(verified.sources):
@@ -285,16 +254,16 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
             payload["verified"] = verified.to_dict()
         elif stage == "figure":
             task_progress(f"正在重新裁取并解读实验图 {figure}…", 35)
-            report = _revise_figure(folder, report, paper, figure, clients, payload.setdefault("finding_revisions", {}),
+            report = _revise_figure(attempt, report, paper, figure, clients, payload.setdefault("finding_revisions", {}),
                                     reviewed_material(root, paper).get("figures", {}))
-            _retain_used_citations(folder, report, payload)
+            _retain_used_citations(attempt, report, payload)
         elif stage == "publish":
-            report = _republish(folder, paper, payload, _source_text(folder, payload.get("parsed_pages")))
+            report = _republish(attempt, paper, payload, _source_text(folder, payload.get("parsed_pages")))
         elif stage == "rewrite":
             checkpoint = (ReportCheckpoint(root, config, paper, resume, revision=True)
                           if supports_task_checkpoints() else None)
             with bind_report_checkpoint(checkpoint):
-                report = _rewrite_from_draft(folder, paper, payload, clients)
+                report = _rewrite_from_draft(attempt, paper, payload, clients)
             payload.pop("review_model", None)
             payload["model"] = config.llm.model
         elif stage != "render":
@@ -303,10 +272,10 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
         payload.update(generated_at=now.isoformat(), revision_of=report_id, revision_stage=stage)
         rid = (dest / "report.html").relative_to(root).as_posix()
         task_progress("正在保存修订后的本地报告…", 88)
-        save_report_files(folder, report, paper, payload, rid, write_markdown=stage != "render")
+        attempt.save(report, paper, payload, rid, write_markdown=stage != "render")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with task_commit(), catalog_lock(root):
             if not record.metadata_path.is_file():
                 raise ValueError("原报告已删除，请刷新报告库")
             folder.rename(dest)
-    return dest / "report.md"
+    return published.report_path

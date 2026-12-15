@@ -8,18 +8,62 @@ from typing import Literal
 
 from ..papers.models import FigureCandidate, Paper, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
-from ..runtime.model_access.llm import (
-    ModelGateway,
-    ModelRequest,
-    VISION_MAX_TOKENS,
-    build_figure_prompt,
-)
+from ..runtime.model_access.llm import ModelGateway, ModelRequest, VISION_MAX_TOKENS
 from ..runtime.model_access.model_budget import ModelBudgetExceeded
 from ..utils import normalize_space
 from .report_checkpoint import CheckpointWriteError, file_digest
 
 
 FIGURE_READING_VERSION = "figure-reading-v5"
+
+
+def build_figure_prompt(
+    paper_title: str,
+    paper_abstract: str,
+    caption: str,
+    *,
+    figure_role: Literal["method", "experiment"] = "method",
+    mode: Literal["visual", "text"] = "visual",
+    context: str = "",
+) -> tuple[str, str]:
+    """Single source of truth for 方法图解析 and 实验图解读 prompts (visual & text fallback)."""
+    experiment = figure_role == "experiment"
+    if mode == "text":
+        guidance = (
+            "按 `- **在比什么**`、`- **主要结果**`、`- **原文补充与边界**` 3 条短要点说明实验条件、比较对象、作者报告的结果及其适用范围。"
+            if experiment
+            else "按 `- **一句话看懂**`、`- **核心流程**`、`- **重点抓住**` 3 条短要点说明方法图的输入、步骤和输出。"
+        )
+        return (
+            "你是论文图示讲解助手。仅依据提供的原文，不猜测。",
+            f"论文：{paper_title}\n摘要：{paper_abstract[:1200]}\n原始 caption：{caption}"
+            f"\n原文上下文：{context}\n请用简洁中文{guidance}每条 1–2 句短话，不要描述未看到的曲线或图像。",
+        )
+    if experiment:
+        prompt = f"""论文标题：{paper_title}
+原图注：{caption}
+原文上下文：{context}
+请观察完整实验图，用通俗、清晰的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段文字墙，不输出额外标题）：
+- **在比什么**：交代实验条件、坐标轴或各子图以及比较对象；
+- **图上能直接看到什么**：只写图中清晰可见的趋势与现象；多面板或多曲线时一次只比较同一面板、同一数据划分，先核对图例，保留关键单位与指标方向，不能从曲线目测编造精确数值，不要把训练与测试合并排序；
+- **原文补充与边界**：区分图像本身可见事实与作者正文解释，说明结论适用范围、局限或混合流程图的补充说明；论文未明确给出的总体排名、精确差距和跨面板结论应省略。
+
+不要猜测无法确认的细节。"""
+    else:
+        prompt = f"""论文标题：{paper_title}
+论文摘要：{paper_abstract[:1800]}
+作者原始图注（仅作为事实线索，不得翻译或照抄）：{caption}
+
+请直接观察图片，用通俗、清爽的中文按以下 3 条要点解读（每条 1–2 句短话，不要写成一整段长文，不要逐字复述图注，不要声称看到了无法确认的细节）：
+- **一句话看懂**：这张图在整体上展示什么问题或机制；
+- **核心流程**：按从左到右或从上到下的顺序，说明关键模块、箭头、输入输出或对比关系如何衔接；
+- **重点抓住**：读者最应该从图中记住的核心方法思想。
+
+只输出以上 3 条要点，不要额外加总标题。"""
+    return (
+        "你是严谨的论文图示讲解助手，优先依据图片本身，并用面向研究者的通俗中文解释。",
+        prompt,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +130,7 @@ def read_figure(
     requests: list[tuple[Literal["visual", "text"], ModelRequest]] = []
     for mode in modes:
         stage = f"figure-{index}" if mode == "visual" else f"figure-{index}-text"
+        label = f"{'图示解读' if mode == 'visual' else '图注解读'}（第 {index + 1} 张）"
         system, prompt = build_figure_prompt(
             paper.title,
             paper.abstract,
@@ -109,14 +154,11 @@ def read_figure(
                     image_path=figure.path if mode == "visual" else None,
                     max_tokens=VISION_MAX_TOKENS,
                     stage=stage,
+                    label=label,
+                    short_timeout=True,
                     cache_key=stage,
                     cache_salt=salt,
                     accept=_accept_reading,
-                    legacy_figure_args=(
-                        (figure.path, paper.title, paper.abstract, figure.caption, figure_role, context)
-                        if mode == "visual"
-                        else None
-                    ),
                 ),
             )
         )

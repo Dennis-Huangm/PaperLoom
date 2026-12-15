@@ -1,5 +1,4 @@
 """Ground legacy chunk quotations before the final model rewrites a report."""
-from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +7,7 @@ from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper, Paper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.sources.source_spans import ID_TOKEN, SourceMaterial, source_spans, ground_note_quotes, exact_span
+from tests.model_fakes import MockModel
 
 
 QUOTE = 'Model A test accuracy is 91.2% on the held-out benchmark.'
@@ -96,7 +96,7 @@ def test_grounding_promotes_chunk_quotes_without_an_extra_model_call():
             f'A 91.2% [[证据ID:{key}]]\n\n## 局限性\n局限。'
         )
     paper = Paper.from_dict({'arxiv_id': '2506.15903', 'title': 'Paper', 'version': 1})
-    raw = ReportGenerator(SimpleNamespace(enabled=True, chat=chat), LLMConfig()).generate(
+    raw = ReportGenerator(MockModel(chat=chat), LLMConfig()).generate(
         paper, VerifiedMetadata(), parsed, None)
     _, evidence = attach_citations(raw, parsed, pdf_available=True, full_report=True)
     assert len(calls) == 2

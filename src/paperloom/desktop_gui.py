@@ -126,7 +126,7 @@ def serve(config, port, directory, state, nonce):
             jobs = getattr(app.state, 'jobs', None) if app is not None else None
             if jobs is not None:
                 jobs.close()
-                jobs.executor.shutdown(wait=True)
+                jobs.wait_for_workers()
 
 
 def stop(config, directory, lock, state, timeout):

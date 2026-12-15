@@ -11,6 +11,7 @@ from paperloom.profiles.overview_evidence import writing_evidence
 from paperloom.profiles.overview_followup import OverviewFollowup, next_followup, question_lookups
 from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
 from tests.profiles.test_direction_overview import LiteratureAPI, direction, literature
+from tests.model_fakes import ChatModel
 
 
 def generate(tmp_path, archive, model, parser, profile=None):
@@ -23,8 +24,7 @@ def generate(tmp_path, archive, model, parser, profile=None):
             json.loads(path.with_name("sources.json").read_text(encoding="utf8")))
 
 
-class Editor:
-    enabled = True
+class Editor(ChatModel):
     followups = []
     ids = ["2001.00001"]
 
@@ -61,7 +61,7 @@ def test_late_evidence_reaches_the_writer_within_existing_budgets(tmp_path):
                 "\n[第 7 页]\nTable 2. Ablation accuracy.\n2B 44.6 93.4\n7B 99.5 100.0\n" +
                 "Discussion. " * 1500 + "\nReferences\nSmith 2024. LoRA ablation should not be cited.")
     article, saved = generate(tmp_path, Archive(), model, SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text=document)))
+        parse=lambda *_, **_options: SimpleNamespace(text=document)))
     assert "read 用" not in model.planning and "read 用" in model.audit
     assert not any(r.get("error") for r in article["article"]["search_log"])
     first = model.evidence[0]
@@ -109,7 +109,7 @@ def test_topics_switch_search_route_and_cover_other_questions_before_retry(tmp_p
         {"question": "迁移", "tool": "topic", "query": "synthetic-to-real spatial reasoning ablation",
          "alternate_query": "sim-to-real 3D VQA domain gap"}]
     result, _ = generate(tmp_path, Archive(), editor, SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text="Paper body. " * 30)))
+        parse=lambda *_, **_options: SimpleNamespace(text="Paper body. " * 30)))
     assert [a[0] for a in actions] == ["title", "topic", "topic", "topic"]
     assert all(len(groups) >= 2 for _, groups in actions[1:])
     assert "synthetic" in str(actions[1][1])
@@ -124,7 +124,7 @@ def test_empty_windows_relax_concepts_without_changing_the_profile(tmp_path):
             return [] if terms == groups else [literature("2001.00001", 2020)]
 
     _, saved = generate(tmp_path, Archive(), Editor(), SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text="Paper body. " * 30)), profile)
+        parse=lambda *_, **_options: SimpleNamespace(text="Paper body. " * 30)), profile)
     assert saved["retrieval"]["recent"]["count"] == saved["retrieval"]["early"]["count"] == 0
     assert saved["retrieval"]["recent"]["groups"] == groups
     assert saved["retrieval"]["relaxed"]["count"] == 1
@@ -139,7 +139,7 @@ def test_failed_original_is_diagnosed_and_safely_falls_back(tmp_path, failure, s
                 raise RuntimeError("arXiv PDF 下载失败：id；curl 退出码 22（HTTP 503） secret-value")
             super().download_version(*args)
 
-    def parse(*args):
+    def parse(*args, **_options):
         if failure == "parse":
             raise RuntimeError("secret-value")
         return SimpleNamespace(text="short")
@@ -168,7 +168,7 @@ def test_recovered_read_replaces_failure_and_never_reports_a_stale_warning(tmp_p
     editor.followups = [{"question": "核对训练设置", "tool": "id", "query": editor.ids[0],
                          "requires_original": True}]
     result, saved = generate(tmp_path, Archive(), editor, SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text="Verified original text. " * 20)))
+        parse=lambda *_, **_options: SimpleNamespace(text="Verified original text. " * 20)))
     assert saved["papers"][0]["material"] == "fulltext"
     assert "原文未取得" not in str(result["article"]["warnings"])
 
@@ -181,7 +181,7 @@ def test_distinct_requested_passages_survive_and_absent_section_is_disclosed(tmp
     text = ("Introduction. " * 1500 + "Training\nsetup uses three seeds. " +
             "Other experiments. " * 1200 + "Rare transfer is evaluated on real images.")
     result, _ = generate(tmp_path, LiteratureAPI(), editor, SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text=text)))
+        parse=lambda *_, **_options: SimpleNamespace(text=text)))
     excerpt = editor.evidence[0]["text"]
     assert "three seeds" in excerpt and "on real images" in excerpt
     warnings = str(result["article"]["warnings"])
@@ -204,7 +204,7 @@ def test_comparison_groups_follow_final_numbering_and_ignore_unknown_ids(tmp_pat
             return super().chat(system, prompt, **kwargs)
 
     result, _ = generate(tmp_path, LiteratureAPI(), ComparingEditor(), SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text="Method and performance. " * 20)))
+        parse=lambda *_, **_options: SimpleNamespace(text="Method and performance. " * 20)))
     assert "[1](https://arxiv.org/abs/2501.00001v2)" in result["markdown"]
     assert "[3](https://arxiv.org/abs/2001.00001v2)" in result["markdown"]
 
@@ -214,7 +214,7 @@ def test_short_paper_releases_spare_space_to_longer_originals(tmp_path, budget):
     model = Editor()
     model.ids = ["2001.00001", "2501.00001", "2401.00001"]
     short = "Short paper. " * 15
-    def parse(path, _folder):
+    def parse(path, _folder, **_options):
         if path.parent.name.startswith("2001."):
             return SimpleNamespace(text=short)
         return SimpleNamespace(text=" ".join(f"Training prototype {i}." for i in range(1500)))
@@ -355,7 +355,7 @@ def test_unassigned_question_retries_after_irrelevant_hit_and_stops_on_assignmen
 
     editor = GapEditor()
     result, saved = generate(tmp_path, Archive(), editor, SimpleNamespace(
-        parse=lambda *_: SimpleNamespace(text="Methods and data sources. " * 20)))
+        parse=lambda *_, **_options: SimpleNamespace(text="Methods and data sources. " * 20)))
     assert calls == ["scene source comparison", "synthetic indoor ablation"]
     assert editor.groups[1]["候选文献编号"] == [2]
     assert saved["writing_evidence"][1]["arxiv_id"] == new_id

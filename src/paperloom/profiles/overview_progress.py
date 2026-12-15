@@ -6,38 +6,22 @@ import hashlib
 import json
 import time
 
-import httpx
-from openai import APIConnectionError, APIStatusError
-
 from ..discovery.active_search import ActiveSearch, LookupFailure, lookup_error
 from ..papers.models import Paper
 from ..reports.report_checkpoint import CheckpointWriteError
 from ..runtime.jobs.task_runtime import (
     supports_task_checkpoints, task_checkpoint, task_checkpoint_data, task_progress,
 )
-from ..runtime.model_access.llm import ReportOutputError, _retry_delay, bind_model_call_context
+from ..runtime.model_access.llm import ModelRequest, is_transient, retry_delay
 from ..utils import write_json
 
 
 def backoff(exc, stage, attempt, delays):
     """Return None for non-transient errors, False when automatic retries end."""
-    interrupted = isinstance(exc, ReportOutputError) and (
-        "传输中断" in str(exc) or "结束标记" in str(exc))
-    if interrupted and isinstance(exc.__cause__, APIStatusError):
-        exc = exc.__cause__
-    if isinstance(exc, APIStatusError):
-        if exc.status_code not in (408, 429, 500, 502, 503, 504, 524):
-            return None
-        minimum = _retry_delay(exc)
-        if minimum is None:
-            return False
-    elif isinstance(exc, (APIConnectionError, httpx.TransportError, ConnectionError, TimeoutError)):
-        minimum = 0
-    elif interrupted:
-        minimum = 0
-    else:
+    if not is_transient(exc):
         return None
-    if attempt >= len(delays):
+    minimum = retry_delay(exc)
+    if minimum is None or attempt >= len(delays):
         return False
     delay = max(minimum, delays[attempt])
     task_progress(f"{stage}遇到模型服务中断，{delay:g} 秒后重试（{attempt+1}/{len(delays)}）…")
@@ -50,17 +34,25 @@ def backoff(exc, stage, attempt, delays):
     return True
 
 
-def overview_chat(llm, stage, *args, **kwargs):
+def overview_chat(llm, stage, system, user, *, json_mode=False):
+    """One overview model step; transient failures back off here, cancellably."""
     writing = stage == "写作"
     delays = (3, 12, 30) if writing else (2, 6)
-    with bind_model_call_context(stage="overview-draft" if writing else "overview-editor"):
-        for attempt in range(len(delays) + 1):
-            task_checkpoint()
-            try:
-                return llm.chat(*args, **kwargs)
-            except Exception as exc:
-                if not backoff(exc, stage, attempt, delays):
-                    raise
+    request = ModelRequest(
+        role="general", system=system, user=user, json_mode=json_mode,
+        stage="overview-draft" if writing else "overview-editor",
+        label="方向小综述写作" if writing else "方向小综述编辑",
+        # A truncated or interrupted draft is never published.
+        require_complete=writing, transport_retry=False,
+        resume_hint="未发布截断稿，请从任务页继续。" if writing else "",
+    )
+    for attempt in range(len(delays) + 1):
+        task_checkpoint()
+        try:
+            return llm.complete(request).text
+        except Exception as exc:
+            if not backoff(exc, stage, attempt, delays):
+                raise
 
 
 class OverviewProgress:

@@ -1,5 +1,6 @@
 from paperloom.reports.report_citations import attach_citations
 from paperloom.papers.models import ParsedPaper
+from paperloom.reports.report_publication import GeneratedReport
 
 
 def test_missing_table_citation_is_diagnostic_not_cell_warning():
@@ -35,9 +36,9 @@ def test_pipeline_does_not_report_component_failure_for_uncited_table(tmp_path):
     report = '# Paper\n\n## 关键结果\n\n| Model | Score |\n|---|---|\n| Alpha 5 | 91.2 |'
     clients = SimpleNamespace(
         llm=SimpleNamespace(enabled=True),
-        reporter=SimpleNamespace(generate=lambda *a: report),
+        reporter=SimpleNamespace(compose=lambda *a: GeneratedReport(report)),
         verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title)),
-        parser=SimpleNamespace(parse=lambda *a: ParsedPaper('Source text', ['Source text'])),
+        parser=SimpleNamespace(parse=lambda *a, **_options: ParsedPaper('Source text', ['Source text'])),
         arxiv_html=SimpleNamespace(fetch=lambda *a: []),
     )
     pdf = tmp_path / 'source.pdf'

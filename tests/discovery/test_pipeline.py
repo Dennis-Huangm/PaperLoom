@@ -150,7 +150,8 @@ def test_daily_explores_a_missing_route_even_with_a_full_list(tmp_path, monkeypa
     config.discovery.min_score = -1
     config.ranking.llm_rerank = False
     config.weekly.enabled = config.version_tracking.enabled = False
-    monkeypatch.setattr("paperloom.discovery.pipeline.localize_abstracts", lambda *a: None)
+    # Localization runs without a model: its fallback text is cached like a model answer.
+    config.llm.api_key_env, config.llm.base_url_env = "PAPERLOOM_TEST_NO_KEY", "PAPERLOOM_TEST_NO_URL"
     with DailyPipeline(config, tmp_path) as pipeline:
         pipeline.clients.arxiv = SimpleNamespace(search=lambda *a, **kw: [base],
             search_literature=lambda *a, **kw: [old, recent])
@@ -164,8 +165,16 @@ def test_daily_explores_a_missing_route_even_with_a_full_list(tmp_path, monkeypa
     page = next(tmp_path.glob("*/index-daily.html")).read_text(encoding="utf-8")
     assert "独立入选 1 篇" in page and "寻找规划方向的近期工作" in page
     assert "寻找规划方向的近期工作" not in next(tmp_path.glob("*/batches/daily/*/index.html")).read_text(encoding="utf-8")
-    published = read_json(next(tmp_path.glob("*/recommendations-daily.json")), [])[0]["paper"]
+    recommendations = read_json(next(tmp_path.glob("*/recommendations-daily.json")), [])
+    published = recommendations[0]["paper"]
     assert "latent planning" in published["recommendation_reason"] and "latent planning" in published["recommendation_detail"]
+    assert published["discovery_note"].startswith("通过补查")
+    # The dashboard refreshes details from the cache; the note must survive that.
+    from paperloom.discovery.abstracts import localize_abstracts
+    localize_abstracts(config, tmp_path, recommendations, generate=False)
+    assert recommendations[0]["paper"]["recommendation_detail"].endswith(published["discovery_note"])
+    cached = read_json(tmp_path / "abstract-translations.json", {})
+    assert cached and all("通过补查" not in entry["recommendation_detail"] for entry in cached.values())
 
 
 @pytest.mark.parametrize("venue, eligible", [("acl", True), ("icml", False)])
@@ -467,3 +476,33 @@ def test_daily_search_caps_attempts_and_skips_duplicates(tmp_path):
     assert len({json.dumps(row["groups"]) for row in search.log}) == 10
     assert any(row.get("relaxed") for row in search.log)
     assert ActiveSearch(AppConfig(), SimpleNamespace(), tmp_path, overview=True).remaining == 30
+
+
+def test_demo_is_offline_and_never_touches_live_history(tmp_path: Path) -> None:
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    config.ranking.llm_rerank = True
+    config.discovery.min_score = 0
+    root = tmp_path / "run"
+    today = datetime.now(ZoneInfo(config.timezone)).date().isoformat()
+    live = {root / today / "recommendations-alpha.json": [{"paper": {"arxiv_id": "2401.00001"}}],
+            root / today / "index-alpha.html": "live page",
+            root / "state-alpha.json": {"processed": ["2401.00001"]}}
+    for path, value in live.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(value, str):
+            path.write_text(value, encoding="utf-8")
+        else:
+            write_json(path, value)
+    before = {path: path.read_bytes() for path in live}
+
+    def no_model(*_args, **_kwargs):
+        raise AssertionError("demo must not call the model")
+
+    llm = SimpleNamespace(enabled=True, rerank=no_model, chat=no_model)
+    with DailyPipeline(config, tmp_path, clients=SimpleNamespace(llm=llm, close=lambda: None)) as pipeline:
+        digest = pipeline.run(force=True, demo=True)
+
+    assert {path: path.read_bytes() for path in live} == before
+    assert digest.is_relative_to(root / "demo")
+    sample = read_json(root / "demo" / today / "recommendations-alpha.json")
+    assert {item["paper"]["arxiv_id"] for item in sample} <= {"2501.00001", "2501.00002"}

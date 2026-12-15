@@ -13,6 +13,7 @@ from paperloom.papers.models import Paper
 from paperloom.runtime.research_clients import ResearchClients
 from paperloom.discovery.arxiv_client import ArxivClient, ArxivUnavailable
 from paperloom.runtime.jobs.task_runtime import bind_task_hooks, TaskHooks, TaskCancelled
+from tests.model_fakes import ChatModel
 
 
 def direction():
@@ -64,8 +65,7 @@ class LiteratureAPI:
             document.save(destination)
 
 
-class OverviewModel:
-    enabled = True
+class OverviewModel(ChatModel):
 
     def chat(self, system, prompt, **kwargs):
         if kwargs.get("json_mode"):
@@ -193,7 +193,7 @@ def test_writer_reads_a_later_method_section_without_admitting_an_excluded_paper
     config = AppConfig()
     clients = ResearchClients(config, arxiv=LiteratureAPI(), llm=Author(),
         conferences=SimpleNamespace(discover=lambda *a: ([], {})), parser=SimpleNamespace(
-            parse=lambda *a: SimpleNamespace(text="opening text " * 1500 + "Appendix method: distinct verified evidence")))
+            parse=lambda *a, **_options: SimpleNamespace(text="opening text " * 1500 + "Appendix method: distinct verified evidence")))
     with OverviewGenerator(config, tmp_path, clients=clients) as generator:
         generator.generate(direction())
     result = OverviewStore(tmp_path / "run").read(direction())
@@ -470,7 +470,7 @@ def test_overview_finishes_critical_lookup_before_accepting_prose(tmp_path, outc
     model = Author()
     clients = ResearchClients(config, arxiv=Archive(), llm=model,
                               conferences=SimpleNamespace(discover=lambda *args: ([], {})),
-                              parser=SimpleNamespace(parse=lambda *args: SimpleNamespace(text="grading rubric " * 30)))
+                              parser=SimpleNamespace(parse=lambda *args, **_options: SimpleNamespace(text="grading rubric " * 30)))
     with OverviewGenerator(config, tmp_path, clients=clients) as generator:
         generator.generate(direction())
     result = OverviewStore(tmp_path / "run").read(direction())
@@ -524,7 +524,7 @@ def test_reselecting_new_revision_uses_its_own_original_text(tmp_path):
     cfg = AppConfig()
     clients = ResearchClients(cfg, arxiv=Archive(), llm=Author(),
         conferences=SimpleNamespace(discover=lambda *args: ([], {})),
-        parser=SimpleNamespace(parse=lambda path, folder: SimpleNamespace(text=path.read_text())))
+        parser=SimpleNamespace(parse=lambda path, folder, **_options: SimpleNamespace(text=path.read_text())))
     profile = direction()
     with OverviewGenerator(cfg, tmp_path, clients=clients) as generator:
         generator.generate(profile)

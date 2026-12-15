@@ -9,40 +9,30 @@ from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadat
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress
 from ..runtime.model_access.llm import (
     AttemptCallback,
-    LLMClient,
     ModelGateway,
     ModelRequest,
     ModelResponse,
     ModelRole,
-    as_model_gateway,
 )
 from ..sources.source_spans import (
     SourceMaterial,
     source_table_inventory,
-    normalize_grouped_source_ids,
     source_supplement,
 )
 from ..utils import normalize_space
-from .report_checkpoint import (
-    CachedModelGateway,
-    TABLE_ORGANIZATION_STAGE,
-    current_report_checkpoint,
-    role_for_stage,
-)
+from .report_checkpoint import CachedModelGateway, current_report_checkpoint
 from .report_figures import (
-    expand_experiment_groups,
     figure_cues,
     read_figure,
 )
 from .report_metadata import metadata_link
 from .synthesis import (
     extraction_budget,
-    CORE_METHOD_GUIDANCE,
     EXTRACTION_SYSTEM,
     REPORT_SECTION_ORDER,
     ReportSynthesis,
 )
-from .report_publication import GeneratedReport, ReportPublisher, normalize_report_title
+from .report_publication import GeneratedReport, ReportPublisher, prose_from_draft
 from .tables import ReportTables
 
 
@@ -97,37 +87,18 @@ class _PriorityBoundedGateway:
 class ReportGenerator:
     """Facade over SourceMaterial, ReportSynthesis, and non-blocking figure DAG execution."""
 
-    def __init__(self, llm: LLMClient | ModelGateway, config: LLMConfig) -> None:
+    def __init__(self, llm: ModelGateway, config: LLMConfig) -> None:
         self.llm = llm
         self.config = runtime_llm(config)
 
     def _gateway(self, *, bounded: bool = False) -> ModelGateway:
-        base = as_model_gateway(self.llm, self.config)
+        base = self.llm
         if bounded:
             base = _PriorityBoundedGateway(base, self.config.analysis_workers)
         checkpoint = current_report_checkpoint()
         if checkpoint is not None:
             return CachedModelGateway(base, checkpoint)
         return base
-
-    def _chat(self, key, system, user, *, temperature: float | None = None, validate=None):
-        """Compatibility helper routing direct stage calls through ModelGateway."""
-        stage = str(key)
-        gateway = self._gateway(bounded=False)
-        response = gateway.complete(
-            ModelRequest(
-                role=role_for_stage(stage),
-                system=system,
-                user=user,
-                json_mode=(stage == TABLE_ORGANIZATION_STAGE),
-                temperature=temperature,
-                retry_on_error=(stage != TABLE_ORGANIZATION_STAGE),
-                stage=stage,
-                cache_key="" if stage == TABLE_ORGANIZATION_STAGE else stage,
-                accept=validate,
-            )
-        )
-        return response.text
 
     def generate(
         self,
@@ -136,7 +107,11 @@ class ReportGenerator:
         parsed: ParsedPaper | None,
         main_figure: FigureCandidate | list[FigureCandidate] | None,
     ) -> str:
-        """Return ready-to-read Markdown for standalone callers."""
+        """Compose and lay out a report outside any report folder.
+
+        Frozen tables and figure groups are in place. Citation markers stay unresolved:
+        only publication into an attempt folder binds them to PDF pages.
+        """
         composed = self.compose(paper, metadata, parsed, main_figure)
         if composed.tables is None:
             return composed.text
@@ -189,7 +164,7 @@ class ReportGenerator:
         main_figure: FigureCandidate | list[FigureCandidate] | None,
     ) -> GeneratedReport:
         if not getattr(self.llm, "enabled", False) or not parsed or not parsed.text.strip():
-            return GeneratedReport(self._extractive_report(paper, metadata, main_figure))
+            return GeneratedReport(self.abstract_report(paper, metadata, main_figure))
         report_figures = (
             main_figure if isinstance(main_figure, list) else ([main_figure] if main_figure else [])
         )
@@ -284,13 +259,11 @@ class ReportGenerator:
 
         if checkpoint:
             checkpoint.publish(report_ready=not result.used_fallback)
-        report = expand_experiment_groups(result.draft, report_figures)
-        report = normalize_grouped_source_ids(report)
-        report = normalize_report_title(report, paper.title)
+        report = prose_from_draft(result.draft, report_figures, paper.title)
         return GeneratedReport(report, result.tables, result.draft, fact_draft=result.fact_draft,
                                used_fallback=result.used_fallback)
 
-    def _extractive_report(
+    def abstract_report(
         self,
         paper: Paper,
         metadata: VerifiedMetadata,

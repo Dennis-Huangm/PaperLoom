@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from threading import Lock
 
-from ..config import runtime_pdf
+from ..config import LLMConfig, runtime_pdf
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_checkpoint_data, task_warning, task_progress
 from ..runtime.model_access.llm import (
@@ -23,7 +23,7 @@ from ..runtime.model_access.llm import (
     ModelRequest,
     ModelResponse,
     ModelRole,
-    bind_model_call_context,
+    observe_model_attempts,
 )
 from ..utils import read_json, write_json
 
@@ -37,6 +37,26 @@ class CheckpointWriteError(RuntimeError):
     """Do not hide a failed checkpoint write behind an abstract-only fallback."""
 
 
+def report_work_root(output_root) -> Path:
+    return Path(output_root).resolve() / ".jobs" / "report-work"
+
+
+def discard_report_work(output_root, in_use: set[str], *, only: set[str] | None = None) -> None:
+    """Delete disposable report work folders that no retained task can resume.
+
+    Without ``only`` every unused folder goes; callers do that only while no task runs.
+    """
+    root = report_work_root(output_root)
+    if not root.is_dir():
+        return
+    for folder in root.iterdir():
+        name = folder.name
+        if (name in in_use or (only is not None and name not in only)
+                or not re.fullmatch(r"[a-f0-9]{32}", name) or not folder.is_dir()):
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -47,33 +67,11 @@ def file_digest(path):
 
 
 _CURRENT: ContextVar[ReportCheckpoint | None] = ContextVar("report_checkpoint", default=None)
-_REQUEST_STAGE: ContextVar[str] = ContextVar("report_request_stage", default="model")
 
 
 def report_text_stage(key: str) -> bool:
     return key in {"report", REWRITE_STAGE, TABLE_ORGANIZATION_STAGE} or key.startswith("chunk-")
 
-
-def role_for_stage(key: str) -> ModelRole:
-    if key == TABLE_ORGANIZATION_STAGE:
-        return "table_org"
-    if key in {REWRITE_STAGE, "report"}:
-        return "writing"
-    if key.startswith("chunk-"):
-        return "extraction"
-    if key.startswith("figure-") and not key.endswith("-text"):
-        return "vision"
-    return "general"
-
-
-@contextmanager
-def request_stage(key):
-    token = _REQUEST_STAGE.set(key)
-    try:
-        with bind_model_call_context(stage=key, role=role_for_stage(key)):
-            yield
-    finally:
-        _REQUEST_STAGE.reset(token)
 
 
 def current_report_checkpoint():
@@ -85,7 +83,7 @@ def bind_report_checkpoint(checkpoint):
     token = _CURRENT.set(checkpoint)
     observer = checkpoint.record_request if checkpoint is not None else None
     try:
-        with bind_model_call_context(on_attempt=observer):
+        with observe_model_attempts(observer):
             yield
     finally:
         _CURRENT.reset(token)
@@ -93,7 +91,7 @@ def bind_report_checkpoint(checkpoint):
 
 class ReportCheckpoint:
     def __init__(self, output_root, config, paper, resume=None, *, revision=False):
-        base = Path(output_root).resolve() / ".jobs" / "report-work"
+        base = report_work_root(output_root)
         identity = fingerprint({"version": 1, "profile": config.profile_id,
                                 "paper": paper.to_dict()})
         self.root = None
@@ -149,7 +147,9 @@ class ReportCheckpoint:
             return None
         try:
             data = read_json(path)
-            if data["config"] != self.pdf_config or data["version"] != _PARSED_VERSION:
+            # Settings retired since the snapshot (e.g. figure_dpi) never changed a parse.
+            saved = {key: value for key, value in data["config"].items() if key in self.pdf_config}
+            if saved != self.pdf_config or data["version"] != _PARSED_VERSION:
                 raise ValueError("parser settings changed")
             for name, digest in data["files"].items():
                 if file_digest(self._file(name)) != digest:
@@ -173,7 +173,8 @@ class ReportCheckpoint:
                 destination.resolve().relative_to(target.resolve())
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self._file(name), destination)
-            self.source = fingerprint([self.pdf_config, data["files"]["paper.pdf"], data["parsed_hash"]])
+            # Keep the snapshot's own settings so model work recorded against it stays valid.
+            self.source = fingerprint([data["config"], data["files"]["paper.pdf"], data["parsed_hash"]])
             self.publish(parsed=True)
             return parsed
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -262,12 +263,23 @@ class ReportCheckpoint:
         model_config.pop("shard_mode", None)
         model_config.pop("context_window_tokens", None)
         model_config.pop("figure_model_preset_id", None)
-        identity = fingerprint([model_config, str(getattr(getattr(llm, "client", None), "base_url", "")), self.source])
+        base_url = str(getattr(getattr(llm, "client", None), "base_url", ""))
+        # The model and its address identify the connection, not the variables holding
+        # them: a task pinned to a preset reads the preset's own variables.
+        names = {key: model_config.pop(key) for key in ("api_key_env", "base_url_env")}
+        identity = fingerprint([model_config, base_url, self.source])
         try:
             previous = read_json(self.root / "model.json", {})
         except (OSError, ValueError):
             previous = {"invalid": True}
-        if previous and previous != {"identity": identity}:
+        # Older versions hashed the variable names too (usually the defaults); a
+        # report interrupted under them keeps its completed model work.
+        default = LLMConfig()
+        legacy = {fingerprint([{**model_config, **variables}, base_url, self.source]) for variables in
+                  (names, {"api_key_env": default.api_key_env, "base_url_env": default.base_url_env})}
+        if isinstance(previous, dict) and previous.get("identity") in legacy:
+            identity = previous["identity"]
+        elif previous and previous != {"identity": identity}:
             task_warning("报告恢复", "模型、服务地址、分片设置或源材料已变化，旧模型分析不再复用。")
         self.model_identity = identity
         self._write(self.root / "model.json", {"identity": identity})
@@ -311,7 +323,7 @@ class ReportCheckpoint:
     def record_request(self, event):
         # Diagnostics must not discard a completed model response or mask errors.
         try:
-            stage = event.get("stage") or _REQUEST_STAGE.get()
+            stage = event.get("stage") or "model"
             with self._request_lock, (self.root / "model-requests.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({**event, "stage": stage,
                     "recorded_at": datetime.now(timezone.utc).isoformat()}) + "\n")

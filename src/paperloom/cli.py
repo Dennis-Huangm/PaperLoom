@@ -229,8 +229,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             if args.once:
                 submitted = scheduler.tick()
-                while jobs.active_count or jobs.pending:
-                    threading.Event().wait(.1)
+                jobs.wait_until_idle()
                 scheduler.sync_state()
                 print(json.dumps({"submitted": submitted, "schedule": scheduler.view()}, ensure_ascii=False, indent=2))
                 if any(jobs.get(job_id).status in {"failed", "cancelled", "interrupted"} for job_id in submitted):

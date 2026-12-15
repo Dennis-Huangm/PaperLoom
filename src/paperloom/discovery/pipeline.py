@@ -25,6 +25,7 @@ from ..papers.models import Paper, VerifiedMetadata
 from ..papers.reading_state import _locked
 from .ranker import count_matched_concept_groups, rank_papers, finish_explanation
 from .plan_selection import evaluate_plan, selectable
+from .rerank import rerank
 from ..reports.render import render_recommendations
 from ..runtime.research_clients import ResearchClients
 from ..runtime.model_access.scoring import daily_scoring
@@ -40,7 +41,8 @@ class DailyPipeline:
         self.config = config
         self.project_root = project_root
         output = Path(config.output_dir)
-        self.output_root = output if output.is_absolute() else project_root / output
+        self._configured_root = output if output.is_absolute() else project_root / output
+        self.output_root = self._configured_root
         self.clients = clients if clients is not None else ResearchClients(config, project_root=project_root)
         self._owns_clients = clients is None
         self._search_log: list[dict] = []
@@ -57,6 +59,9 @@ class DailyPipeline:
             self.clients.close()
 
     def run(self, force: bool = False, demo: bool = False, deliver: bool = True) -> Path:
+        # The offline sample publishes into its own folder: it never replaces the live
+        # daily page, recommendation history or deduplication state.
+        self.output_root = self._configured_root / "demo" if demo else self._configured_root
         task_progress("正在初始化每日推荐任务…", 3)
         now = datetime.now(ZoneInfo(self.config.timezone))
         date_label = now.date().isoformat()
@@ -92,16 +97,21 @@ class DailyPipeline:
         for item in recommendations:
             item["selection_id"] = selection_id
         if not demo:
+            notes = {paper.arxiv_id: f"{path}。" for paper in selected
+                     if (path := self._discovery_paths.get(paper.arxiv_id))}
+            for item in recommendations:
+                if item["paper"]["arxiv_id"] in notes:
+                    item["paper"]["discovery_note"] = notes[item["paper"]["arxiv_id"]]
             task_progress("正在准备中文摘要与推荐依据…", 80)
             with task_progress_span(80, 91):
+                # Localization appends each discovery note to the recommendation detail.
                 localize_abstracts(self.config, self.output_root, recommendations)
             for paper, item in zip(selected, recommendations, strict=True):
-                snapshot = item["paper"]
-                path = self._discovery_paths.get(snapshot["arxiv_id"])
-                if path:
-                    for key in ("recommendation_reason", "recommendation_detail"):
-                        snapshot[key] = f"{snapshot.get(key, '')} {path}。".strip()
-                    paper.recommendation_reason = snapshot["recommendation_reason"]
+                if note := notes.get(paper.arxiv_id):
+                    snapshot = item["paper"]
+                    paper.discovery_note = note
+                    paper.recommendation_reason = snapshot["recommendation_reason"] = (
+                        f"{snapshot.get('recommendation_reason', '')} {note}".strip())
 
         task_progress("正在生成推荐页面并保存结果…", 92)
         digest_path = self._publish_digest(
@@ -116,10 +126,8 @@ class DailyPipeline:
             demo=demo,
             deliver=deliver,
         )
-        task_progress("正在执行知识库等收尾同步…", 96)
-        self._run_optional_integrations(
-            now, date_label, run_dir,
-            read_recommendations(self.output_root, date_label, self.config.profile_id), demo)
+        task_progress("正在执行周报与版本检查等后续任务…", 96)
+        self._run_follow_ups(now, run_dir, demo)
         task_progress("推荐结果已生成，正在完成任务…", 99)
         return digest_path
 
@@ -186,7 +194,7 @@ class DailyPipeline:
         workers = runtime_llm(self.config.llm).scoring_workers
         with daily_scoring(workers) as self._scoring:
             with task_progress_span(48, 61 if remaining else 66):
-                accepted = self._score_round(candidates, run_dir, new_plan)
+                accepted = self._score_round(candidates, run_dir, new_plan, demo)
             shortfall = self.config.discovery.recommendation_count - sum(
                 selectable(p, self.config) for p in accepted)
             # Only spend more when a complete first pass shows a genuine shortfall.
@@ -216,7 +224,9 @@ class DailyPipeline:
             self._selection_audit.append({"paper": paper.to_dict(), "reasons": [{"reason": "超出预筛数量"}]})
         return sorted(accepted, key=lambda p: (p.final_score, p.published_sort_key), reverse=True)
 
-    def _score_round(self, papers, run_dir, new_plan):
+    def _score_round(self, papers, run_dir, new_plan, demo=False):
+        if demo:
+            return list(papers)  # The offline sample keeps its keyword ranking.
         llm = self.clients.llm
         if new_plan:
             accepted, rejected = evaluate_plan(papers, self.config, llm, self._interest_description())
@@ -226,7 +236,7 @@ class DailyPipeline:
             return accepted
         if self.config.ranking.llm_rerank and llm.enabled:
             try:
-                llm.rerank(papers, self._interest_description())
+                rerank(llm, papers, self._interest_description())
                 scored = sum(p.llm_score is not None for p in papers)
                 if scored < len(papers):
                     task_warning("LLM 精排", f"模型只返回了 {scored}/{len(papers)} 篇候选的有效评分；"
@@ -470,14 +480,8 @@ class DailyPipeline:
             write_json(state_path, {"processed": sorted(processed), "updated_at": now.isoformat()})
         return digest_path
 
-    def _run_optional_integrations(
-        self,
-        now: datetime,
-        date_label: str,
-        run_dir: Path,
-        recommendations: list[dict],
-        demo: bool,
-    ) -> None:
+    def _run_follow_ups(self, now: datetime, run_dir: Path, demo: bool) -> None:
+        """The weekly report and version check a daily run may start; failures only warn."""
         if demo:
             return
         if (

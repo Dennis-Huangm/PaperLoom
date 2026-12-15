@@ -29,7 +29,7 @@ def test_same_day_rerun_replaces_and_reconsiders_today(tmp_path, monkeypatch):
     pipeline = DailyPipeline(config, tmp_path, clients=clients)
     values = [a, b]
     monkeypatch.setattr(pipeline, '_discover_papers', lambda *args, **kwargs: values)
-    monkeypatch.setattr(pipeline, '_run_optional_integrations', lambda *args: None)
+    monkeypatch.setattr(pipeline, '_run_follow_ups', lambda *args: None)
     monkeypatch.setattr('paperloom.discovery.pipeline.localize_abstracts', lambda *args: None)
     pipeline.run(deliver=False)
     assert len(read_recommendations(tmp_path, today, 'test')) == 2

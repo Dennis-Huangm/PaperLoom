@@ -196,7 +196,6 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "parser": pdf_parser,
             "use_docling_if_available": "use_docling_if_available" in form,
             "max_pages": _int_value(form, "max_pages", 1, 500),
-            "figure_dpi": _int_value(form, "figure_dpi", 72, 600),
         },
         "network": {"proxy_enabled": proxy_enabled, "proxy_url": proxy_url},
         "delivery": {

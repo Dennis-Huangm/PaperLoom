@@ -19,6 +19,7 @@ from paperloom.reports.report import ReportGenerator
 from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
 from paperloom.utils import read_json, write_json
 from paperloom.papers.library import PaperLibraryStore
+from tests.model_fakes import MockModel
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,7 +125,7 @@ def test_report_only_numbers_cannot_be_laundered_as_direct_evidence():
 @pytest.mark.parametrize("payload", [{"papers":None}, {"papers":{}}, {"papers":"bad"}])
 def test_malformed_model_result_still_publishes_safe_fallback(tmp_path, payload):
     cfg = AppConfig(output_dir=str(tmp_path), profile_id="alpha")
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=json.dumps(payload)))
+    llm = MockModel(chat=Mock(return_value=json.dumps(payload)))
     result = ComparisonService(cfg, tmp_path, clients=SimpleNamespace(llm=llm)).generate(snapshot())
     assert read_json(result.parent / "metadata.json")["status"] == "fallback"
     matrix = read_json(result.parent / "matrix.json")
@@ -146,7 +147,7 @@ def test_comparison_persists_rejection_reasons_and_exact_support(tmp_path):
     cell = {"text":"准确率 91.2%", "kind":"source", "evidence":["P1:A"],
             "support":[{"evidence":"P1:A","quote":value["sources"][0]["evidence"][0]["text"]}]}
     payload = {"papers":[{"id":"P1","dimensions":{"关键结果":cell, "复现成本":{**cell,"text":"需要 800 GB 显存"}}}]}
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=json.dumps(payload)))
+    llm = MockModel(chat=Mock(return_value=json.dumps(payload)))
     service = ComparisonService(cfg, tmp_path, clients=SimpleNamespace(llm=llm))
     result = service.generate(value)
     matrix = read_json(result.parent / "matrix.json")
@@ -167,10 +168,10 @@ def test_comparison_persists_rejection_reasons_and_exact_support(tmp_path):
 def test_report_warning_persistence_and_comparison_uses_fixed_revision(tmp_path):
     cfg = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
     quote = "The evaluated system obtains 87.5% accuracy on Dataset-A."
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=f"# Fixture\n\n## 关键结果\n准确率为 91.2%。[[证据:{quote}]]"))
+    llm = MockModel(chat=Mock(return_value=f"# Fixture\n\n## 关键结果\n准确率为 91.2%。[[证据:{quote}]]"))
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, cfg.llm),
         verifier=SimpleNamespace(verify=lambda p: VerifiedMetadata(title=p.title)),
-        parser=SimpleNamespace(parse=lambda *a: ParsedPaper(quote, [quote], total_pages=1)),
+        parser=SimpleNamespace(parse=lambda *a, **_options: ParsedPaper(quote, [quote], total_pages=1)),
         arxiv_html=SimpleNamespace(fetch=lambda *a: []))
     pdf = tmp_path / "fixture.pdf"
     pdf.write_bytes(b"fixture PDF, parser mocked")

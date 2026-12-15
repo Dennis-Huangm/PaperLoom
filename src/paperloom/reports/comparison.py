@@ -22,6 +22,7 @@ from ..papers.storage import read_recommendations
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_warning
 from ..utils import extract_json_object, write_json
 from .quality import QUALITY_GUIDANCE, normalized_excerpt, numbers, unsupported_numbers, unchecked_ranking
+from .report_attempt import ReportAttempt
 
 
 DIMENSIONS = ("研究问题", "核心方法", "数据与任务", "实验条件", "关键结果", "局限性", "复现成本")
@@ -235,7 +236,7 @@ class ComparisonService:
                     audit = ((payload.get("evidence") or {}).get("numeric_audit") or {})
                     source["report_numeric_issues"] = len(audit.get("issues", [])) + len(audit.get("prose_diagnostics", []))
                     source["evidence"].append({"id": f"{tag}:R", "kind": "report", "text": report_excerpt(report)})
-                    data = safe_json(path.with_name("evidence.json"), {}) or {}
+                    data = ReportAttempt(path.parent).evidence()
                     citations = data.get("citations") if data.get("status") in {"checked", "located"} and source["quality"] == "full" else []
                     for number, citation in enumerate(select_citations(citations or []), 1):
                         if type(citation.get("page")) is not int or citation["page"] < 1 or not isinstance(citation.get("quote"), str):

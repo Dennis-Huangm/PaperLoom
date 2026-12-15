@@ -47,7 +47,6 @@ def _full_settings_form() -> dict[str, str]:
     return {
         "timezone": "Asia/Shanghai",
         "output_dir": "run",
-        "jobs_max_parallel": "3",
         "interest_description": "Visual agents",
         "discovery_provider": "auto",
         "alphaxiv_fallback_enabled": "true",
@@ -86,7 +85,6 @@ def _full_settings_form() -> dict[str, str]:
         "pdf_parser": "pymupdf",
         "use_docling_if_available": "true",
         "max_pages": "60",
-        "figure_dpi": "160",
         "email_enabled": "true",
         "smtp_host": "smtp.qq.com",
         "smtp_port": "465",

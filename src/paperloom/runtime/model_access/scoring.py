@@ -9,6 +9,7 @@ from threading import Event
 from time import monotonic
 
 from ..jobs.task_runtime import task_checkpoint, task_subprogress
+from .llm import observe_model_attempts
 
 
 @dataclass
@@ -29,7 +30,8 @@ def daily_scoring(workers: int):
     stats = {}
     start = monotonic()
     try:
-        yield stats
+        with observe_model_attempts(_observe_rate_limits):
+            yield stats
     finally:
         _SESSION.reset(token)
         if session.batches:
@@ -38,10 +40,16 @@ def daily_scoring(workers: int):
 
 
 def scoring_rate_limited() -> None:
-    # Called even when the gateway subsequently recovers on its own retry.
+    """Switch the current daily scoring session to serial batches."""
     session = _SESSION.get()
     if session:
         session.throttled.set()
+
+
+def _observe_rate_limits(event: dict) -> None:
+    # A 429 counts even when the gateway then recovers on its own retry.
+    if event.get("event") == "finished" and event.get("status") == 429:
+        scoring_rate_limited()
 
 
 def score_batches(batches, request, label, count, *, retry=False):

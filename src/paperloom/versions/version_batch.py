@@ -11,6 +11,7 @@ from threading import RLock
 
 from ..config import AppConfig, config_from_snapshot
 from ..runtime.model_access.model_budget import model_request_budget
+from ..runtime.model_access.model_route import pin_route
 from ..papers.reading_state import _locked
 from ..runtime.task_result import render_task_result
 from ..runtime.jobs.task_runtime import (
@@ -71,11 +72,14 @@ class VersionSyncBatch:
                 raise ValueError("所选论文没有可更新的材料")
             per_item[aid] = options
         now = self._now()
+        # The plan runs later on its frozen configuration: keep the preset it was planned with.
+        frozen = asdict(self.config)
+        frozen["llm"] = asdict(pin_route(self.config.llm, self.project_root))
         state = {"version": 1, "id": uuid.uuid4().hex, "profile_id": self.config.profile_id,
                  "profile_name": self.config.profile_name, "created_at": now, "updated_at": now,
                  "status": "preview", "origin": origin,
                  "options": {"report": any(value["report"] for value in per_item.values())},
-                 "config": asdict(self.config), "items": []}
+                 "config": frozen, "items": []}
         for aid in selected:
             item = available[aid]
             state["items"].append({"arxiv_id": aid, "title": item.get("title") or aid,

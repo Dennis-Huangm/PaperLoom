@@ -24,9 +24,9 @@ from ..runtime.jobs.task_runtime import (
     task_progress,
     task_warning,
 )
-from ..runtime.model_access.llm import ReportOutputError
+from ..runtime.model_access.llm import IncompleteAnswer
 from ..runtime.research_clients import ResearchClients
-from ..utils import atomic_write_text, slugify, write_json
+from ..utils import slugify
 from .report_figures import merge_report_figures
 from .report_checkpoint import (
     CheckpointWriteError,
@@ -34,7 +34,8 @@ from .report_checkpoint import (
     bind_report_checkpoint,
     current_report_checkpoint,
 )
-from .report_publication import GeneratedReport, ReportPublisher, figure_record, save_report_files
+from .report_attempt import ReportAttempt
+from .report_publication import GeneratedReport
 from .reviewed_material import apply_figure_review, apply_publication_review, reviewed_material
 
 
@@ -240,9 +241,7 @@ class PaperReportBuilder:
         task_progress("正在调用模型阅读全文并撰写报告…", 65)
         report_quality = "full" if parsed and parsed.text.strip() and self.clients.llm.enabled else "abstract"
         try:
-            reporter = self.clients.reporter
-            compose = getattr(reporter, "compose", None) or reporter.generate
-            generated = compose(paper, metadata, parsed, report_figures)
+            generated = self.clients.reporter.compose(paper, metadata, parsed, report_figures)
         except CheckpointWriteError:
             raise
         except Exception as exc:
@@ -253,30 +252,12 @@ class PaperReportBuilder:
             task_warning(
                 "LLM 深度报告",
                 f"{exc} 已生成摘要级回退报告。"
-                if isinstance(exc, ReportOutputError)
+                if isinstance(exc, IncompleteAnswer)
                 else f"模型调用失败，已生成摘要级回退报告。请检查 LLM Base URL、模型名和服务状态（{type(exc).__name__}: {exc}）。",
             )
-            generated = self.clients.reporter._extractive_report(paper, metadata, report_figures)
-        if isinstance(generated, str):
-            generated = GeneratedReport(generated)
-        if generated.tables is not None:
-            write_json(paper_dir / "tables.json", generated.tables.to_dict())
-            atomic_write_text(paper_dir / "report-draft.md", generated.draft)
-        if generated.fact_draft:
-            atomic_write_text(paper_dir / "report-fact-draft.md", generated.fact_draft)
-        report = generated.text
-        if errors:
-            report += "\n\n## 运行警告\n\n" + "\n".join(f"- {error}" for error in errors)
-        publisher = ReportPublisher(paper, metadata, report_figures, generated.tables)
-        report, evidence = publisher.assemble(report, parsed, paper_dir, report_quality)
-        write_json(paper_dir / "evidence.json", evidence)
-        task_progress("报告内容已生成，正在保存和渲染…", 88)
-        report_path = paper_dir / "report.md"
-        write_json(paper_dir / "method-figures.json", [figure_record(f) for f in method_figures])
-        write_json(
-            paper_dir / "experiment-figures.json",
-            [figure_record(f) for f in report_figures if f.role == "experiment"],
-        )
+            generated = GeneratedReport(self.clients.reporter.abstract_report(paper, metadata, report_figures))
+        attempt = ReportAttempt(paper_dir)
+        attempt.save_drafts(generated)
         payload = {
             "profile_id": profile,
             "profile_name": self.config.profile_name,
@@ -288,14 +269,20 @@ class PaperReportBuilder:
             "report_delivery": ("abstract" if report_quality == "abstract" else
                                 "fact_draft" if generated.used_fallback else "readable"),
             "errors": errors,
-            "evidence": {k: v for k, v in evidence.items() if k != "citations"},
             "generated_at": datetime.now(ZoneInfo(self.config.timezone)).isoformat(),
             "model": self.config.llm.model if self.clients.llm.enabled else "",
             "parsed_pages": len(parsed.page_texts) if parsed else 0,
             "parsed_characters": len(parsed.text.strip()) if parsed else 0,
         }
+        report = attempt.assemble(generated.text, paper=paper, verified=metadata, figures=report_figures,
+                                  tables=generated.tables, parsed=parsed, quality=report_quality,
+                                  errors=errors, payload=payload)
+        task_progress("报告内容已生成，正在保存和渲染…", 88)
+        attempt.save_figures("method", method_figures)
+        attempt.save_figures("experiment", [figure for figure in report_figures if figure.role == "experiment"])
+        report_path = attempt.report_path
         rid = report_path.with_suffix(".html").relative_to(self.output_root).as_posix()
-        save_report_files(paper_dir, report, paper, payload, rid, catalog_root=self.output_root)
+        attempt.save(report, paper, payload, rid, catalog_root=self.output_root)
         if checkpoint:
             if generated.used_fallback:
                 checkpoint.publish(resumable=False, fact_draft=True)

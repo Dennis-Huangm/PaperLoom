@@ -31,12 +31,13 @@ class ModelPresets:
         return self._settings().get("model_presets", [])
 
     @staticmethod
-    def _env_names(preset_id: str) -> tuple[str, str]:
+    def env_names(preset_id: str) -> tuple[str, str]:
+        """The .env names that hold a preset's own API key and address."""
         prefix = f"PAPERLOOM_MODEL_{preset_id.upper()}"
         return f"{prefix}_API_KEY", f"{prefix}_BASE_URL"
 
     def _values(self, entry: dict[str, str]) -> tuple[str, str, str]:
-        key_env, url_env = self._env_names(entry["id"])
+        key_env, url_env = self.env_names(entry["id"])
         if key_env not in os.environ or url_env not in os.environ:
             raise ValueError("此配置的凭据缺失，请重新填写后另存，或恢复包含 .env 的备份。")
         return entry["model"], os.environ[key_env], os.environ[url_env]
@@ -47,7 +48,7 @@ class ModelPresets:
         result = []
         matches = []
         for entry in settings.get("model_presets", []):
-            available = all(name in os.environ for name in self._env_names(entry["id"]))
+            available = all(name in os.environ for name in self.env_names(entry["id"]))
             item = {**entry, "available": available, "active": False}
             result.append(item)
             if available and self._values(entry) == current:
@@ -89,7 +90,7 @@ class ModelPresets:
                 self._validated_name(entry["name"], model, entries, active_id)
                 entry.update(changes["llm"])
                 changes.update(model_presets=entries, active_model_preset_id=active_id)
-                key_env, url_env = self._env_names(active_id)
+                key_env, url_env = self.env_names(active_id)
                 updates.update({key_env: key, url_env: url})
             for env_name, value in ((config.api_key_env, key), (config.base_url_env, url)):
                 if env_name in updates:
@@ -104,7 +105,7 @@ class ModelPresets:
             model, key, url = values
             name = self._validated_name(name, model, entries)
             preset_id = uuid.uuid4().hex
-            key_env, url_env = self._env_names(preset_id)
+            key_env, url_env = self.env_names(preset_id)
             # Persist empty values too: an official endpoint or keyless local model
             # must never inherit the credentials of the previously active service.
             update_dotenv(self.env_path, {key_env: key, url_env: url})
@@ -181,4 +182,4 @@ class ModelPresets:
             if isinstance(llm_settings, dict) and llm_settings.get("figure_model_preset_id") == preset_id:
                 changes["llm"] = {"figure_model_preset_id": ""}
             save_config_settings(self.config_path, changes)
-            update_dotenv(self.env_path, {}, set(self._env_names(preset_id)))
+            update_dotenv(self.env_path, {}, set(self.env_names(preset_id)))

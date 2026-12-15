@@ -127,7 +127,6 @@ class PDFConfig:
     # With PyMuPDF, use Docling only for suspected scans / packed table cells.
     use_docling_if_available: bool = True
     max_pages: int = 60
-    figure_dpi: int = 160
 
 
 @dataclass(slots=True)
@@ -141,11 +140,6 @@ class DeliveryConfig:
     password_env: str = "SMTP_PASSWORD"
     from_address: str = ""
     to_addresses: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class JobsConfig:
-    max_parallel: int = 3
 
 
 @dataclass(slots=True)
@@ -234,7 +228,6 @@ class AppConfig:
     metadata: MetadataConfig = field(default_factory=MetadataConfig)
     pdf: PDFConfig = field(default_factory=PDFConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
-    jobs: JobsConfig = field(default_factory=JobsConfig)
     weekly: WeeklyConfig = field(default_factory=WeeklyConfig)
     version_tracking: VersionTrackingConfig = field(default_factory=VersionTrackingConfig)
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
@@ -242,11 +235,12 @@ class AppConfig:
     network: NetworkConfig = field(default_factory=NetworkConfig)
 
 
-# Settings of removed features (Zotero, Obsidian, mobile report publishing) that
-# older config files, research-direction profiles and saved task snapshots may
-# still contain: whole top-level keys, and fields inside surviving sections.
-_RETIRED_KEYS = ("zotero", "obsidian", "mobile_reports_host")
+# Retired settings that older config files, research-direction profiles and saved
+# task snapshots may still contain: removed features (Zotero, Obsidian, mobile report
+# publishing), the former job-queue limit and the figure DPI that crops no longer use.
+_RETIRED_KEYS = ("zotero", "obsidian", "mobile_reports_host", "jobs")
 _RETIRED_FIELDS: dict[str, frozenset[str]] = {
+    "pdf": frozenset({"figure_dpi"}),
     "version_tracking": frozenset({"include_zotero"}),
     "version_sync": frozenset({"zotero", "obsidian"}),
 }
@@ -373,7 +367,6 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
         metadata=_section(MetadataConfig, data, "metadata"),
         pdf=_section(PDFConfig, data, "pdf"),
         delivery=_section(DeliveryConfig, data, "delivery"),
-        jobs=_section(JobsConfig, data, "jobs"),
         weekly=_section(WeeklyConfig, data, "weekly"),
         version_tracking=_section(VersionTrackingConfig, data, "version_tracking"),
         version_sync=_section(VersionSyncConfig, data, "version_sync"),

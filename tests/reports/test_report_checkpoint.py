@@ -20,6 +20,7 @@ from paperloom.runtime.jobs.manager import JobManager
 from fastapi.testclient import TestClient
 from paperloom.web import create_app
 from paperloom.runtime.jobs.task_runtime import task_checkpoint_data, task_warning
+from tests.model_fakes import MockModel
 
 
 def paper():
@@ -36,8 +37,7 @@ def setup(tmp_path):
         "# Checkpoint Paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nEvidence\n\n"
         "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
     )
-    llm = SimpleNamespace(enabled=True, chat=Mock(return_value=valid_report),
-                          client=SimpleNamespace(base_url="https://fixture.invalid/v1"))
+    llm = MockModel(chat=Mock(return_value=valid_report))
     clients = SimpleNamespace(
         llm=llm, reporter=ReportGenerator(llm, config.llm), alphaxiv=None,
         verifier=SimpleNamespace(verify=Mock(return_value=VerifiedMetadata(title=paper().title))),
@@ -219,7 +219,7 @@ def test_incompatible_processing_inputs_are_not_reused(tmp_path, monkeypatch, ch
     if change == "model":
         config.llm.model = "different-model"
     elif change == "endpoint":
-        clients.llm.client.base_url = "https://other.invalid/v1"
+        clients.llm.identity = "another endpoint"
     elif change == "temperature":
         config.llm.temperature = .8
     elif change == "chunks":
@@ -325,8 +325,8 @@ def test_final_artifact_write_failure_remains_resumable(tmp_path, monkeypatch, f
     config, clients = setup(tmp_path)
     checkpoint = ReportCheckpoint(config.output_dir, config, paper())
     import paperloom.reports.report_publication as publication
-    import paperloom.reports.report_builder as report_builder
-    module = publication if filename == "metadata.json" else report_builder
+    import paperloom.reports.report_attempt as report_attempt
+    module = publication if filename == "metadata.json" else report_attempt
     original = module.write_json
     def fail(path, value):
         if path.name == filename:
@@ -360,7 +360,8 @@ def chat(*args):
  calls += 1
  if calls == 2: os._exit(77)
  return "saved evidence"
-llm = SimpleNamespace(enabled=True, chat=chat, client=None)
+from tests.model_fakes import MockModel
+llm = MockModel(chat=chat)
 with bind_report_checkpoint(cp):
  ReportGenerator(llm, config.llm).generate(p, VerifiedMetadata(), ParsedPaper("A" * 9000, ["A" * 9000]), [])
 '''
@@ -368,7 +369,6 @@ with bind_report_checkpoint(cp):
     assert result.returncode == 77, result.stderr.decode(errors="replace")
     config, clients = setup(tmp_path)
     config.output_dir = str(tmp_path)
-    clients.llm.client = None
     restored = ReportCheckpoint(tmp_path, config, paper(), {"id": (tmp_path / "identifier").read_text()})
     generate(clients, restored, clients.parser.parse.return_value)
     assert clients.llm.chat.call_count == 3
@@ -572,3 +572,27 @@ def test_invalid_complete_rewrite_delivers_fact_draft_not_full_or_abstract(tmp_p
         assert meta.with_name('report-fact-draft.md').is_file()
     finally:
         stop(manager)
+
+
+def test_work_recorded_before_the_upgrade_is_reused_after_settings_were_retired_and_pinned(tmp_path):
+    from dataclasses import asdict, replace
+    from paperloom.reports.report_checkpoint import fingerprint
+    from paperloom.utils import read_json, write_json
+
+    config, clients, checkpoint, parsed = prepared(tmp_path)
+    snapshot = read_json(checkpoint.root / "parsed.json")
+    write_json(checkpoint.root / "parsed.json", {**snapshot, "config": {**snapshot["config"], "figure_dpi": 160}})
+    restored = ReportCheckpoint(config.output_dir, config, paper(), {"id": checkpoint.root.name})
+    assert restored.restore_parsed(tmp_path / "restored") is not None
+    # An identity written before connections were pinned hashed the variable names.
+    legacy = asdict(config.llm)
+    for name in ("request_timeout_seconds", "short_request_timeout_seconds", "analysis_workers", "scoring_workers",
+                 "report_output_limit", "shard_mode", "context_window_tokens", "figure_model_preset_id"):
+        legacy.pop(name)
+    old = fingerprint([legacy, "", restored.source])
+    write_json(restored.root / "model.json", {"identity": old})
+    warnings = []
+    pinned = replace(config.llm, api_key_env="PAPERLOOM_MODEL_ABC_API_KEY", base_url_env="PAPERLOOM_MODEL_ABC_BASE_URL")
+    with bind_task_hooks(TaskHooks(lambda *a: None, lambda c, m: warnings.append(c), lambda: False)):
+        restored.configure_model(pinned, SimpleNamespace(client=None))
+    assert restored.model_identity == old and not warnings

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from paperloom.config import AppConfig
 from paperloom.runtime.jobs.job_requests import capture_request
 from paperloom.papers.library import PaperLibraryStore
-from paperloom.runtime.jobs.task_runtime import task_checkpoint_data, task_progress, task_warning
+from paperloom.runtime.jobs.task_runtime import supports_task_checkpoints, task_checkpoint_data, task_progress, task_warning
 from paperloom.utils import read_json, write_json
 from paperloom.web import create_app
 from paperloom.runtime.jobs.manager import JobManager
@@ -79,7 +79,7 @@ def test_queued_report_uses_the_previewed_endpoint_even_after_normalization(tmp_
     monkeypatch.setenv(config.llm.base_url_env, "https://relay.example/v1/")
     assert run() is True
     monkeypatch.setenv(config.llm.base_url_env, "https://different.example/v1")
-    with pytest.raises(ValueError, match="排队期间"):
+    with pytest.raises(ValueError, match="提交后模型连接已变化"):
         run()
     monkeypatch.delenv(config.llm.api_key_env, raising=False)
     monkeypatch.delenv(config.llm.base_url_env)
@@ -640,7 +640,95 @@ def test_report_retry_tracks_the_effective_figure_connection(tmp_path, monkeypat
                             lambda pipeline, *a, **kw: pipeline.clients.llm.enabled)
         assert run()
         monkeypatch.delenv('PAPERLOOM_MODEL_ALIAS_API_KEY')
-        with pytest.raises(ValueError, match='排队期间'):
+        with pytest.raises(ValueError, match='提交后模型连接已变化'):
             run()
+    finally:
+        stop(manager)
+
+
+def test_report_work_folders_live_only_while_a_task_can_resume_them(tmp_path, monkeypatch):
+    work_root = tmp_path / ".jobs" / "report-work"
+
+    def folder(name):
+        path = work_root / (name * 32)
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "paper.pdf").write_bytes(b"%PDF-1.7")
+        return path
+
+    attempts = []
+
+    class Builder:
+        def __init__(self, config, root): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def build_arxiv_id(self, arxiv_id, **options):
+            attempts.append(options.get("resume"))
+            if arxiv_id == "2407.05600" and len(attempts) > 1:
+                return tmp_path / "result.html"
+            name = "a" if arxiv_id == "2407.05600" else "c"
+            folder(name)
+            task_checkpoint_data("report_work", {"id": name * 32})
+            raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr("paperloom.reports.report_builder.PaperReportBuilder", Builder)
+    orphan = folder("b")  # Left behind by an earlier nested workflow.
+    manager = JobManager(tmp_path)
+    try:
+        assert not orphan.exists()
+        first = manager.submit_request("report", request(tmp_path, arxiv_id="2407.05600"), identity="first")
+        other = manager.submit_request("report", request(tmp_path, arxiv_id="2407.05601"), identity="other")
+        assert wait_job(manager, first).status == wait_job(manager, other).status == "failed"
+        assert (work_root / ("a" * 32)).is_dir() and (work_root / ("c" * 32)).is_dir()
+        retry = manager.retry(first.id, "alpha")
+        assert wait_job(manager, retry).status == "succeeded"
+        assert attempts[-1] == {"id": "a" * 32}
+        assert not (work_root / ("a" * 32)).exists()
+        manager.delete_finished(other.id, "alpha")
+        assert not (work_root / ("c" * 32)).exists()
+    finally:
+        stop(manager)
+
+
+def test_only_resumable_task_kinds_offer_checkpoints(tmp_path):
+    seen = {}
+    manager = JobManager(tmp_path)
+    try:
+        for kind in ("report", "direction-overview", "version-batch", "digest"):
+            job = manager.submit(kind, kind, lambda kind=kind: seen.__setitem__(kind, supports_task_checkpoints()))
+            wait_job(manager, job)
+    finally:
+        stop(manager)
+    assert seen == {"report": True, "direction-overview": True, "version-batch": False, "digest": False}
+
+
+def test_a_task_kind_is_one_operation_the_queue_runs_recovers_and_classifies(tmp_path, monkeypatch):
+    from paperloom.runtime.jobs import job_requests, manager as queue
+
+    runs, attached = [], []
+
+    def run(config, root, output_root, params, checkpoint):
+        runs.append((dict(params), dict(checkpoint)))
+        task_checkpoint_data("cursor", {"at": len(runs)})
+        task_checkpoint_data("unrelated", {"kept": False})
+        if len(runs) == 1:
+            task_warning("Fixture source", "unreachable")
+        return None
+
+    operation = job_requests.Operation(
+        run, lambda params: f"fixture note {sorted(params)}", checkpoint_keys=frozenset({"cursor"}),
+        retry_parameters={"notify": False}, failure_component="Fixture source", recorded_connection=False,
+        after_retry=lambda root, request, job_id: attached.append(job_id))
+    monkeypatch.setitem(job_requests.OPERATIONS, "fixture", operation)
+    monkeypatch.setitem(queue.JOB_LABELS, "fixture", "Fixture task")
+    manager = JobManager(tmp_path)
+    try:
+        first = wait_job(manager, manager.submit_request("fixture", request(tmp_path, "fixture", notify=True),
+                                                         identity="fixture"))
+        assert first.status == "failed" and first.detail == "任务失败：unreachable"
+        assert first.recoverable and first.recovery_note == "fixture note ['notify']"
+        assert manager.checkpoints[first.id] == {"cursor": {"at": 1}}
+        retry = wait_job(manager, manager.retry(first.id, "alpha"))
+        assert retry.status == "succeeded" and attached == [retry.id]
+        assert runs[1] == ({"notify": False}, {"cursor": {"at": 1}})
     finally:
         stop(manager)

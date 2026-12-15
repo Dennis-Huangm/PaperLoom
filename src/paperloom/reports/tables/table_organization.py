@@ -4,8 +4,8 @@ from dataclasses import replace
 import json
 import re
 
-from ..report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError, current_report_checkpoint
-from ...runtime.model_access.llm import ModelRequest, ReportOutputError
+from ..report_checkpoint import TABLE_ORGANIZATION_STAGE, CheckpointWriteError
+from ...runtime.model_access.llm import IncompleteAnswer, ModelRequest
 from ...runtime.jobs.task_runtime import task_warning
 from ...runtime.model_access.model_budget import ModelBudgetExceeded
 from .report_tables import ReportTables, SourceTable, TableRow, TableVariant, apply_source_resolutions
@@ -261,7 +261,7 @@ def _table_source_pages(parsed, inventory, extracted_numbers):
     return result
 
 
-def organize_tables(notes, inventory, parsed, chat, *, skip_if_unique: bool = False):
+def organize_tables(notes, inventory, parsed, gateway, *, skip_if_unique: bool = False):
     """One best-effort writing call; malformed output never blocks a report.
 
     Only structural references are checked. Semantic duplicate decisions belong
@@ -286,49 +286,34 @@ def organize_tables(notes, inventory, parsed, chat, *, skip_if_unique: bool = Fa
             'source_pages': _table_source_pages(parsed, inventory, extracted_numbers),
         }
         prompt = PROMPT + json.dumps(material, ensure_ascii=False) + PROMPT_TAIL
-        if hasattr(chat, "complete"):
-            def _valid_plan(raw_text: str) -> bool:
-                try:
-                    _assemble(extract_json_object(raw_text), extractions, inventory)
-                    return True
-                except (ValueError, KeyError, TypeError):
-                    return False
+        def _valid_plan(raw_text: str) -> bool:
+            try:
+                _assemble(extract_json_object(raw_text), extractions, inventory)
+                return True
+            except (ValueError, KeyError, TypeError):
+                return False
 
-            response = chat.complete(
-                ModelRequest(
-                    role="table_org",
-                    system=SYSTEM,
-                    user=prompt,
-                    json_mode=True,
-                    retry_on_error=False,
-                    stage=TABLE_ORGANIZATION_STAGE,
-                    cache_key=TABLE_ORGANIZATION_STAGE,
-                    accept=_valid_plan,
-                )
+        response = gateway.complete(
+            ModelRequest(
+                role="table_org",
+                system=SYSTEM,
+                user=prompt,
+                json_mode=True,
+                retry_on_error=False,
+                stage=TABLE_ORGANIZATION_STAGE,
+                cache_key=TABLE_ORGANIZATION_STAGE,
+                accept=_valid_plan,
+                validate=extract_json_object,
             )
-            result = _assemble(extract_json_object(response.text), extractions, inventory)
-        else:
-            checkpoint = current_report_checkpoint()
-            inputs = [SYSTEM, prompt]
-            cached = checkpoint.get(TABLE_ORGANIZATION_STAGE, inputs) if checkpoint else None
-            result = None
-            if cached is not None:
-                try:
-                    result = _assemble(extract_json_object(cached), extractions, inventory)
-                except (ValueError, KeyError, TypeError):
-                    pass  # Older checkpoints may hold a parsed but unusable table plan.
-            if result is None:
-                raw = chat(TABLE_ORGANIZATION_STAGE, SYSTEM, prompt)
-                result = _assemble(extract_json_object(raw), extractions, inventory)
-                if checkpoint:
-                    checkpoint.put(TABLE_ORGANIZATION_STAGE, inputs, raw)
+        )
+        result = _assemble(extract_json_object(response.text), extractions, inventory)
         result = replace(result, organization=({**result.organization[0], 'notes': notes},))
     except (CheckpointWriteError, ModelBudgetExceeded):
         raise
     except Exception as exc:
         if isinstance(exc, OSError) and not isinstance(exc, (TimeoutError, ConnectionError)):
             raise
-        if isinstance(exc, ReportOutputError):
+        if isinstance(exc, IncompleteAnswer):
             detail = str(exc)
         elif isinstance(exc, json.JSONDecodeError):
             detail = "模型未返回完整有效的 JSON"
