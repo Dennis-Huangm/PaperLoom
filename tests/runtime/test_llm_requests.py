@@ -42,6 +42,15 @@ def completion(request=None):
     })
 
 
+def report_completion(request):
+    """A complete report for the writer, whose prompt alone ends with this section; else ``completion``."""
+    messages = json.loads(request.content)["messages"]
+    if any("成文前的最后要求" in str(message.get("content")) for message in messages):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=b"".join(stream_events(parts=(VALID_REPORT,))))
+    return completion(request)
+
+
 @pytest.fixture
 def offline_llm(monkeypatch):
     requests, sleeps, clients = [], [], []
@@ -257,7 +266,7 @@ def test_gateway_timeout_retries_report_over_stream_with_same_limit(offline_llm,
         if replies == 1:
             return httpx.Response(524)
         if replies > 2:
-            return completion(request)
+            return report_completion(request)
         assert json.loads(request.content).get("stream") is True
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events(finish)))
     config = AppConfig(output_dir=str(tmp_path))
@@ -471,7 +480,7 @@ def test_report_limit_preserved_when_service_requires_completion_token_parameter
         if "max_tokens" in json.loads(request.content):
             return httpx.Response(400, json={"error": {"param": "max_tokens", "code": "unsupported_parameter",
                                   "message": "Use max_completion_tokens instead."}})
-        return completion(request)
+        return report_completion(request)
     config = LLMConfig(report_output_limit=8192)
     llm, requests, _ = offline_llm(respond, config)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
@@ -520,7 +529,7 @@ def test_daily_scoring_detects_429_even_when_gateway_retry_recovers(offline_llm)
 
 
 def test_report_records_stage_attempt_and_elapsed_without_prompt_or_credentials(offline_llm, tmp_path):
-    llm, requests, _ = offline_llm(completion)
+    llm, requests, _ = offline_llm(report_completion)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     config = AppConfig(output_dir=str(tmp_path / "run"))
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)

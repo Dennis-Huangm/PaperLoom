@@ -22,7 +22,8 @@ def test_primary_front_matter_and_wrapped_resource_survive_lossy_chunk_notes():
     parsed = ParsedPaper(front, [front], total_pages=1)
     ReportGenerator(MockModel(chat=chat), LLMConfig()).generate(
         paper, VerifiedMetadata(), parsed, None)
-    assert len(prompts) == 2
+    # The writer's answer lacks the core sections, so the same prompt is sent once more.
+    assert len(prompts) == 3 and prompts[1] == prompts[2]
     synthesis = prompts[1][1]
     assert front.strip() in synthesis
     assert "- arXiv 类别：cs.LG" in synthesis

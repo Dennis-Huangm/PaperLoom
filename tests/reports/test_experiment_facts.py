@@ -70,7 +70,7 @@ def test_extract_once_keeps_reference_separate_and_freezes_original_matrix():
     figures = [FigureCue(1, 'method', 'Setup'), FigureCue(3, 'experiment', 'Scores'),
                FigureCue(6, 'experiment', 'Analysis')]
     result = synthesis.write_report(dossier, paper, parsed=parsed, figure_cues=figures)
-    assert calls == ['extraction', 'writing']
+    assert calls == ['extraction', 'writing', 'writing']  # An incomplete answer is asked for once more.
     assert result.used_fallback and '【条件】第一轮' in result.draft
     assert '[[表格:table-1' in result.draft
     assert ':::实验图组 3\n:::' in result.draft and ':::实验图组 6\n:::' in result.draft

@@ -223,6 +223,46 @@ def test_rewrite_failure_or_severe_truncation_falls_back_to_fact_draft(tmp_path:
     assert not (checkpoint.root / f"{REWRITE_STAGE}.json").exists()
 
 
+def _compose_with_rewrites(tmp_path: Path, rewrites: list[str]):
+    """Compose a report whose writer answers with ``rewrites`` in turn."""
+    asked: list[str] = []
+    warnings: list[tuple[str, str]] = []
+
+    def chat(system: str, user: str, **kwargs) -> str:
+        if user.startswith("这是论文第"):
+            return "- 核心机制：PCE 与 PPE。\n\n### Table 1: 主结果\n| M | S |\n|---|---|\n| A | 91.2 |\n"
+        if "成文前的最后要求" not in user:
+            return "图 2 展示主结果。"  # The figure reading.
+        asked.append(user)
+        return rewrites[len(asked) - 1]
+
+    config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
+    paper = _sample_paper()
+    exp_fig = FigureCandidate(path=tmp_path / "exp2.png", page=1, caption="Figure 2: Results", role="experiment",
+                              section="Experiments")
+    hooks = TaskHooks(lambda *_: None, lambda stage, msg: warnings.append((stage, msg)), lambda: False)
+    with bind_task_hooks(hooks), bind_report_checkpoint(ReportCheckpoint(config.output_dir, config, paper)):
+        result = ReportGenerator(ScriptedGateway.from_chat(chat), config.llm).compose(
+            paper, VerifiedMetadata(title=paper.title), ParsedPaper("Paper text", ["Paper text"]), [exp_fig])
+    return result, asked, warnings
+
+
+def test_an_incomplete_rewrite_is_written_once_more(tmp_path: Path) -> None:
+    valid = _sample_rewritten_draft()
+    result, asked, warnings = _compose_with_rewrites(tmp_path, [valid.replace("[[表格:table-1|折叠]]", ""), valid])
+    assert len(asked) == 2 and asked[0] == asked[1]
+    assert not result.used_fallback and "[[表格:table-1|折叠]]" in result.draft
+    assert not [message for _, message in warnings if "回退到事实底稿" in message]
+
+
+def test_a_rewrite_incomplete_twice_names_what_it_missed(tmp_path: Path) -> None:
+    broken = _sample_rewritten_draft().replace("[[表格:table-1|折叠]]", "").replace(":::实验图组 2\n:::", "")
+    result, asked, warnings = _compose_with_rewrites(tmp_path, [broken, broken])
+    assert len(asked) == 2 and result.used_fallback
+    message = next(message for _, message in warnings if "回退到事实底稿" in message)
+    assert "缺少表格位置：table-1" in message and "缺少实验图组：2" in message
+
+
 def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_path: Path) -> None:
     assert report_text_stage(REWRITE_STAGE) is True
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")

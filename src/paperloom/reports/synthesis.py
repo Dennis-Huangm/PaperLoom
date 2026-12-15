@@ -46,6 +46,9 @@ REPORT_SECTION_ORDER = (
 )
 
 REWRITE_TEMPERATURE = 0.35
+# A second writer answer, when the first fails the structure check; unusable answers are
+# never cached, so the second is a fresh one.
+REWRITE_ATTEMPTS = 2
 # Appended to an incomplete-answer message from report extraction or writing.
 RESUME_HINT = "可从任务页继续全文分析。"
 _CORE_SECTIONS = ("研究问题与背景", "核心方法", "实验设置", "关键结果", "局限性")
@@ -228,6 +231,53 @@ def _writing_material(fact_text, catalogue, parsed, front_supplement, context, e
     return writer_fact, frozen_tables_block, excerpts
 
 
+def rewrite_problems(
+    fact_draft: str,
+    rewritten: str,
+    *,
+    tables: ReportTables | None = None,
+    figure_cues: Sequence[FigureCue] = (),
+) -> list[str]:
+    """What makes a Stage 2 output empty, severely truncated, or structurally broken."""
+    if not isinstance(rewritten, str) or not rewritten.strip():
+        return ["为空"]
+    cleaned = _structural_text(rewritten)
+    fact_clean = _structural_text(fact_draft)
+    dossier_mode = is_fact_dossier(fact_clean)
+    fact_h2 = {h.strip() for h in re.findall(r"(?m)^##[ \t]+([^\n]+)", fact_clean)}
+    rewritten_h2 = {h.strip() for h in re.findall(r"(?m)^##[ \t]+([^\n]+)", cleaned)}
+    problems = []
+    if dossier_mode:
+        required = _CORE_SECTIONS
+        short = len(fact_draft.strip()) >= 1200 and len(rewritten.strip()) < 200
+    else:
+        if fact_h2 and not rewritten_h2:
+            problems.append("没有二级标题")
+        required = [heading for heading in _CORE_SECTIONS if heading in fact_h2]
+        short = len(fact_draft.strip()) >= 600 and len(rewritten.strip()) < len(fact_draft.strip()) * 0.30
+    missing_sections = [heading for heading in required if heading not in rewritten_h2]
+    if missing_sections:
+        problems.append("缺少核心章节：" + "、".join(missing_sections))
+    if short:
+        problems.append(f"篇幅过短（{len(rewritten.strip())} 字，底稿 {len(fact_draft.strip())} 字）")
+
+    expected_tables = {m[1] for m in TABLE_SLOT.finditer(fact_clean)}
+    if dossier_mode and tables is not None:
+        expected_tables.update(t.id for t in tables.tables)
+    missing_tables = expected_tables - {m[1] for m in TABLE_SLOT.finditer(cleaned)}
+    if missing_tables:
+        ordered = sorted(missing_tables, key=lambda table_id: (len(table_id), table_id))
+        problems.append("缺少表格位置：" + "、".join(ordered))
+
+    expected_figures = _extract_figure_ids(fact_clean)
+    if dossier_mode:
+        expected_figures.update(cue.number for cue in figure_cues if cue.is_numbered_experiment)
+    missing_figures = expected_figures - _extract_figure_ids(cleaned)
+    if missing_figures:
+        problems.append("缺少实验图组：" + "、".join(map(str, sorted(missing_figures))))
+    return problems
+
+
 def accept_rewritten_draft(
     fact_draft: str,
     rewritten: str,
@@ -236,43 +286,7 @@ def accept_rewritten_draft(
     figure_cues: Sequence[FigureCue] = (),
 ) -> bool:
     """Reject empty, severely truncated, or structurally broken Stage 2 outputs."""
-    if not isinstance(rewritten, str) or not rewritten.strip():
-        return False
-    cleaned = _structural_text(rewritten)
-    fact_clean = _structural_text(fact_draft)
-    dossier_mode = is_fact_dossier(fact_clean)
-    fact_h2 = {h.strip() for h in re.findall(r"(?m)^##[ \t]+([^\n]+)", fact_clean)}
-    rewritten_h2 = {h.strip() for h in re.findall(r"(?m)^##[ \t]+([^\n]+)", cleaned)}
-    if dossier_mode:
-        if not set(_CORE_SECTIONS).issubset(rewritten_h2):
-            return False
-        if len(fact_draft.strip()) >= 1200 and len(rewritten.strip()) < 200:
-            return False
-    else:
-        if fact_h2 and not rewritten_h2:
-            return False
-        required = {heading for heading in _CORE_SECTIONS if heading in fact_h2}
-        if not required.issubset(rewritten_h2):
-            return False
-        if len(fact_draft.strip()) >= 600 and len(rewritten.strip()) < len(fact_draft.strip()) * 0.30:
-            return False
-
-    expected_tables = {m[1] for m in TABLE_SLOT.finditer(fact_clean)}
-    if dossier_mode and tables is not None:
-        expected_tables.update(t.id for t in tables.tables)
-    if expected_tables:
-        rewritten_tables = {m[1] for m in TABLE_SLOT.finditer(cleaned)}
-        if not expected_tables.issubset(rewritten_tables):
-            return False
-
-    expected_figures = _extract_figure_ids(fact_clean)
-    if dossier_mode:
-        expected_figures.update(cue.number for cue in figure_cues if cue.is_numbered_experiment)
-    if expected_figures:
-        rewritten_figures = _extract_figure_ids(cleaned)
-        if not expected_figures.issubset(rewritten_figures):
-            return False
-    return True
+    return not rewrite_problems(fact_draft, rewritten, tables=tables, figure_cues=figure_cues)
 
 
 @dataclass(frozen=True, slots=True)
@@ -704,28 +718,32 @@ class ReportSynthesis:
             fact_text, text, tables=catalogue, figure_cues=figure_cues
         )
         task_progress("紧凑事实底稿已就绪，正在一次性撰写精读报告…", 82)
-        response = self.gateway.complete(
-            ModelRequest(
-                role="writing",
-                system=REWRITE_SYSTEM,
-                user=prompt,
-                temperature=REWRITE_TEMPERATURE,
-                stage=REWRITE_STAGE,
-                label="精读改写",
-                resume_hint=RESUME_HINT,
-                cache_key=REWRITE_STAGE,
-                cache_salt=tuple(aliases.values()),
-                accept=validator,
-            )
+        request = ModelRequest(
+            role="writing",
+            system=REWRITE_SYSTEM,
+            user=prompt,
+            temperature=REWRITE_TEMPERATURE,
+            stage=REWRITE_STAGE,
+            label="精读改写",
+            resume_hint=RESUME_HINT,
+            cache_key=REWRITE_STAGE,
+            cache_salt=tuple(aliases.values()),
+            accept=validator,
         )
-        written = _without_leading_plan(response.text, f"# {paper.title}")
-        if aliases:
-            written = restore_ids(written, aliases)
-        written, dropped = filter_writer_ids(written, evidence_material)
+        for attempt in range(REWRITE_ATTEMPTS):
+            response = self.gateway.complete(request)
+            written = _without_leading_plan(response.text, f"# {paper.title}")
+            if aliases:
+                written = restore_ids(written, aliases)
+            written, dropped = filter_writer_ids(written, evidence_material)
+            problems = rewrite_problems(fact_text, written, tables=catalogue, figure_cues=figure_cues)
+            if not problems or attempt + 1 == REWRITE_ATTEMPTS:
+                break
+            # A model occasionally ends a long answer early or drops a slot; another answer rarely does.
+            task_progress(f"精读改写结果不完整（{'；'.join(problems)}），正在重写一次…", 84)
         if dropped:
             task_warning('精读改写', f'已略去 {dropped} 处未在写作材料中提供的出处标记，保留正文。')
-        accepted = validator(written)
-        if accepted:
+        if not problems:
             if has_ids and not ID_TOKEN.search(written):
                 task_warning('精读改写', '写作结果未保留可用的正文证据 ID；原表出处仍独立处理。')
             for warning in scope_warnings(written, figure_cues, catalogue, context):
@@ -745,4 +763,4 @@ class ReportSynthesis:
                 used_fallback=False,
                 accepted=False,
             )
-        return fallback("改写结果不完整或丢失核心章节。")
+        return fallback(f"改写 {REWRITE_ATTEMPTS} 次的结果都不完整（最后一次{'；'.join(problems)}）。")

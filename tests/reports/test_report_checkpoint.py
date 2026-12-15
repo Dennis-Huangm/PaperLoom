@@ -553,7 +553,8 @@ def test_generated_report_republishes_saved_figure_and_exact_source(tmp_path):
 
 def test_invalid_complete_rewrite_delivers_fact_draft_not_full_or_abstract(tmp_path, monkeypatch):
     config, clients = setup(tmp_path)
-    clients.llm.chat.side_effect = ['chunk evidence'] * 3 + ['# Incomplete structure']
+    # The writer is asked once more after an incomplete answer.
+    clients.llm.chat.side_effect = ['chunk evidence'] * 3 + ['# Incomplete structure'] * 2
     monkeypatch.setattr('paperloom.reports.report_builder.PaperResolver.resolve', lambda *a, **k: paper())
     root = Path(config.output_dir)
     manager = JobManager(root)

@@ -612,7 +612,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   In particular a truncated final writing call, or one still cut off after its
   continuations, stops full-report synthesis. The builder may publish a separately labelled abstract report and
   keeps the completed analysis checkpoints for “继续全文分析”. A normal writing
-  response that fails structural validation can instead publish the fact dossier.
+  response that fails structural validation (`rewrite_problems`: missing core sections,
+  table slots or experiment figure groups, or far too short) is written once more
+  (`REWRITE_ATTEMPTS`); only a second failure publishes the fact dossier, and its warning
+  names what the last answer missed.
   Retry linkage, profile guards and no automatic replay remain unchanged. The
   first history page retains these unresolved fallback tasks. Metadata and HTML
   figure discovery still run.

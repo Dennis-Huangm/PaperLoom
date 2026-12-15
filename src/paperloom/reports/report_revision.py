@@ -18,7 +18,7 @@ from ..runtime.model_access.llm import ProviderError
 from ..sources.arxiv_html import complete_raster
 from ..sources.pdf_documents import open_document
 from ..sources.pdf_pipeline import extract_report_figures
-from .synthesis import accept_rewritten_draft
+from .synthesis import rewrite_problems
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
 from .report_attempt import ReportAttempt, figure_record, verified_metadata
 from .report_figures import experiment_block, figure_cues, figure_number
@@ -83,8 +83,9 @@ def _rewrite_from_draft(attempt, paper, payload, clients):
     task_progress("正在基于已保存底稿进行精读改写…", 45)
     rewritten = clients.reporter.rewrite_for_readability(
         fact_draft, paper, tables=catalogue, figures=figures, metadata=verified_metadata(payload), parsed=parsed)
-    if not accept_rewritten_draft(fact_draft, rewritten, tables=catalogue, figure_cues=figure_cues(figures)):
-        raise ValueError("精读改写结果不完整，未发布修订副本；原报告保持不变。")
+    problems = rewrite_problems(fact_draft, rewritten, tables=catalogue, figure_cues=figure_cues(figures))
+    if problems:
+        raise ValueError(f"精读改写结果不完整（{'；'.join(problems)}），未发布修订副本；原报告保持不变。")
     attempt.save_rewrite(fact_draft, normalize_report_title(rewritten, paper.title))
     payload["report_delivery"] = "readable"
     return _republish(attempt, paper, payload, parsed)
