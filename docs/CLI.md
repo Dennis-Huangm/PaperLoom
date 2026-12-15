@@ -69,7 +69,7 @@ paperloom --config config.yaml gui
 <a id="linux-server"></a>
 ## Linux 服务器部署
 
-以下示例使用普通用户，项目目录为 `~/PaperLoom`。安装脚本只为项目安装 Python 依赖。Ubuntu 22.04 的系统 Python 3.10 用来引导 uv，项目的 Python 3.12 保存在 `.python/`。已有 3.11 或更新版本时可指定 `PYTHON=python3.12 bash setup.sh`。安装需要访问 Python 包源，下载独立解释器还需要访问 GitHub。
+以下示例使用普通用户，项目目录为 `~/PaperLoom`。安装脚本只为项目安装 Python 依赖。Ubuntu 22.04 的系统 Python 3.10 用来引导 uv，项目的 Python 3.12 保存在 `.python/`。已有 3.11 或更新版本时可指定 `PYTHON=python3.12 bash setup.sh`。安装需要访问 Python 包源，下载独立解释器还需要访问 GitHub。PyMuPDF 版本由 `requirements/linux-constraints.txt` 锁定，旧报告修订时出处定位依赖它读出的页文本，升级前请先确认。
 
 ```bash
 sudo apt-get update

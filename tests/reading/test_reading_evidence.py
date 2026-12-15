@@ -1,7 +1,7 @@
 """Evidence returned through the same tools used by the reading model."""
 from types import SimpleNamespace as NS
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 from paperloom.discovery.arxiv_client import ArxivClient

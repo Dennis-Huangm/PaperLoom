@@ -488,7 +488,7 @@ class ReadingService:
             raw = base64.b64decode(picture.split(',', 1)[1], validate=True)
             if len(raw) > 5 * 1024 * 1024:
                 raise ValueError('单张图片不能超过 5 MiB')
-            import fitz
+            import pymupdf as fitz
             try:
                 pixmap = fitz.Pixmap(raw)
                 if pixmap.width * pixmap.height > 20000000:

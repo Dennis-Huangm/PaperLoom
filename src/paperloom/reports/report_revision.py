@@ -8,8 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
-import fitz
 import httpx
+import pymupdf as fitz
 
 from ..papers.models import Paper, ParsedPaper
 from ..papers.paper_data import base_id, requested_version
@@ -28,6 +28,7 @@ from .report_store import catalog_lock, explicit_report
 
 
 def _source_text(folder, page_limit=None):
+    """Page texts read from the saved PDF now, by the installed PyMuPDF."""
     pdf = folder / "paper.pdf"
     if not pdf.is_file():
         return None
@@ -40,6 +41,19 @@ def _source_text(folder, page_limit=None):
         task_warning("本地 PDF", f"无法恢复原文页文本（{type(exc).__name__}）。")
         return None
     return ParsedPaper("\n\n".join(pages), pages, total_pages=total)
+
+
+def _bound_source(attempt, page_limit):
+    """The page texts this copy's citations are located in.
+
+    Attempts saved before page texts were kept read their PDF again; when the
+    installed PyMuPDF reads it differently, the copy's citations move to that text.
+    """
+    parsed = attempt.page_texts()
+    if parsed is None and (parsed := _source_text(attempt.folder, page_limit)) is not None:
+        if left := attempt.rebind(parsed):
+            task_warning("原文出处", f"PDF 文本与生成报告时的读取结果不同，{left} 条出处无法重新定位，修订版中已省略。")
+    return parsed
 
 
 def _republish(attempt, paper, payload, parsed):
@@ -58,12 +72,13 @@ def _republish(attempt, paper, payload, parsed):
 
 
 def _rewrite_from_draft(attempt, paper, payload, clients):
+    # Locate the sources first: it may rename the IDs the fact draft and tables name.
+    parsed = _bound_source(attempt, payload.get("parsed_pages"))
     fact_draft, catalogue = attempt.fact_draft(), attempt.tables()
     if fact_draft is None or catalogue is None:
         raise ValueError("这份历史报告没有完整的底稿和表格快照，无法执行精读改写。")
     figures = attempt.figures()
     task_progress("正在基于已保存底稿进行精读改写…", 45)
-    parsed = _source_text(attempt.folder, payload.get("parsed_pages"))
     rewritten = clients.reporter.rewrite_for_readability(
         fact_draft, paper, tables=catalogue, figures=figures, metadata=verified_metadata(payload), parsed=parsed)
     if not accept_rewritten_draft(fact_draft, rewritten, tables=catalogue, figure_cues=figure_cues(figures)):
@@ -258,7 +273,7 @@ def revise_report(output_root, config, clients, arxiv_id, report_id, stage, revi
                                     reviewed_material(root, paper).get("figures", {}))
             _retain_used_citations(attempt, report, payload)
         elif stage == "publish":
-            report = _republish(attempt, paper, payload, _source_text(folder, payload.get("parsed_pages")))
+            report = _republish(attempt, paper, payload, _bound_source(attempt, payload.get("parsed_pages")))
         elif stage == "rewrite":
             checkpoint = (ReportCheckpoint(root, config, paper, resume, revision=True)
                           if supports_task_checkpoints() else None)

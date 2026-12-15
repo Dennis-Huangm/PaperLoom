@@ -82,7 +82,7 @@ def test_source_page_display_preserves_visuals_once_per_page(tmp_path, monkeypat
     from paperloom.reports.report_publication import present_source_pages
     from paperloom.reports.render import markdown_with_math
     from bs4 import BeautifulSoup
-    import fitz
+    import pymupdf as fitz
     class PDF:
         def __enter__(self): return self
         def __exit__(self, *args): pass

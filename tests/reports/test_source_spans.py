@@ -60,6 +60,41 @@ def test_ids_are_deterministic_page_bound_and_invalidated_by_changed_text():
     assert set(spans).isdisjoint(source_spans(ParsedPaper('', ['title ' * 100, SOURCE + ' changed', ''])))
 
 
+def test_located_quotes_move_to_the_page_text_another_extraction_reads():
+    from paperloom.sources.source_spans import exact_span, page_text_digest, relocate_citations
+    # Two PyMuPDF versions differed only in spacing and compatibility forms (e.g. "\ufb01").
+    old = ParsedPaper('', ['Front matter', 'Ablation:  removing the memory module reduces accuracy by 7 points.\n'
+                           'Limitations: the \ufb01xed budget excludes scanned inputs.'])
+    new = ParsedPaper('', ['Front matter', 'Ablation: removing the memory\nmodule reduces accuracy by 7 points.\n'
+                           'Limitations: the fixed budget excludes scanned inputs.'])
+    citations = [{'source_id': key, 'page': span['page'], 'start': span['start'], 'end': span['end'],
+                  'quote': ' '.join(span['quote'].split())} for key, span in source_spans(old).items()]
+    moved = relocate_citations(citations, new)
+    assert set(moved) == {citation['source_id'] for citation in citations}
+    digest = page_text_digest(new.page_texts)
+    for span in moved.values():
+        assert span['source_id'].startswith(f'Q1-{digest[:24]}-2-')
+        assert exact_span(span['source_id'], new) == span
+    report, evidence = attach_citations(f'记忆模块有效。[[证据ID:{span["source_id"]}]]', new,
+                                        pdf_available=True, full_report=True)
+    assert evidence['validated_citations'] == 1 and report == '记忆模块有效。[1](paper.pdf#page=2)'
+
+
+def test_relocation_stays_on_the_cited_page_and_prefers_the_nearest_repeat():
+    from paperloom.sources.source_spans import relocate_citations
+    sentence = 'The baseline accuracy is reported in every table.'
+    new = ParsedPaper('', ['Only the first page carries this sentence here.',
+                           f'{sentence}\nFiller text between the two repeats.\n{sentence}'])
+    second = new.page_texts[1].rindex(sentence)
+    moved = relocate_citations([
+        {'source_id': 'near', 'page': 2, 'start': second + 3, 'quote': sentence},
+        {'source_id': 'other-page', 'page': 2, 'start': 0, 'quote': 'Only the first page carries this sentence here.'},
+        {'source_id': 'gone', 'page': 2, 'start': 0, 'quote': 'A sentence this reading never produced at all.'},
+        {'source_id': 'no-page', 'page': 9, 'start': 0, 'quote': sentence},
+    ], new)
+    assert set(moved) == {'near'} and moved['near']['start'] == second
+
+
 def test_id_attaches_source_without_judging_claim_values():
     parsed = ParsedPaper(SOURCE, [SOURCE])
     key = next(iter(source_spans(parsed)))
@@ -176,12 +211,14 @@ def test_page_only_source_changes_invalidate_checkpoint_prompts(tmp_path):
 
 
 def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
-    import fitz
+    import pymupdf as fitz
     from paperloom.config import AppConfig, PDFConfig
     from paperloom.sources.pdf_pipeline import PDFParser
     from paperloom.reports.report_builder import PaperReportBuilder
     from paperloom.utils import read_json
     from paperloom.reports.comparison import ComparisonService
+    from paperloom.reports.report_attempt import ReportAttempt
+    from paperloom.sources.source_spans import page_text_digest
     source = tmp_path / 'source.pdf'
     with fitz.open() as pdf:
         pdf.new_page().insert_text((50, 50), 'GPT-4o mini MSE 8526 on the vector editing benchmark.', fontsize=9)
@@ -209,6 +246,10 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
         evidence = read_json(result.report_path.with_name('evidence.json'))
         assert evidence['citations'][0]['source_id'].startswith('Q1-')
         assert evidence['source_spans']['cited'] == 1
+        # The page texts the citations were located in are kept with the report.
+        kept = ReportAttempt(result.report_path.parent).page_texts()
+        assert page_text_digest(kept.page_texts) == evidence['citations'][0]['text_sha256']
+        assert kept.total_pages == 1 and '8526' in kept.page_texts[0]
     snapshot = ComparisonService(config, tmp_path, clients=SimpleNamespace(llm=None)).prepare(['2506.15903v1', '2502.19453v1'])
     for entry in snapshot['sources']:
         quotes = [q for q in entry['evidence'] if q['kind'] == 'quote']

@@ -187,7 +187,7 @@ def test_literals_images_html_safety_and_duplicate_heading_navigation():
 def test_pipeline_automatically_renders_model_lists_and_stops_on_structure_loss(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
-    import fitz
+    import pymupdf as fitz
     from paperloom.config import AppConfig, PDFConfig
     from paperloom.papers.models import Paper, VerifiedMetadata
     from paperloom.sources.pdf_pipeline import PDFParser

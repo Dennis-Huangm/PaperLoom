@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import fitz
+import pymupdf as fitz
 
 from paperloom.config import PDFConfig
 from paperloom.papers.models import FigureCandidate

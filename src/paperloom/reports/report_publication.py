@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-import fitz
+import pymupdf as fitz
 
 from ..papers.models import FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
 from ..papers.paper_data import versioned

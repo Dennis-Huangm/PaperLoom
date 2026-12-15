@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import fitz
+import pymupdf as fitz
 
 from paperloom.config import PDFConfig, AppConfig
 from paperloom.reports.report_citations import attach_citations

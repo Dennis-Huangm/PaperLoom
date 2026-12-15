@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 from paperloom.reports.comparison import ComparisonService

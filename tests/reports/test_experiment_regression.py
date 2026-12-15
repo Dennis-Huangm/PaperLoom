@@ -40,7 +40,7 @@ def test_fresh_recording_round_trip_and_pdf_pin(tmp_path):
     import hashlib
     import re
 
-    import fitz
+    import pymupdf as fitz
 
     script = Path(__file__).resolve().parents[2] / 'scripts/maintenance/experiment_regression.py'
     module = runpy.run_path(str(script))

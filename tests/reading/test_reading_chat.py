@@ -376,7 +376,7 @@ def test_polling_while_streaming_never_races_windows_file_replace(config_path, m
 
 
 def test_agent_reads_pdf_and_persists_verified_evidence(config_path, monkeypatch):
-    import fitz
+    import pymupdf as fitz
     import json
     from types import SimpleNamespace as NS
     from openai.resources.chat.completions import Completions
@@ -438,7 +438,7 @@ def test_agent_reads_pdf_and_persists_verified_evidence(config_path, monkeypatch
 
 @pytest.mark.parametrize('quote', ['Paired images and text share a space.', 'A made-up quote that is not in the PDF.'])
 def test_repeated_citation_attempts_finish_with_existing_evidence(config_path, monkeypatch, quote):
-    import fitz
+    import pymupdf as fitz
     import json
     from types import SimpleNamespace as NS
     from openai.resources.chat.completions import Completions
@@ -662,7 +662,7 @@ def test_complete_snapshot_without_version_cannot_bypass_report_gate(config_path
 
 
 def test_image_page_reference_and_image_followup(config_path, monkeypatch):
-    import fitz
+    import pymupdf as fitz
     import json
     import base64
     from types import SimpleNamespace as NS
@@ -707,7 +707,7 @@ def test_visual_question_keeps_rendered_pdf_pixels_until_final_answer(config_pat
     import json
     from types import SimpleNamespace as NS
 
-    import fitz
+    import pymupdf as fitz
     from openai.resources.chat.completions import Completions
 
     monkeypatch.setenv('LLM_API_KEY', 'fixture')

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from paperloom.config import AppConfig
-from paperloom.papers.models import FigureCandidate, VerifiedMetadata
+from paperloom.papers.models import FigureCandidate, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report_figures import experiment_block
 from paperloom.reports.report_revision import revise_report
 from paperloom.utils import read_json, write_json
@@ -94,6 +94,151 @@ def test_republish_uses_no_model_and_retains_source_page_links(saved):
     write_json(saved/'tables.json', ReportTables(()).to_dict())
     text = revise(saved, 'publish').read_text(encoding='utf-8')
     assert text.count('旧解读3') == 1 and '[查看原文第 3 页](https://arxiv.org/pdf/1312.6114v11#page=3)' in text
+
+
+PAGES = ['Front matter of the paper.',
+         'Ablation: removing the memory module reduces accuracy by 7 points.',
+         'Limitations: the method needs a fixed budget and fails on scanned inputs.']
+
+
+def _current_reading(folder):
+    """Save a PDF and return its page texts as the installed PyMuPDF reads them."""
+    import pymupdf as fitz
+    from paperloom.reports import report_revision
+    with fitz.open() as doc:
+        for text in PAGES:
+            doc.new_page().insert_text((50, 50), text)
+        doc.save(folder / 'paper.pdf')
+    return report_revision._source_text(folder).page_texts
+
+
+def _issued_for(folder, reading, pages, *, draft='report-draft.md'):
+    """Save the attempt as before page texts were kept: its source IDs name ``reading``."""
+    from paperloom.reports.report_citations import attach_citations
+    from paperloom.reports.tables import ReportTables
+    from paperloom.sources.source_spans import source_spans
+    keys = {span['page']: key for key, span in source_spans(ParsedPaper('', reading)).items()}
+    prose = '# Paper\n\n## 关键结果\n\n' + '\n\n'.join(f'第 {n} 页的结论。[[证据ID:{keys[n]}]]' for n in pages)
+    (folder / draft).write_text(prose, encoding='utf-8')
+    write_json(folder / 'tables.json', ReportTables(()).to_dict())
+    write_json(folder / 'evidence.json', attach_citations(prose, ParsedPaper('', reading), pdf_available=True,
+                                                          full_report=True)[1])
+    write_json(folder / 'metadata.json', dict(read_json(folder / 'metadata.json'), parsed_pages=len(reading)))
+    return keys
+
+
+def _cited_pages(report):
+    """Pages of the numbered source links (figure blocks link their pages without a number)."""
+    import re
+    return re.findall(r'\[\d+\]\(paper\.pdf#page=(\d+)', report.read_text(encoding='utf-8'))
+
+
+def test_republish_moves_citations_issued_for_another_pymupdf_reading(saved, monkeypatch):
+    from paperloom.reports.report_attempt import ReportAttempt
+    from paperloom.sources.source_spans import page_text_digest
+    current = _current_reading(saved)
+    older = [page.replace(' ', '  ', 1) for page in current]  # e.g. an older version kept a second space
+    keys = _issued_for(saved, older, (2, 3))
+    original = (saved / 'report-draft.md').read_text(encoding='utf-8')
+    warnings = []
+    monkeypatch.setattr('paperloom.reports.report_revision.task_warning', lambda *args: warnings.append(args))
+    revised = revise(saved, 'publish')
+    assert _cited_pages(revised) == ['2', '3'] and not warnings
+    digest = page_text_digest(current)[:24]
+    evidence = read_json(revised.with_name('evidence.json'))
+    assert evidence['validated_citations'] == 2 and evidence['rejected_citations'] == 0
+    assert all(c['source_id'].startswith(f'Q1-{digest}-') for c in evidence['citations'])
+    copy = ReportAttempt(revised.parent)
+    assert copy.page_texts().page_texts == current
+    assert keys[2] not in copy.draft() and f'Q1-{digest}-2-' in copy.draft()
+    assert (saved / 'report-draft.md').read_text(encoding='utf-8') == original
+    assert not (saved / 'page-texts.json').exists()
+
+
+def test_republish_warns_about_citations_the_current_reading_cannot_locate(saved, monkeypatch):
+    current = _current_reading(saved)
+    older = current[:2] + [current[2].replace('scanned inputs', 'scanned or handwritten inputs')]
+    _issued_for(saved, older, (2, 3))
+    warnings = []
+    monkeypatch.setattr('paperloom.reports.report_revision.task_warning', lambda *args: warnings.append(args))
+    assert _cited_pages(revise(saved, 'publish')) == ['2']
+    assert warnings == [('原文出处', 'PDF 文本与生成报告时的读取结果不同，1 条出处无法重新定位，修订版中已省略。')]
+
+
+def test_republish_binds_to_the_saved_page_texts_without_reading_the_pdf(saved, monkeypatch):
+    from paperloom.reports.report_attempt import ReportAttempt
+    older = [page.replace(' ', '  ', 1) for page in _current_reading(saved)]
+    keys = _issued_for(saved, older, (2,))
+    ReportAttempt(saved).save_page_texts(ParsedPaper('', older, total_pages=3))
+    monkeypatch.setattr('paperloom.reports.report_revision._source_text',
+                        lambda *args, **kwargs: pytest.fail('read the PDF again'))
+    revised = revise(saved, 'publish')
+    assert [c['source_id'] for c in read_json(revised.with_name('evidence.json'))['citations']] == [keys[2]]
+    assert ReportAttempt(revised.parent).page_texts().page_texts == older
+
+
+def test_rewrite_hands_the_writer_ids_for_the_current_reading(saved):
+    import re
+    from paperloom.reports.report import ReportGenerator
+    from paperloom.sources.source_spans import page_text_digest
+    current = _current_reading(saved)
+    keys = _issued_for(saved, [page.replace(' ', '  ', 1) for page in current], (2,), draft='report-fact-draft.md')
+    digest = page_text_digest(current)[:24]
+
+    def chat(system, user, **kwargs):
+        assert keys[2] not in user
+        token = re.search(rf'\[\[证据ID:Q1-{digest}-2-\d+-\d+\]\]', user)[0]
+        return '# Paper\n\n## 核心方法\n加入记忆模块。\n\n## 关键结果\n去掉记忆后准确率下降。' + token
+
+    revised = revise(saved, 'rewrite', SimpleNamespace(reporter=ReportGenerator(MockModel(chat=chat), AppConfig().llm)))
+    assert _cited_pages(revised) == ['2']
+
+
+def test_rebind_rewrites_every_saved_material_that_names_a_moved_id(tmp_path):
+    import json
+    from paperloom.reports.report_attempt import ReportAttempt
+    from paperloom.reports.report_citations import attach_citations
+    from paperloom.reports.tables import ReportTables
+    from paperloom.sources.source_spans import page_text_digest, source_spans
+    older = ParsedPaper('', ['Ablation:  removing the memory module reduces accuracy by 7 points.'])
+    current = ParsedPaper('', ['Ablation: removing the memory module reduces accuracy by 7 points.'])
+    key = next(iter(source_spans(older)))
+    current_key = next(iter(source_spans(current)))  # e.g. issued by an earlier revision
+    catalogue = ReportTables((), organization=({'notes': [f'消融结果 [[{key}]]']},)).to_dict()
+    named = {'report-draft.md': f'结论。[[证据ID:{key}]] 另一处。[[证据ID:{current_key}]]',
+             'report-fact-draft.md': f'事实。[[证据ID:{key}]]',
+             'tables.json': json.dumps(catalogue, ensure_ascii=False)}
+    for name, text in named.items():
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    write_json(tmp_path / 'evidence.json',
+               attach_citations(named['report-draft.md'], older, pdf_available=True, full_report=True)[1])
+    attempt = ReportAttempt(tmp_path)
+    assert attempt.rebind(current) == 0
+    moved = f'Q1-{page_text_digest(current.page_texts)[:24]}-1-'
+    rebound = {name: (tmp_path / name).read_text(encoding='utf-8') for name in named}
+    assert all(key not in text and moved in text for text in rebound.values())
+    assert current_key in rebound['report-draft.md']
+    # The sealed catalogue is sealed again, so it still loads.
+    assert moved in attempt.tables().organization[0]['notes'][0]
+    assert attempt.rebind(current) == 0
+    assert rebound == {name: (tmp_path / name).read_text(encoding='utf-8') for name in named}
+
+
+def test_rebind_never_reseals_a_changed_table_catalogue(tmp_path):
+    import json
+    from paperloom.reports.report_attempt import ReportAttempt
+    from paperloom.reports.report_citations import attach_citations
+    from paperloom.reports.tables import ReportTables
+    from paperloom.sources.source_spans import source_spans
+    older = ParsedPaper('', ['Ablation:  removing the memory module reduces accuracy by 7 points.'])
+    key = next(iter(source_spans(older)))
+    catalogue = ReportTables((), organization=({'notes': [f'[[{key}]]']},)).to_dict()
+    catalogue['organization'][0]['notes'].append('edited after it was sealed')
+    (tmp_path / 'tables.json').write_text(json.dumps(catalogue), encoding='utf-8')
+    write_json(tmp_path / 'evidence.json',
+               attach_citations(f'[[证据ID:{key}]]', older, pdf_available=True, full_report=True)[1])
+    with pytest.raises(ValueError, match='changed table catalogue'):
+        ReportAttempt(tmp_path).rebind(ParsedPaper('', ['Ablation: removing the memory module reduces accuracy by 7 points.']))
 
 
 def test_cancel_at_revision_commit_preserves_only_original(saved):
@@ -328,7 +473,7 @@ def test_retry_failed_revision_applies_updated_output_limit(tmp_path, monkeypatc
 
 
 def test_local_rewrite_can_cite_saved_pdf_and_upgrades_only_the_copy(saved):
-    import fitz
+    import pymupdf as fitz
     import re
     from paperloom.reports.report import ReportGenerator
     from paperloom.reports.tables import ReportTables
@@ -359,7 +504,7 @@ def test_local_rewrite_can_cite_saved_pdf_and_upgrades_only_the_copy(saved):
 
 def test_interrupted_local_revision_reuses_completed_steps(saved, monkeypatch):
     stage = "rewrite"
-    import fitz
+    import pymupdf as fitz
     from paperloom.reports import report_revision
     from paperloom.reports.report import ReportGenerator
     from paperloom.reports.tables import ReportTables

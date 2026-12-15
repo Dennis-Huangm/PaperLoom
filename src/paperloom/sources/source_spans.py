@@ -19,6 +19,8 @@ SPAN_VERSION = 1
 ID_TOKEN = re.compile(r"\[\[证据ID:((?:(?!\[\[)[^\n])*?)\]\]")
 QUOTE_TOKEN = re.compile(r"\[\[证据:((?:(?!\[\[证据(?:ID)?:).)*?)\]\]", re.S)
 EXACT_ID = re.compile(r"Q1-([a-f0-9]{24})-(\d{1,6})-(\d{1,10})-(\d{1,10})")
+# Any fixed (S1) or exact (Q1) source ID; group 1 is the page-text digest it was issued for.
+SOURCE_ID = re.compile(r"[SQ]1-([a-f0-9]{24})-\d{1,6}-\d{1,10}-\d{1,10}")
 
 
 def normalize_grouped_source_ids(text: str) -> str:
@@ -94,6 +96,50 @@ def exact_span(key: str, parsed: ParsedPaper | None, *, digest: str | None = Non
             'quote': quote, 'text_sha256': digest}
 
 
+def _normalized_index(text: str) -> tuple[str, list[int]]:
+    """``text`` without whitespace and NFKC per character, with each kept character's offset."""
+    chars, offsets = [], []
+    for offset, char in enumerate(text):
+        for normalized in unicodedata.normalize('NFKC', char):
+            if not normalized.isspace():
+                chars.append(normalized)
+                offsets.append(offset)
+    return ''.join(chars), offsets
+
+
+def relocate_citations(citations: Sequence[dict], parsed: ParsedPaper) -> dict[str, dict]:
+    """Find located citations again in page texts that another PDF extraction produced.
+
+    A saved quote must reappear verbatim on its own page, apart from whitespace and
+    NFKC compatibility forms; of several occurrences the one nearest its old offset
+    wins. Returns the exact range in ``parsed`` for each source ID that moved.
+    """
+    digest = page_text_digest(parsed.page_texts)
+    indexes: dict[int, tuple[str, list[int]]] = {}
+    moved = {}
+    for citation in citations:
+        key, page, quote = citation.get('source_id'), citation.get('page'), citation.get('quote')
+        if not (isinstance(key, str) and isinstance(quote, str) and type(page) is int
+                and 1 <= page <= len(parsed.page_texts)):
+            continue
+        needle = _normalized_index(quote)[0]
+        if page not in indexes:
+            indexes[page] = _normalized_index(parsed.page_texts[page - 1])
+        text, offsets = indexes[page]
+        old = citation['start'] if type(citation.get('start')) is int else 0
+        best = None
+        position = text.find(needle) if needle else -1
+        while position >= 0:
+            start, end = offsets[position], offsets[position + len(needle) - 1] + 1
+            if best is None or abs(start - old) < abs(best[0] - old):
+                best = start, end
+            position = text.find(needle, position + 1)
+        span = best and exact_span(f'Q1-{digest[:24]}-{page}-{best[0]}-{best[1]}', parsed, digest=digest)
+        if span:
+            moved[key] = span
+    return moved
+
+
 def ground_note_quotes(notes: list[str], parsed: ParsedPaper, spans: dict[str, dict]) -> tuple[list[str], dict[str, dict], dict]:
     """Replace only uniquely located, continuous legacy quotes with exact IDs.
 
@@ -102,15 +148,7 @@ def ground_note_quotes(notes: list[str], parsed: ParsedPaper, spans: dict[str, d
     Unresolved quotation markers are omitted without modifying their claims.
     """
     digest = page_text_digest(parsed.page_texts)
-    index = []
-    for page in parsed.page_texts:
-        chars, offsets = [], []
-        for offset, char in enumerate(page):
-            for normalized in unicodedata.normalize('NFKC', char):
-                if not normalized.isspace():
-                    chars.append(normalized)
-                    offsets.append(offset)
-        index.append((''.join(chars), offsets))
+    index = [_normalized_index(page) for page in parsed.page_texts]
     bank = dict(spans)
     stats = {'quotes_seen': 0, 'quotes_grounded': 0, 'quotes_unresolved': 0}
     cache = {}

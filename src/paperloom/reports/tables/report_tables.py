@@ -30,6 +30,14 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def _sealed_payload(data):
+    """A saved catalogue without its seal, refused unless the seal still matches."""
+    payload = {k: v for k, v in data.items() if k != 'sha256'}
+    if data.get('sha256') != _digest(payload):
+        raise ValueError('Invalid or changed table catalogue')
+    return payload
+
+
 def _table_context(paragraphs):
     """Retain table notes; extraction analysis belongs to synthesis prose.
 
@@ -374,11 +382,20 @@ class ReportTables:
                 payload[field] = list(records)
         return {**payload, 'sha256': _digest(payload)}
 
+    @staticmethod
+    def rename_source_ids(data: dict, rename) -> dict:
+        """A saved catalogue with ``rename`` applied to its JSON text, sealed again.
+
+        Only an intact catalogue is renamed, and its version and fields stay as saved.
+        """
+        payload = json.loads(rename(json.dumps(_sealed_payload(data), ensure_ascii=False)))
+        return {**payload, 'sha256': _digest(payload)}
+
     @classmethod
     def from_dict(cls, data):
-        payload = {k: v for k, v in data.items() if k != 'sha256'}
-        if data.get('version') not in {1, 2, 3, 4} or data.get('sha256') != _digest(payload):
+        if data.get('version') not in {1, 2, 3, 4}:
             raise ValueError('Invalid or changed table catalogue')
+        _sealed_payload(data)
         tables = []
         for table in data['tables']:
             if table['id'] != f"table-{table['number']}":

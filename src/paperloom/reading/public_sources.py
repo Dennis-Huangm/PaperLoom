@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from ..papers.paper_data import base_id, requested_version
 
 from bs4 import BeautifulSoup
-import fitz
+import pymupdf as fitz
 import httpx
 
 

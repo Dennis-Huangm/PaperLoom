@@ -15,7 +15,7 @@ from paperloom.utils import read_json, write_json
 
 
 def test_report_artifact_keeps_all_experiment_images_beyond_eight(tmp_path: Path) -> None:
-    import fitz
+    import pymupdf as fitz
 
     pdf = tmp_path / "input.pdf"
     with fitz.open() as doc:

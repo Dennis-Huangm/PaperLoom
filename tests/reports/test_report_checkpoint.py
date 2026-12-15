@@ -511,7 +511,7 @@ def test_selected_figure_recovery_checks_asset_and_source(tmp_path):
 
 
 def test_generated_report_republishes_saved_figure_and_exact_source(tmp_path):
-    import fitz
+    import pymupdf as fitz
     from paperloom.reports.report_revision import revise_report
     from paperloom.reports.report_publication import GeneratedReport
     from paperloom.reports.tables import ReportTables

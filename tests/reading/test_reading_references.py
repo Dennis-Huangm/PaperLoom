@@ -210,7 +210,7 @@ def test_chat_without_papers_then_add_paper_and_retry_original_scope(config_path
 
 
 def test_tools_route_only_to_selected_papers_and_distinguish_citations(config_path):
-    import fitz
+    import pymupdf as fitz
     from types import SimpleNamespace as NS
     from paperloom.reading.reading_sources import ReferencedSources
     from paperloom.reading.reading_references import ReadingReferences

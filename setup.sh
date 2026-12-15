@@ -28,9 +28,9 @@ if [[ ! -x "$envdir/bin/python" ]]; then
 fi
 if [[ -x .bootstrap/bin/uv ]]; then
     export UV_CONCURRENT_BUILDS=1 UV_CONCURRENT_INSTALLS=1 UV_CONCURRENT_DOWNLOADS=2
-    .bootstrap/bin/uv pip install --python "$envdir/bin/python" --no-cache -e '.[gui]'
+    .bootstrap/bin/uv pip install --python "$envdir/bin/python" --no-cache -c requirements/linux-constraints.txt -e '.[gui]'
 else
-    "$envdir/bin/python" -m pip install --no-cache-dir -e '.[gui]'
+    "$envdir/bin/python" -m pip install --no-cache-dir -c requirements/linux-constraints.txt -e '.[gui]'
 fi
 [[ -e config.yaml ]] || cp config.example.yaml config.yaml
 [[ -e .env ]] || cp .env.example .env

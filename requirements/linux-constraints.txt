@@ -1,0 +1,4 @@
+# Constraints for setup.sh on Linux. Constraints only: install the project with the desired extras.
+# PyMuPDF's text extraction underlies report citation IDs. Reports saved before their page
+# texts were kept read the PDF again when revised, so change this version deliberately.
+PyMuPDF==1.28.2

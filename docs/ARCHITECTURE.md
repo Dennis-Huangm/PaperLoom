@@ -72,10 +72,16 @@ DailyPipeline and feature orchestrators
   full text is unavailable it returns `abstract_report`. `ReportGenerator.generate`
   lays a report out without a folder, so its citation markers stay unresolved.
 - `reports/report_attempt.py` owns one attempt folder: report.md/html, metadata.json,
-  the drafts and frozen tables, the figure inventories and evidence.json. Fresh
-  reports and revisions publish through `ReportAttempt.assemble` (run warnings,
-  layout, tables, citations, evidence summary) and `save`; comparisons read located
-  evidence through it. `prose_from_draft` is the one cleanup of a writer draft.
+  the drafts and frozen tables, the figure inventories, evidence.json and
+  page-texts.json. Fresh reports and revisions publish through
+  `ReportAttempt.assemble` (run warnings, layout, tables, citations, evidence
+  summary, and the page texts the citations were located in) and `save`;
+  comparisons read located evidence through it. `prose_from_draft` is the one
+  cleanup of a writer draft. Revisions that bind citations use the saved page
+  texts. Attempts saved before page texts were kept read paper.pdf again; when the
+  installed PyMuPDF reads different text, `rebind` finds each located citation
+  by its saved quote on its page and renames the IDs in the drafts and the sealed
+  table catalogue, and the revision warns how many could not be located.
 - In `reports/tables/`, `table_markdown.py` reads numbered matrices from notes.
   `report_tables.py` freezes their headers, conditions, cells and footnotes.
   `table_organization.py` optionally organizes repeated extractions in one model
@@ -383,7 +389,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   (500 raw characters, 100 overlap, at least 20 non-whitespace characters).
   `[[证据ID:ID]]` identifies the span format version, a 24-hex prefix of the
   whole page-text SHA-256, page and character offsets. IDs resolve only against
-  the current page-text snapshot; they anchor repeated text to a known page.
+  the page-text snapshot they were issued for, which each attempt keeps; they
+  anchor repeated text to a known page. Another PyMuPDF version can read the same
+  PDF with different whitespace, so Linux installs pin it in
+  `requirements/linux-constraints.txt`.
   Legacy free-text quotes still require a unique page. Accepted ID citations
   store offsets and the full text digest; new comparison snapshots carry these
   fields forward. Neither mechanism validates semantic entailment.

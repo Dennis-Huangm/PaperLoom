@@ -1,15 +1,17 @@
 """One saved report attempt: the files in its folder and how a written draft is published into it.
 
 An attempt folder holds report.md/html and metadata.json, the generated drafts and frozen
-tables, the figure inventories and the located evidence. This module owns their names and
-formats; the builder, revisions and comparisons read and write them through it. The
-catalog in report_store finds attempts by their metadata.
+tables, the figure inventories, the located evidence and the page texts it was located in.
+This module owns their names and formats; the builder, revisions and comparisons read and
+write them through it. The catalog in report_store finds attempts by their metadata.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from ..papers.models import Author, FigureCandidate, Paper, ParsedPaper, VerifiedMetadata
+from ..sources.source_spans import SOURCE_ID, page_text_digest, relocate_citations
 from ..utils import atomic_write_text, read_json, write_json
 from .report_publication import GeneratedReport, ReportPublisher, save_report_files
 from .tables import ReportTables
@@ -20,6 +22,9 @@ _TABLES = "tables.json"
 _DRAFT = "report-draft.md"
 _FACT_DRAFT = "report-fact-draft.md"
 _EVIDENCE = "evidence.json"
+_PAGE_TEXTS = "page-texts.json"
+# The saved materials that name source IDs; they move together when IDs change.
+_CITING = (_DRAFT, _FACT_DRAFT, _TABLES)
 
 
 def figure_record(figure):
@@ -112,7 +117,56 @@ class ReportAttempt:
             return {}
         return data if isinstance(data, dict) else {}
 
+    def page_texts(self) -> ParsedPaper | None:
+        """The page texts the citations were located in.
+
+        None for attempts saved before page texts were kept: those must read paper.pdf
+        again, and another PyMuPDF version may read it differently (see ``rebind``).
+        """
+        try:
+            data = read_json(self.folder / _PAGE_TEXTS, {})
+        except (OSError, ValueError):
+            return None
+        pages = data.get("pages") if isinstance(data, dict) else None
+        if (not isinstance(pages, list) or not all(isinstance(page, str) for page in pages)
+                or page_text_digest(pages) != data.get("text_sha256")):
+            return None
+        total = data.get("total_pages")
+        return ParsedPaper("\n\n".join(pages), pages, total_pages=total if type(total) is int else None)
+
     # Writing
+
+    def rebind(self, parsed: ParsedPaper) -> int:
+        """Move source IDs issued for other page texts onto ``parsed``.
+
+        An ID names a digest of the page texts it was issued for, so text read again
+        under another PyMuPDF version invalidates it. Each located citation is found
+        again by its saved quote, and the drafts and tables are rewritten to the new
+        IDs. Returns how many located citations could not be found.
+        """
+        digest = page_text_digest(parsed.page_texts)[:24]
+        texts = {name: path.read_text(encoding="utf-8")
+                 for name in _CITING if (path := self.folder / name).is_file()}
+        stale = {match[1] for text in texts.values() for match in SOURCE_ID.finditer(text)} - {digest}
+        located = [citation for citation in self.evidence().get("citations") or [] if isinstance(citation, dict)
+                   and (match := SOURCE_ID.fullmatch(str(citation.get("source_id")))) and match[1] in stale]
+        if not (moved := relocate_citations(located, parsed)):
+            return len(located)
+
+        def rename(text: str) -> str:
+            return SOURCE_ID.sub(lambda match: moved[match[0]]["source_id"] if match[0] in moved else match[0], text)
+
+        for name, text in texts.items():
+            if name == _TABLES:  # The catalogue is sealed; renaming must seal it again.
+                write_json(self.folder / name, ReportTables.rename_source_ids(json.loads(text), rename))
+            else:
+                atomic_write_text(self.folder / name, rename(text))
+        return len(located) - len(moved)
+
+    def save_page_texts(self, parsed: ParsedPaper | None) -> None:
+        if parsed is not None and parsed.page_texts:
+            write_json(self.folder / _PAGE_TEXTS, {"text_sha256": page_text_digest(parsed.page_texts),
+                                                    "total_pages": parsed.total_pages, "pages": parsed.page_texts})
 
     def save_drafts(self, generated: GeneratedReport) -> None:
         if generated.tables is not None:
@@ -140,11 +194,13 @@ class ReportAttempt:
                  quality: str | None, errors, payload: dict) -> str:
         """Lay out a written report, place its tables and bind its citations to the PDF.
 
-        Records the located evidence and its summary in ``payload``.
+        Records the located evidence and its summary in ``payload``, and keeps the page
+        texts it was located in so revisions never depend on reading the PDF again.
         """
         publisher = ReportPublisher(paper, verified or VerifiedMetadata(), figures, tables)
         report, evidence = publisher.assemble(with_warnings(prose, errors), parsed, self.folder, quality)
         self.save_evidence(evidence, payload)
+        self.save_page_texts(parsed)
         return report
 
     def save(self, report: str, paper: Paper, payload: dict, report_id: str, *,
