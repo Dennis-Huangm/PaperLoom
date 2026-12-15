@@ -335,12 +335,16 @@ def config_from_snapshot(snapshot: dict[str, Any]) -> AppConfig:
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_PROXY_SECRET = re.compile(r"[A-Za-z0-9_-]{16,128}")
 
 
 @dataclass(frozen=True, slots=True)
 class BrowserAccess:
     public_host: str = ""
     private_socket: bool = False
+    # Sent by the authenticating proxy with every request, so other local programs
+    # cannot reach the loopback listener past it.
+    proxy_secret: str = field(default="", repr=False)
 
     @property
     def public_proxy(self) -> bool:
@@ -367,7 +371,11 @@ def resolve_browser_access() -> BrowserAccess:
     private_socket = os.name == "posix" and requested_socket
     if private_socket and domain:
         raise ValueError("Choose either a private SSH socket or a public HTTPS host")
-    return BrowserAccess(public_host=domain, private_socket=private_socket)
+    secret = os.environ.get("PAPERLOOM_PROXY_SECRET", "").strip() if domain else ""
+    if secret and not _PROXY_SECRET.fullmatch(secret):
+        raise ValueError("PAPERLOOM_PROXY_SECRET 需为 16–128 位字母、数字、- 或 _，"
+                         "可用 python -c \"import secrets; print(secrets.token_urlsafe(32))\" 生成")
+    return BrowserAccess(public_host=domain, private_socket=private_socket, proxy_secret=secret)
 
 
 def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:

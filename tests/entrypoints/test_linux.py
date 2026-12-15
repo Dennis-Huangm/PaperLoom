@@ -177,6 +177,33 @@ def test_authenticated_https_proxy_protects_assets_and_writes(tmp_path, monkeypa
             "Origin": origin, "Sec-Fetch-Site": "cross-site"}).status_code == 403
 
 
+def test_a_proxy_secret_keeps_other_local_programs_out(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "config.yaml"
+    path.write_text("output_dir: run\n", encoding="utf-8")
+    monkeypatch.delenv("PAPERLOOM_PRIVATE_SOCKET", raising=False)
+    monkeypatch.setenv("PAPERLOOM_PUBLIC_HOST", "papers.example.org")
+    monkeypatch.delenv("PAPERLOOM_PROXY_SECRET", raising=False)
+    with caplog.at_level("WARNING"), TestClient(create_app(path)):
+        pass
+    assert "PAPERLOOM_PROXY_SECRET" in caplog.text
+    secret = "s3cret-from-nginx_0123456789"
+    monkeypatch.setenv("PAPERLOOM_PROXY_SECRET", secret)
+    assert secret not in repr(resolve_browser_access())
+    origin = "https://papers.example.org"
+    with TestClient(create_app(path), base_url=origin) as client:
+        # Anything that forges nginx's headers without the secret is refused.
+        client.headers.update({"X-PaperLoom-User": "reader"})
+        assert client.get("/settings").status_code == 403
+        assert client.get("/settings", headers={"X-PaperLoom-Proxy-Secret": secret[:-1] + "x"}).status_code == 403
+        client.headers.update({"X-PaperLoom-Proxy-Secret": secret})
+        assert client.get("/settings").status_code == 200
+        assert client.post("/nonexistent", headers={"Origin": origin}).status_code == 404
+    for invalid in ("short", "has space in the middle!!", "quote\"inside-the-secret"):
+        monkeypatch.setenv("PAPERLOOM_PROXY_SECRET", invalid)
+        with pytest.raises(ValueError, match="PAPERLOOM_PROXY_SECRET"):
+            resolve_browser_access()
+
+
 def test_migrate_windows_paths_preserves_archives_and_preview_is_readonly(tmp_path, monkeypatch):
     mod = _migrate_module()
     migrate, main = mod["migrate"], mod["main"]

@@ -19,7 +19,8 @@ from .network_proxy import PROXY_VARIABLES, apply_proxy
 # Variables in .env that describe this computer: how it reaches the network and how it is
 # deployed. They are never taken from another computer's backup.
 MACHINE_VARIABLES = (*PROXY_VARIABLES, "PAPERLOOM_PUBLIC_HOST", "PAPERLOOM_PRIVATE_SOCKET",
-                     "PAPERLOOM_LOW_MEMORY", "PAPERLOOM_RATE_LIMIT_DIR", "ARXIV_PDF_BACKEND")
+                     "PAPERLOOM_PROXY_SECRET", "PAPERLOOM_LOW_MEMORY", "PAPERLOOM_RATE_LIMIT_DIR",
+                     "ARXIV_PDF_BACKEND")
 
 # The saved low-memory setting, as this process last applied it.
 _low_memory = False

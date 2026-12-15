@@ -118,6 +118,31 @@ def test_reference_creation_is_report_gated_and_drafts_are_not_history(config_pa
         assert client.get('/api/reading/sessions/'+value['id']).json()['references'][0]['report_id'] == b
 
 
+def test_reports_of_deleted_directions_are_never_chosen(config_path):
+    def in_direction(report_id, profile_id):
+        metadata = config_path.parent / 'run' / report_id.replace('report.html', 'metadata.json')
+        payload = json.loads(metadata.read_text(encoding='utf-8'))
+        metadata.write_text(json.dumps({**payload, 'profile_id': profile_id, 'report_quality': 'full'}),
+                            encoding='utf-8')
+
+    kept = report(config_path, '2402.00001')
+    hidden = report(config_path, '2402.00001', version=2)  # The newer revision, in a deleted direction.
+    only_hidden = report(config_path, '2402.00002')
+    for report_id in (hidden, only_hidden):
+        in_direction(report_id, 'gone')
+    deleted = config_path.parent / 'profiles' / 'deleted-profiles'
+    deleted.mkdir(parents=True)
+    (deleted / 'gone.yaml').write_text('id: gone\nname: Gone\n', encoding='utf-8')
+    with TestClient(create_app(config_path)) as client:
+        created = client.post('/api/reading/sessions', json={'arxiv_id': '2402.00001'})
+        assert created.status_code == 200, created.text
+        assert [r['report_id'] for r in created.json()['references']] == [kept]
+        assert client.post('/api/reading/sessions', json={'arxiv_id': '2402.00002'}).status_code == 400
+        assert client.post('/api/reading/sessions', json={'arxiv_id': '2402.00001v2'}).status_code == 400
+        catalog = {r['report_id'] for r in client.get('/api/reading/reports').json()['reports']}
+        assert kept in catalog and not {hidden, only_hidden} & catalog
+
+
 def test_round_scope_is_preserved_and_deleted_report_blocks_retry(config_path, monkeypatch):
     from types import SimpleNamespace as NS
     from openai.resources.chat.completions import Completions

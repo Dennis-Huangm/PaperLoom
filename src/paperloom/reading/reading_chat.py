@@ -10,7 +10,9 @@ import threading
 from urllib.parse import quote, urlsplit
 import uuid
 import base64
+import logging
 import os
+from collections.abc import Collection
 from typing import Callable, NamedTuple
 
 from ..papers.paper_data import base_id, requested_version
@@ -19,7 +21,8 @@ from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
 from ..sources.image_headers import image_size
 from ..utils import read_json
-from .session_storage import discard_progress, display_history, read_session, read_session_history, write_answer_progress, write_session
+from .session_storage import (discard_progress, display_history, read_session, read_session_history, set_aside,
+                              write_answer_progress, write_session)
 from .reading_sources import ReferencedSources
 from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
@@ -31,6 +34,8 @@ from .reading_citations import (
     recover_legacy_evidence,
     prepare_source_text,
 )
+
+log = logging.getLogger(__name__)
 
 
 class _RenderedAnswer(NamedTuple):
@@ -119,40 +124,70 @@ def history_search(row, query):
 
 
 class ReadingService:
-    def __init__(self, root: Path, jobs):
+    def _start_session(self, path: Path):
+        """Resume one saved session at start-up, or set it aside once loading it fails.
+
+        One damaged session must not stop the service: it moves to ``.reading/damaged``.
+        When only the in-flight answer is damaged, that answer is set aside alone and the
+        conversation stays.
+        """
+        try:
+            return self._resume(path)
+        except Exception as exc:  # Whatever a disk error or a manual edit leaves behind.
+            failure = exc
+        if path.with_suffix('.progress').exists() and set_aside(path, failure, answer_only=True):
+            try:
+                return self._resume(path)
+            except Exception as exc:
+                failure = exc
+        set_aside(path, failure)
+
+    def _resume(self, path: Path):
+        """Recover legacy evidence and mark answers that the restart cut as interrupted."""
+        value = read_session(path, {})
+        if not isinstance(value, dict):
+            raise ValueError('会话内容格式无效')
+        messages = value.get('messages', [])
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            raise ValueError('会话消息格式无效')
+        changed = recovered = False
+        user = {}
+        for message in messages:
+            if message.get('role') == 'user':
+                user = message
+            evidence = recover_legacy_evidence(self.root, user, message)
+            if evidence:
+                registry = registered_evidence(message)
+                registry.update({c['id']: c for c in evidence})
+                message['evidence'] = list(registry.values())
+                normalized = prepare_source_text(message['text'], registry)
+                used = set(SOURCE_MARKER.findall(normalized))
+                message['citations'] = [c for cid, c in registry.items() if cid in used]
+                recovered = True
+            if message.get('status') in {'queued', 'running'}:
+                message.update(status='interrupted', detail='服务重启，回答已中断；可重试',
+                               finished_at=message.get('progress_at', value.get('updated_at')))
+                changed = True
+        try:
+            if changed:
+                self.save(value)
+            elif recovered:
+                # Migration must not reorder old chats or change answer text.
+                write_session(path, value)
+        except OSError as exc:
+            # The file itself is intact; the next start tries again.
+            log.error('启动时无法更新阅读会话 %s：%s', path.name, exc)
+
+    def __init__(self, root: Path, jobs, *, hidden_profiles: Callable[[], Collection[str]] = frozenset):
         self.root, self.jobs = root, jobs
-        self.materials = ReadingReferences(root)
+        self.materials = ReadingReferences(root, hidden_profiles)
         self.folder = root / '.reading'
         self.folder.mkdir(exist_ok=True)
         self.lock = threading.RLock()
         self._active: dict[str, _ActiveTurn] = {}
         self.listeners: dict[str, set[Callable[[], None]]] = {}
         for path in self.folder.glob('*.json'):
-            value = read_session(path, {})
-            changed = False
-            recovered = False
-            user = {}
-            for message in value.get('messages', []):
-                if message.get('role') == 'user':
-                    user = message
-                evidence = recover_legacy_evidence(root, user, message)
-                if evidence:
-                    registry = registered_evidence(message)
-                    registry.update({c['id']: c for c in evidence})
-                    message['evidence'] = list(registry.values())
-                    normalized = prepare_source_text(message['text'], registry)
-                    used = set(SOURCE_MARKER.findall(normalized))
-                    message['citations'] = [c for cid, c in registry.items() if cid in used]
-                    recovered = True
-                if message.get('status') in {'queued', 'running'}:
-                    message.update(status='interrupted', detail='服务重启，回答已中断；可重试',
-                                   finished_at=message.get('progress_at', value.get('updated_at')))
-                    changed = True
-            if changed:
-                self.save(value)
-            elif recovered:
-                # Migration must not reorder old chats or change answer text.
-                write_session(path, value)
+            self._start_session(path)
 
     def path(self, sid):
         if not re.fullmatch(r'[a-f0-9]{32}', sid):

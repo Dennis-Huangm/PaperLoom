@@ -280,8 +280,10 @@ def test_another_installations_lease_blocks_writing_until_it_expires(tmp_path, a
     account.files["论文/PaperLoom/lock.json"] = json.dumps({
         "token": "x", "instance": "f" * 32, "device": "laptop",
         "expires_at": (clock() + timedelta(minutes=20)).isoformat()}).encode()
-    with pytest.raises(CloudBackupError, match="laptop"):
+    with pytest.raises(CloudBackupError, match="laptop") as refused:
         _service(config, account, clock).backup()
+    # 04:20 UTC is shown in the configured zone (Asia/Shanghai), whatever the server's zone is.
+    assert "12:20 后重试" in str(refused.value)
     clock.advance(minutes=21)
     (tmp_path / "hk/run/new.json").write_text("{}", encoding="utf-8")
     assert _service(config, account, clock).backup()["snapshot"]

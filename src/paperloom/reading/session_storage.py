@@ -1,12 +1,39 @@
 """Atomic reading sessions with deduplicated report snapshots and durable in-flight answers."""
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import json
+import logging
 
 from ..utils import read_json, write_json
 
 
+log = logging.getLogger(__name__)
+
 _MAX_MERGE_BYTES = 64 * 1024**2
+
+
+def set_aside(path: Path, reason: BaseException, *, answer_only: bool = False) -> bool:
+    """Move a damaged session, or only its in-flight answer, to ``damaged/`` beside it.
+
+    Returns whether anything moved. A file that cannot be moved stays where it is.
+    """
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    folder = path.parent / 'damaged'
+    moved = False
+    for file in [path.with_suffix('.progress')] if answer_only else [path, path.with_suffix('.progress')]:
+        if not file.exists():
+            continue
+        target = folder / f'{file.name}.{stamp}'
+        try:
+            folder.mkdir(exist_ok=True)
+            file.replace(target)
+        except OSError as exc:
+            log.error('阅读会话文件 %s 已损坏（%s），也无法移走：%s', file.name, reason, exc)
+            continue
+        moved = True
+        log.warning('阅读会话文件已损坏，已移到 %s：%s', target, reason)
+    return moved
 
 
 def portable_session_chunks(path, progress_path):

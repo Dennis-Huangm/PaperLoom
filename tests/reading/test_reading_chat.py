@@ -1,4 +1,5 @@
 import base64
+import json
 import time
 from datetime import datetime, timezone
 
@@ -679,6 +680,32 @@ def test_pictures_are_checked_by_their_headers_and_webp_is_accepted(config_path,
         assert wait_answer(client, sid)['messages'][-1]['status'] == 'completed'
     assert any(isinstance(m['content'], list) and any(p['type'] == 'image_url' for p in m['content'])
                for m in seen[-1])
+
+
+def test_damaged_session_files_are_set_aside_and_the_service_starts(config_path, tmp_path):
+    reading = tmp_path / 'run' / '.reading'
+    with TestClient(create_app(config_path)) as client:
+        sid = new_chat(client)['id']
+    # The service stopped while an answer was running: the session names its progress file.
+    session = json.loads((reading / f'{sid}.json').read_text(encoding='utf-8'))
+    (reading / f'{sid}.json').write_text(json.dumps({**session, 'progress_revision': 'r1'}), encoding='utf-8')
+    (reading / f'{sid}.progress').write_text('{"revision": ', encoding='utf-8')
+    (reading / ('0' * 32 + '.json')).write_text('{"messages": [', encoding='utf-8')
+    (reading / ('1' * 32 + '.json')).write_text('[]', encoding='utf-8')
+    # Valid JSON in shapes that only fail while the answers a restart cut are resumed.
+    (reading / ('2' * 32 + '.json')).write_text(
+        json.dumps({'id': '2' * 32, 'messages': [{'role': 'assistant', 'status': []}]}), encoding='utf-8')
+    (reading / ('3' * 32 + '.json')).write_text(
+        json.dumps({'messages': [{'role': 'assistant', 'status': 'running', 'id': 'm'}]}), encoding='utf-8')
+    (reading / ('4' * 32 + '.json')).mkdir()
+    with TestClient(create_app(config_path)) as client:
+        assert client.get('/api/reading/sessions').status_code == 200
+        # Only the in-flight answer was damaged, so the conversation stays.
+        assert client.get(f'/api/reading/sessions/{sid}').status_code == 200
+    damaged = sorted(path.name.split('.')[0] + '.' + path.name.split('.')[1]
+                     for path in (reading / 'damaged').iterdir())
+    assert damaged == sorted([digit * 32 + '.json' for digit in '01234'] + [f'{sid}.progress'])
+    assert not (reading / f'{sid}.progress').exists() and (reading / f'{sid}.json').exists()
 
 
 def test_complete_snapshot_without_version_cannot_bypass_report_gate(config_path):

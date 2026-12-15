@@ -128,18 +128,19 @@ systemctl --user start paperloom
 
 ### 可选的 HTTPS 域名与登录认证
 
-仅用于个人服务。所有登录者共享同一套凭据和操作权限。默认建议使用上述 SSH 模式。域名模式要求本机 Nginx 对整个站点做认证，且服务器本地用户及进程都可信。请先配置域名解析和 TLS 证书。
+仅用于个人服务。所有登录者共享同一套凭据和操作权限。默认建议使用上述 SSH 模式。域名模式要求本机 Nginx 对整个站点做认证。请先配置域名解析和 TLS 证书。
 
 1. 安装 `nginx` 和 `apache2-utils`。用 `sudo htpasswd -B /etc/nginx/paperloom.htpasswd reader` 设置独立密码，首次创建文件才添加 `-c`。将文件属组设为 Nginx 工作进程的组（Ubuntu 通常为 `www-data`），权限设为 `640`。
-2. 复制 [Nginx 配置示例](../scripts/linux/nginx.conf.example) 为独立站点，替换所有示例域名及证书路径。请保留所有路径的认证、真实 Host、HTTPS 标记和覆盖用户头的设置。不要单独映射静态文件、报告目录或项目根目录。检查 `sudo nginx -t` 后再重载。
-3. 在项目根目录的 `.server.env` 中写入以下两行。该文件供 systemd 使用，不放入任何密码。
+2. 生成一段代理密钥，例如 `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`，写入项目根目录的 `.env`：`PAPERLOOM_PROXY_SECRET=<密钥>`。再把同一密钥写入只有 root 可读的 `/etc/nginx/paperloom-proxy-secret.conf`（`sudo chmod 600`），内容为一行 `proxy_set_header X-PaperLoom-Proxy-Secret "<密钥>";`。应用只接受带这个请求头的请求，同一台机器上的其他程序即使能连到回环端口，也无法绕过 Nginx 认证。未设置时应用照常工作，但启动日志会提示这一风险，且需要信任服务器上的所有本地用户和进程。云端导入不会覆盖本机的这项设置。
+3. 复制 [Nginx 配置示例](../scripts/linux/nginx.conf.example) 为独立站点，替换所有示例域名及证书路径。请保留所有路径的认证、真实 Host、HTTPS 标记、覆盖用户头和代理密钥的设置。不要单独映射静态文件、报告目录或项目根目录。检查 `sudo nginx -t` 后再重载。
+4. 在项目根目录的 `.server.env` 中写入以下两行。该文件供 systemd 使用，不放入任何密码。
 
 ```dotenv
 PAPERLOOM_PRIVATE_SOCKET=0
 PAPERLOOM_PUBLIC_HOST=papers.example.org
 ```
 
-4. `systemctl --user restart paperloom` 后访问独立域名根路径。未登录请求应返回 401，登录后检查报告和设置。应用校验精确域名、HTTPS、代理用户头及修改请求的同源 Origin。域名不含端口，仅支持标准 HTTPS 端口。停用时先关闭该代理站点，再撤下两个变量并重启服务。
+5. `systemctl --user restart paperloom` 后访问独立域名根路径。未登录请求应返回 401，登录后检查报告和设置。应用校验精确域名、HTTPS、代理用户头、代理密钥及修改请求的同源 Origin。域名不含端口，仅支持标准 HTTPS 端口。停用时先关闭该代理站点，再撤下两个变量并重启服务。
 
 ### 从旧环境升级
 

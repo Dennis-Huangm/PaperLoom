@@ -4,6 +4,7 @@ from ..discovery import abstracts
 import hashlib
 
 from contextlib import asynccontextmanager
+import logging
 from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import datetime
@@ -61,8 +62,14 @@ from .web_artifacts import ReportStaticFiles
 from ..runtime.model_access.settings import save_discovery_settings, update_dotenv
 
 
+log = logging.getLogger(__name__)
+
+
 def create_app(config_path: Path | str) -> FastAPI:
     access = resolve_browser_access()
+    if access.public_proxy and not access.proxy_secret:
+        log.warning("域名模式未设置 PAPERLOOM_PROXY_SECRET：本机其他程序可以直接访问回环端口，绕过 Nginx 认证。"
+                    "设置方法见 docs/CLI.md。")
     config_path = Path(config_path).resolve()
     project_root = config_path.parent
     profiles = ProfileManager(project_root)
@@ -142,7 +149,7 @@ def create_app(config_path: Path | str) -> FastAPI:
 
     @app.middleware("http")
     async def enforce_browser_boundary(request: Request, call_next):
-        error = browser_error(request, access.public_host)
+        error = browser_error(request, access)
         if error is not None:
             return error
         supplied_profile = request.headers.get("x-paperloom-profile")

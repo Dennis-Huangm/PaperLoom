@@ -1,4 +1,5 @@
 """Resolve reading materials exclusively from the local report library."""
+from collections.abc import Callable, Collection
 from copy import deepcopy
 import hashlib
 import uuid
@@ -8,15 +9,19 @@ from ..reports.report_store import find_report_by_id, html_reports, quality_rank
 
 
 class ReadingReferences:
-    def __init__(self, root):
+    def __init__(self, root, hidden_profiles: Callable[[], Collection[str]] = frozenset):
         self.root = root
+        # Returns the deleted research directions, asked anew each time: their reports stay hidden.
+        self.hidden_profiles = hidden_profiles
 
-    def catalog(self, *, deleted_profiles: set[str] | None = None):
-        hidden = deleted_profiles or set()
+    def _visible(self, records):
+        hidden = self.hidden_profiles()
+        return [record for record in records
+                if record and str(record.metadata.get('profile_id') or '') not in hidden]
+
+    def catalog(self):
         chosen = {}
-        for record in html_reports(self.root):
-            if str(record.metadata.get('profile_id') or '') in hidden:
-                continue
+        for record in self._visible(html_reports(self.root)):
             paper = record.paper
             aid, version = paper.get('arxiv_id'), paper.get('version')
             if not aid or type(version) is not int or version < 1:
@@ -58,7 +63,7 @@ class ReadingReferences:
         version = requested_version(aid)
         report_cache = {} if report_cache is None else report_cache
         report_cache.update((r.report_id, r) for r in html_reports(self.root))
-        matches = [r for r in report_cache.values()
+        matches = [r for r in self._visible(report_cache.values())
                    if r and r.paper.get('arxiv_id') == base_id(aid)
                    and (not version or r.paper.get('version') == version)
                    and type(r.paper.get('version')) is int and r.markdown_path.is_file()]

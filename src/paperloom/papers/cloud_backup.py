@@ -29,7 +29,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import gzip
 import hashlib
 import json
@@ -41,6 +41,7 @@ import shutil
 import socket
 import time
 from typing import Callable, Iterable, Iterator
+from zoneinfo import ZoneInfo
 import uuid
 import zipfile
 import zlib
@@ -240,11 +241,12 @@ class Repository:
     """One backup repository: a folder on a WebDAV server."""
 
     def __init__(self, dav: WebDav, folder: str, *, now: Callable[[], datetime] = _now,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, zone: tzinfo | None = None):
         self.dav = dav
         self.folder = folder.strip("/")
         self.now = now
         self.sleep = sleep
+        self.zone = zone  # Times shown to the user; None is the system's zone.
 
     def close(self) -> None:
         self.dav.close()
@@ -308,7 +310,7 @@ class Repository:
                 expires = self.now()
             if expires > self.now():
                 raise CloudBackupError(f"「{current.get('device') or '另一台设备'}」正在使用这个云端备份，"
-                                       f"请在 {expires.astimezone().strftime('%H:%M')} 后重试")
+                                       f"请在 {expires.astimezone(self.zone).strftime('%H:%M')} 后重试")
         token = uuid.uuid4().hex
         renewed = self.now()
 
@@ -487,7 +489,8 @@ class CloudBackup:
         return bool(os.environ.get(settings.username_env, "").strip() and os.environ.get(settings.password_env))
 
     def _repository(self, *, attempts: int = 4) -> Repository:
-        settings = self.settings()
+        config = load_config(self.config_path)
+        settings = config.cloud_backup
         username = os.environ.get(settings.username_env, "").strip()
         password = os.environ.get(settings.password_env, "")
         if not username or not password:
@@ -497,7 +500,7 @@ class CloudBackup:
                          sleep=self.sleep)
         except ValueError as exc:
             raise CloudBackupError(str(exc)) from exc
-        return Repository(dav, settings.folder, now=self.now, sleep=self.sleep)
+        return Repository(dav, settings.folder, now=self.now, sleep=self.sleep, zone=ZoneInfo(config.timezone))
 
     def instance(self) -> str:
         path = self.state / "instance.json"
