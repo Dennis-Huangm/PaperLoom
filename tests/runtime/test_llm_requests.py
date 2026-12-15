@@ -506,15 +506,16 @@ def test_a_caller_that_backs_off_itself_sees_the_busy_provider_at_once(offline_l
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])
-@pytest.mark.parametrize("disconnect_after_finish", [False, True])
-def test_final_synthesis_validates_multi_part_output(offline_llm, finish, disconnect_after_finish):
+@pytest.mark.parametrize("after_finish", ["done", "disconnect", "error event"])
+def test_final_synthesis_validates_multi_part_output(offline_llm, finish, after_finish):
     class FinalStream(httpx.SyncByteStream):
         def __iter__(self):
             events = list(stream_events(finish, parts=("first ", "second")))
             yield from events[:-1]
-            if disconnect_after_finish:
+            if after_finish == "disconnect":
                 raise httpx.ReadError("connection reset after finish")
-            yield events[-1]
+            # A relay may append an error event to an answer that has already finished.
+            yield UPSTREAM if after_finish == "error event" else events[-1]
 
     response = httpx.Response(200, headers={"content-type": "text/event-stream"},
                               stream=FinalStream())

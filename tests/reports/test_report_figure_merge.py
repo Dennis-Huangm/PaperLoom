@@ -5,7 +5,7 @@ from pathlib import Path
 import pymupdf
 
 from paperloom.papers.models import FigureCandidate
-from paperloom.reports.report_figures import merge_report_figures, raster_size
+from paperloom.reports.report_figures import merge_report_figures
 
 
 def _image(path: Path, width: int, height: int) -> Path:
@@ -25,14 +25,6 @@ def _pair(tmp_path: Path, html_size: tuple[int, int], crop_size: tuple[int, int]
     html = FigureCandidate(_image(tmp_path / "html-figure-02.png", *html_size), 0,
                            "Figure 2: Comparison", kind="html_figure")
     return pdf, html
-
-
-def test_raster_size_reads_png_and_jpeg_headers(tmp_path: Path) -> None:
-    assert raster_size(_image(tmp_path / "a.png", 430, 225)) == (430, 225)
-    assert raster_size(_image(tmp_path / "b.jpg", 1356, 725)) == (1356, 725)
-    (tmp_path / "c.gif").write_bytes(b"GIF89a")
-    assert raster_size(tmp_path / "c.gif") is None
-    assert raster_size(tmp_path / "missing.png") is None
 
 
 def test_a_sharp_html_image_is_kept(tmp_path: Path) -> None:

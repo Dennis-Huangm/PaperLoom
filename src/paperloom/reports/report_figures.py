@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from html import escape
-from pathlib import Path
 import re
 from typing import Literal
 
@@ -11,6 +10,7 @@ from ..papers.models import FigureCandidate, Paper, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_warning
 from ..runtime.model_access.llm import ModelGateway, ModelRequest, VISION_MAX_TOKENS
 from ..runtime.model_access.model_budget import ModelBudgetExceeded
+from ..sources.image_headers import image_size
 from ..utils import normalize_space
 from .report_checkpoint import CheckpointWriteError, file_digest
 
@@ -222,47 +222,13 @@ def _crop_is_sharper(pdf: FigureCandidate, html: FigureCandidate) -> bool:
     """
     if not pdf.image_available:
         return False
-    html_size, crop_size = raster_size(html.path), raster_size(pdf.path)
+    html_size, crop_size = image_size(html.path), image_size(pdf.path)
     if html_size is None or crop_size is None or 0 in html_size or 0 in crop_size:
         return False
     if 2 * max(html_size) > max(crop_size):
         return False
     shape = (html_size[0] / html_size[1]) / (crop_size[0] / crop_size[1])
     return abs(shape - 1) <= 0.1
-
-
-_JPEG_FRAMES = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
-
-
-def raster_size(path: Path) -> tuple[int, int] | None:
-    """Width and height of a PNG or JPEG from its header, without decoding the pixels."""
-    try:
-        with open(path, "rb") as file:
-            head = file.read(24)
-            if head.startswith(b"\x89PNG\r\n\x1a\n") and head[12:16] == b"IHDR":
-                return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
-            if not head.startswith(b"\xff\xd8"):
-                return None
-            file.seek(2)
-            while True:
-                marker = file.read(2)
-                if len(marker) < 2 or marker[0] != 0xFF:
-                    return None
-                if marker[1] in (0x01, 0xFF) or 0xD0 <= marker[1] <= 0xD7:
-                    if marker[1] == 0xFF:
-                        file.seek(-1, 1)
-                    continue
-                length = int.from_bytes(file.read(2), "big")
-                if length < 2:
-                    return None
-                if marker[1] in _JPEG_FRAMES:
-                    frame = file.read(5)
-                    if len(frame) < 5:
-                        return None
-                    return int.from_bytes(frame[3:5], "big"), int.from_bytes(frame[1:3], "big")
-                file.seek(length - 2, 1)
-    except OSError:
-        return None
 
 
 def experiment_material(figures: list[FigureCandidate]) -> str:

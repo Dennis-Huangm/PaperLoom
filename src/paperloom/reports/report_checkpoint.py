@@ -28,7 +28,8 @@ from ..runtime.model_access.llm import (
 from ..utils import read_json, write_json
 
 _PARSED_VERSION = 9
-_SELECTION_VERSION = 3
+# 4: an arXiv HTML thumbnail gives way to the sharper PDF crop of the same figure.
+_SELECTION_VERSION = 4
 TABLE_ORGANIZATION_STAGE = "table-organization-v2"
 REWRITE_STAGE = "report-rewrite"
 
@@ -263,6 +264,8 @@ class ReportCheckpoint:
         model_config.pop("shard_mode", None)
         model_config.pop("context_window_tokens", None)
         model_config.pop("figure_model_preset_id", None)
+        # Only direction overviews read this budget.
+        overview = {"overview_text_chars": model_config.pop("overview_text_chars", None)}
         base_url = str(getattr(getattr(llm, "client", None), "base_url", ""))
         # The model and its address identify the connection, not the variables holding
         # them: a task pinned to a preset reads the preset's own variables.
@@ -272,11 +275,11 @@ class ReportCheckpoint:
             previous = read_json(self.root / "model.json", {})
         except (OSError, ValueError):
             previous = {"invalid": True}
-        # Older versions hashed the variable names too (usually the defaults); a
-        # report interrupted under them keeps its completed model work.
+        # Older versions hashed the overview budget, and before that the variable names too
+        # (usually the defaults); a report interrupted under them keeps its completed model work.
         default = LLMConfig()
-        legacy = {fingerprint([{**model_config, **variables}, base_url, self.source]) for variables in
-                  (names, {"api_key_env": default.api_key_env, "base_url_env": default.base_url_env})}
+        legacy = {fingerprint([{**model_config, **overview, **variables}, base_url, self.source]) for variables in
+                  ({}, names, {"api_key_env": default.api_key_env, "base_url_env": default.base_url_env})}
         if isinstance(previous, dict) and previous.get("identity") in legacy:
             identity = previous["identity"]
         elif previous and previous != {"identity": identity}:

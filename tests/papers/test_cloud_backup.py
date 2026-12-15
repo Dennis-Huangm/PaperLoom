@@ -105,6 +105,7 @@ def _catalogue(fake: FakeDav, folder="论文/PaperLoom") -> dict:
 
 def test_a_backup_imports_into_another_installation_that_keeps_its_own_connection(tmp_path, account):
     source = _installation(tmp_path / "hk")
+    source.write_text(source.read_text(encoding="utf-8") + "low_memory: true\n", encoding="utf-8")
     result = _service(source, account).backup()
     assert result["snapshot"] and result["missing"] == 0 and result["packs"] == 1
     assert account.files["论文/PaperLoom/repository.json"]
@@ -129,6 +130,7 @@ def test_a_backup_imports_into_another_installation_that_keeps_its_own_connectio
     config = yaml.safe_load(target.read_text())
     assert config["discovery"]["interest_description"] == "hk interests"
     assert config["network"]["proxy_url"] == "http://127.0.0.1:1080"
+    assert "low_memory" not in config  # The server's low-memory switch stays on the server.
     assert config["cloud_backup"]["device"] == "laptop" and config["output_dir"] == "run"
     job = read_json(tmp_path / "laptop/run/.jobs/abcdef012345.json")
     assert job["request"]["project_root"] == str(tmp_path / "laptop")
@@ -327,12 +329,16 @@ def test_a_failed_swap_puts_the_current_installation_back(tmp_path, account, mon
 
 
 def test_secrets_are_uploaded_only_when_chosen_and_never_replace_the_local_account(tmp_path, account, monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    for name in ("LLM_API_KEY", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
     source = _installation(tmp_path / "hk", include_secrets=True)
-    (tmp_path / "hk/.env").write_text("LLM_API_KEY=from-hk\nWEBDAV_PASSWORD=hk-password\n", encoding="utf-8")
+    (tmp_path / "hk/.env").write_text("LLM_API_KEY=from-hk\nWEBDAV_PASSWORD=hk-password\n"
+                                      "HTTPS_PROXY=http://user:pw@127.0.0.1:7890\nhttps_proxy=http://127.0.0.1:7890\n",
+                                      encoding="utf-8")
     _service(source, account).backup()
     target = _settings(tmp_path / "laptop", "laptop")
-    (tmp_path / "laptop/.env").write_text("WEBDAV_PASSWORD=laptop-password\nLOCAL_ONLY=1\n", encoding="utf-8")
+    (tmp_path / "laptop/.env").write_text("WEBDAV_PASSWORD=laptop-password\nLOCAL_ONLY=1\n"
+                                          "HTTPS_PROXY=http://127.0.0.1:1080\n", encoding="utf-8")
     service = _service(target, account)
     [snapshot] = service.snapshots()
     assert snapshot["secrets"]
@@ -340,6 +346,9 @@ def test_secrets_are_uploaded_only_when_chosen_and_never_replace_the_local_accou
     apply_pending_import(target)
     env = (tmp_path / "laptop/.env").read_text()
     assert "LLM_API_KEY=from-hk" in env and "WEBDAV_PASSWORD=laptop-password" in env and "LOCAL_ONLY=1" in env
+    # The other machine's proxy variables would send this machine's requests nowhere.
+    assert "HTTPS_PROXY=http://127.0.0.1:1080" in env and "7890" not in env
+    assert "https_proxy" not in os.environ and os.environ.get("LLM_API_KEY") == "from-hk"
     [before] = (tmp_path / "laptop/backups").glob("before-import-*")
     assert "LLM_API_KEY" not in (before / ".env").read_text()
 

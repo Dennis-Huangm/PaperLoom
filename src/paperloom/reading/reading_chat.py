@@ -17,6 +17,7 @@ from ..papers.paper_data import base_id, requested_version
 from ..reports.report_store import explicit_report
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
+from ..sources.image_headers import image_size
 from ..utils import read_json
 from .session_storage import discard_progress, display_history, read_session, read_session_history, write_answer_progress, write_session
 from .reading_sources import ReferencedSources
@@ -488,13 +489,12 @@ class ReadingService:
             raw = base64.b64decode(picture.split(',', 1)[1], validate=True)
             if len(raw) > 5 * 1024 * 1024:
                 raise ValueError('单张图片不能超过 5 MiB')
-            import pymupdf as fitz
-            try:
-                pixmap = fitz.Pixmap(raw)
-                if pixmap.width * pixmap.height > 20000000:
-                    raise ValueError('图片像素过大')
-            except (RuntimeError, ValueError) as exc:
-                raise ValueError('图片无法读取或过大') from exc
+            # The header, not a decode: a 300 KiB PNG can expand to 600 MiB of pixels.
+            size = image_size(raw)
+            if size is None:
+                raise ValueError('图片无法读取，只接受 PNG、JPEG 或 WebP 图片')
+            if size[0] * size[1] > 20000000:
+                raise ValueError('图片像素过大，请缩小到 2000 万像素以内')
             validated.append(picture)
         # get() returns a detached session. PDF reads, hashing and snapshot writes
         # must not hold the lock used by every session's stream and polling path.

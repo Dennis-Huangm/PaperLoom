@@ -1,3 +1,4 @@
+import base64
 import time
 from datetime import datetime, timezone
 
@@ -647,6 +648,37 @@ def test_unknown_image_capability_fails_without_losing_history(config_path, monk
         assert response.status_code == 400
         assert '图片' in response.json()['detail']
         assert client.get(f'/api/reading/sessions/{sid}').json()['messages'] == []
+
+
+def test_pictures_are_checked_by_their_headers_and_webp_is_accepted(config_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from openai.resources.chat.completions import Completions
+    monkeypatch.setenv('LLM_API_KEY', 'fixture')
+    # 309 KiB of such a PNG decodes to about 600 MiB, more than the server may use.
+    bomb = (b'\x89PNG\r\n\x1a\n' + (13).to_bytes(4, 'big') + b'IHDR' + (10000).to_bytes(4, 'big') * 2
+            + b'\x08\x02\x00\x00\x00')
+    seen = []
+
+    def complete(_self, **kwargs):
+        seen.append(kwargs['messages'])
+        return iter([NS(choices=[NS(delta=NS(content='看到了。', tool_calls=None), finish_reason='stop')])])
+
+    monkeypatch.setattr(Completions, 'create', complete)
+    with TestClient(create_app(config_path)) as client:
+        sid = new_chat(client)['id']
+        for data, reason in ((bomb, '像素过大'), (b'GIF89a', '无法读取')):
+            response = client.post(f'/api/reading/sessions/{sid}/messages', json={
+                'text': '看图', 'request_id': reason,
+                'images': ['data:image/png;base64,' + base64.b64encode(data).decode()]})
+            assert response.status_code == 400 and reason in response.json()['detail']
+        # MuPDF cannot decode WebP, so pasted WebP pictures used to fail with HTTP 500.
+        response = client.post(f'/api/reading/sessions/{sid}/messages', json={
+            'text': '看图', 'request_id': 'webp',
+            'images': ['data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==']})
+        assert response.status_code == 200, response.text
+        assert wait_answer(client, sid)['messages'][-1]['status'] == 'completed'
+    assert any(isinstance(m['content'], list) and any(p['type'] == 'image_url' for p in m['content'])
+               for m in seen[-1])
 
 
 def test_complete_snapshot_without_version_cannot_bypass_report_gate(config_path):

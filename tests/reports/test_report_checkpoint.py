@@ -193,6 +193,29 @@ def test_request_timeout_change_reuses_completed_model_responses(tmp_path):
     clients.llm.chat.assert_not_called()
 
 
+def test_the_overview_budget_never_discards_report_work(tmp_path):
+    from paperloom.reports.report_checkpoint import fingerprint
+
+    config, clients, checkpoint, _ = prepared(tmp_path)
+    checkpoint.configure_model(config.llm, clients.llm)
+    checkpoint.put("figure-1", ["same image"], "reading", finish_reason="stop")
+    identity = checkpoint.model_identity
+    config.llm.overview_text_chars = 60000  # Only direction overviews read it.
+    warnings = []
+    with bind_task_hooks(TaskHooks(lambda *a: None, lambda c, m: warnings.append(c), lambda: False)):
+        checkpoint.configure_model(config.llm, clients.llm)
+    assert checkpoint.model_identity == identity and not warnings
+    assert checkpoint.get("figure-1", ["same image"]) == "reading"
+    # Work saved while the identity still included the budget is kept as well.
+    legacy = {"model": config.llm.model, "temperature": config.llm.temperature,
+              "max_chunk_chars": config.llm.max_chunk_chars, "overview_text_chars": 60000}
+    base_url = str(getattr(getattr(clients.llm, "client", None), "base_url", ""))
+    old = fingerprint([legacy, base_url, checkpoint.source])
+    write_json(checkpoint.root / "model.json", {"identity": old})
+    checkpoint.configure_model(config.llm, clients.llm)
+    assert checkpoint.model_identity == old and not warnings
+
+
 def test_higher_report_limit_keeps_confirmed_steps_and_rebuilds_legacy_notes(tmp_path):
     config, clients, checkpoint, parsed = prepared(tmp_path)
     generate(clients, checkpoint, parsed)

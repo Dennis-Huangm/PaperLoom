@@ -334,7 +334,9 @@ def _read_completion(
                             progress.received(len(text))
                         reason = choice.finish_reason or reason
         except (httpx.TransportError, APIError) as exc:
-            if reason and isinstance(exc, httpx.TransportError):
+            # The answer already finished; a dropped connection or an error event a relay
+            # appends afterwards takes nothing from it.
+            if reason:
                 return "".join(parts), reason, usage
             if parts and requires_stop:
                 raise AnswerInterrupted(cut_message, "".join(parts)) from exc
