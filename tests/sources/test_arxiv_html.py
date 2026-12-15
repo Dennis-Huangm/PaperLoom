@@ -1,3 +1,5 @@
+import random
+
 import httpx
 import pytest
 import pymupdf
@@ -76,6 +78,36 @@ def test_document_title_starting_with_a_is_not_an_appendix() -> None:
             '<h2>3 Experiments</h2><figure class="ltx_figure"><img src="f5.png">'
             '<figcaption>Figure 5: Results.</figcaption></figure>')
     assert [s.number for s in parse_html_figure_specs(html, "https://arxiv.org/html/example")] == [5]
+
+
+@pytest.mark.parametrize("image_format", ["png", "jpeg"])
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_raster_cut_short_in_transit_is_not_an_available_figure(tmp_path, image_format, cut) -> None:
+    # A 200 response can carry a partial body. Browsers then show only the decoded top rows
+    # of the figure, so the report must fall back to the PDF crop instead.
+    noise = random.Random(7).randbytes(64 * 64 * 3)
+    image = pymupdf.Pixmap(pymupdf.csRGB, 64, 64, noise, False).tobytes(image_format)
+    body = image[: len(image) * 3 // 4] if cut else image
+    html = ('<h2>4 Experiments</h2><figure class="ltx_figure"><img src="paper/plot.img">'
+            '<figcaption>Figure 2: Results.</figcaption></figure>')
+
+    def respond(request):
+        if request.url.path == "/html/paper/plot.img":
+            return httpx.Response(200, content=body, headers={"Content-Type": f"image/{image_format}"})
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    client = ArxivHtmlFigureClient()
+    client.client.close()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as mock:
+        client.client = mock
+        figure, = client.fetch("paper", tmp_path)
+
+    assert len(body) > 1024
+    assert figure.image_available is not cut
+    if cut:
+        assert not figure.path.exists()
+    else:
+        assert pymupdf.Pixmap(figure.path).width == 64
 
 
 @pytest.mark.parametrize("has_clip_path", [False, True])

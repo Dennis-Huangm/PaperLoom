@@ -65,6 +65,29 @@ def test_figure_updates_one_reading_and_reviews_its_shared_finding(saved):
     assert read_json(path.with_name('experiment-figures.json'))[0] == read_json(saved/'experiment-figures.json')[0]
 
 
+@pytest.mark.parametrize('cut', [False, True])
+def test_figure_keeps_its_html_image_without_a_new_crop_unless_it_is_cut_short(saved, cut):
+    # No paper.pdf here, so no new crop: the arXiv original must survive unless it is partial.
+    import random
+    import pymupdf
+    png = pymupdf.Pixmap(pymupdf.csRGB, 32, 32, random.Random(3).randbytes(32 * 32 * 3), False).tobytes('png')
+    (saved/'experiment-figure-03.png').write_bytes(png[: len(png) // 2] if cut else png)
+    rows = read_json(saved/'experiment-figures.json')
+    rows[1].update(filename='experiment-figure-03.png', source='html_figure')
+    write_json(saved/'experiment-figures.json', rows)
+    shown = []
+    def explain(n, paper, fig, parsed):
+        shown.append(fig.image_available)
+        fig.explanation, fig.explanation_basis = '新的中文解读', 'visual'
+    clients = SimpleNamespace(reporter=SimpleNamespace(explain_figure=explain),
+                              llm=SimpleNamespace(chat=lambda system, prompt: 'KEEP'))
+    path = revise(saved, 'figure', clients, figure=3)
+    result = path.read_text(encoding='utf-8')
+    assert shown == [not cut]
+    assert read_json(path.with_name('experiment-figures.json'))[1]['image_available'] is (not cut)
+    assert ('![论文实验图 Figure 3](experiment-figure-03.png)' in result) is (not cut)
+
+
 def test_provider_error_during_shared_finding_check_still_publishes_the_reading(saved, monkeypatch):
     import httpx
     from openai import APIConnectionError

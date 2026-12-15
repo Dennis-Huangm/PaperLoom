@@ -75,6 +75,19 @@ def parse_html_figure_specs(html_text: str, base_url: str) -> list[HtmlFigureSpe
     return specs
 
 
+def complete_raster(data: bytes) -> bool:
+    """False for a PNG or JPEG cut short: a 200 response can still carry a partial body.
+
+    Browsers draw such a file's decoded top rows only, so the figure looks cropped. Checking
+    the end marker avoids decoding the image; arXiv figures can exceed 30 million pixels.
+    """
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data.endswith(b"IEND\xaeB`\x82")
+    if data.startswith(b"\xff\xd8"):
+        return data.rstrip(b"\x00").endswith(b"\xff\xd9")
+    return True
+
+
 class ArxivHtmlFigureClient:
     def __init__(self, timeout: float = 45.0) -> None:
         self.client = httpx.Client(
@@ -128,7 +141,7 @@ class ArxivHtmlFigureClient:
                 except (ElementTree.ParseError, RuntimeError, ValueError):
                     continue
             else:
-                if len(image_response.content) < 1024:
+                if len(image_response.content) < 1024 or not complete_raster(image_response.content):
                     continue
                 suffix = Path(urlparse(spec.image_url).path).suffix
                 if not suffix:

@@ -15,6 +15,7 @@ from ..papers.models import Paper, ParsedPaper
 from ..papers.paper_data import base_id, requested_version
 from ..runtime.jobs.task_runtime import supports_task_checkpoints, task_commit, task_checkpoint_data, task_progress, task_warning
 from ..runtime.model_access.llm import ProviderError
+from ..sources.arxiv_html import complete_raster
 from ..sources.pdf_pipeline import extract_report_figures
 from .synthesis import accept_rewritten_draft
 from .reviewed_material import apply_figure_review, apply_publication_review, figure_review_signature, reviewed_material
@@ -208,7 +209,9 @@ def _revise_figure(attempt, report, paper, number, clients, corrections, reading
                 figure.path = folder / f"experiment-figure-{number:02d}-pdf{crop.path.suffix}"
                 shutil.copyfile(crop.path, figure.path)
                 figure.kind, figure.page, figure.image_available = crop.kind, crop.page, True
-    if figure.path.suffix.lower() == ".svg" or figure.kind == "html_figure":
+    # Without a new crop the saved image stays, as long as it can still be shown in full.
+    if figure.image_available and (figure.path.suffix.lower() == ".svg"
+                                   or not complete_raster(figure.path.read_bytes())):
         figure.image_available = False
     old_explanation = figure.explanation
     apply_figure_review(figure, readings)

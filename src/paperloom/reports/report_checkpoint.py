@@ -28,7 +28,7 @@ from ..runtime.model_access.llm import (
 from ..utils import read_json, write_json
 
 _PARSED_VERSION = 9
-_SELECTION_VERSION = 2
+_SELECTION_VERSION = 3
 TABLE_ORGANIZATION_STAGE = "table-organization-v2"
 REWRITE_STAGE = "report-rewrite"
 
