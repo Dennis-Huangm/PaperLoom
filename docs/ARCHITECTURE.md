@@ -317,7 +317,7 @@ still marked degraded by the sync service. A manual continuation receives a new
 quota from the frozen policy; cumulative and per-execution counts are recorded.
 
 - The GUI queue starts every admitted job at once and coalesces duplicate active jobs.
-  In low-memory mode at most two tasks run at once (`LOW_MEMORY_PARALLEL`); reading
+  In low-memory mode at most four tasks run at once (`LOW_MEMORY_PARALLEL`); reading
   answers are short and wait on the model, so they never wait for that limit. A legacy
   `jobs.max_parallel` setting is ignored.
 - Job configuration is copied at submission. Deduplication uses kind, operation

@@ -74,8 +74,10 @@ JOB_LABELS = {
 FINISHED_STATUSES = {"succeeded", "succeeded_with_warnings", "failed", "cancelled", "interrupted"}
 
 # Low-memory mode runs at most this many tasks at once. Only one PDF is read at a time
-# there (sources.pdf_documents), and the rest of a task mostly waits for the model.
-LOW_MEMORY_PARALLEL = 2
+# there (sources.pdf_documents), and the rest of a task mostly waits for the model. On a
+# 1 GB server four report tasks held the service at its 300 MiB soft limit with 100-140 MiB
+# swapped out; six pushed swap past 200 MiB and slowed every page.
+LOW_MEMORY_PARALLEL = 4
 # A reading answer is short and waits for the model: it never queues behind other tasks.
 UNLIMITED_KINDS = frozenset({"reading"})
 

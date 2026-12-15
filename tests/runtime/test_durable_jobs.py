@@ -16,7 +16,7 @@ from paperloom.papers.library import PaperLibraryStore
 from paperloom.runtime.jobs.task_runtime import supports_task_checkpoints, task_checkpoint_data, task_progress, task_warning
 from paperloom.utils import read_json, write_json
 from paperloom.web import create_app
-from paperloom.runtime.jobs.manager import JobManager
+from paperloom.runtime.jobs.manager import LOW_MEMORY_PARALLEL, JobManager
 
 
 def wait_job(manager, job):
@@ -545,7 +545,7 @@ def test_history_pages_retain_older_recoverable_failures_on_first_page(tmp_path)
         stop(manager)
 
 
-def test_low_memory_runs_two_tasks_at_once_and_never_queues_reading_answers(tmp_path, monkeypatch):
+def test_low_memory_limits_tasks_at_once_and_never_queues_reading_answers(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPERLOOM_LOW_MEMORY", "1")
     manager = JobManager(tmp_path)
     release, started = threading.Event(), []
@@ -557,18 +557,17 @@ def test_low_memory_runs_two_tasks_at_once_and_never_queues_reading_answers(tmp_
         return run
 
     try:
-        first = manager.submit("report", "a", work("a"))
-        second = manager.submit("digest", "b", work("b"))
-        third = manager.submit("report", "c", work("c"))
+        limited = [manager.submit("report" if i % 2 else "digest", str(i), work(str(i)))
+                   for i in range(LOW_MEMORY_PARALLEL + 1)]
         answer = manager.submit("reading", "q", work("q"))
         deadline = time.monotonic() + 5
-        while len(started) < 3 and time.monotonic() < deadline:
+        while len(started) < LOW_MEMORY_PARALLEL + 1 and time.monotonic() < deadline:
             time.sleep(.01)
-        assert sorted(started) == ["a", "b", "q"]
-        assert manager.get(third.id).status == "queued"
+        assert sorted(started) == sorted([str(i) for i in range(LOW_MEMORY_PARALLEL)] + ["q"])
+        assert manager.get(limited[-1].id).status == "queued"
         release.set()
-        assert all(wait_job(manager, job).status == "succeeded" for job in (first, second, third, answer))
-        assert started[-1] == "c"
+        assert all(wait_job(manager, job).status == "succeeded" for job in [*limited, answer])
+        assert started[-1] == str(LOW_MEMORY_PARALLEL)
     finally:
         release.set()
         stop(manager)
