@@ -88,6 +88,11 @@ def doctor(config_path: Path) -> int:
     print(f"Python: {sys.executable}")
     print(f"Config: {config_path.resolve()}")
     config = load_config(config_path) if config_path.exists() else None
+    from .runtime.network_proxy import inherited_proxy
+    if config and config.network.proxy_enabled:
+        print(f"Proxy: {config.network.proxy_url}（设置）")
+    else:
+        print(f"Proxy: {'环境变量' if inherited_proxy() else '直连'}")
     llm_label = (
         f"{config.llm.api_key_env} 或 {config.llm.base_url_env}"
         if config
@@ -154,6 +159,13 @@ def main(argv: list[str] | None = None) -> None:
     config_path = Path(args.config).resolve()
     if args.command != "gui":
         _load_dotenv(config_path.parent / ".env")
+        if config_path.exists():
+            # The GUI child applies the setting itself when it builds the app.
+            from .runtime.network_proxy import apply_proxy
+            try:
+                apply_proxy(load_config(config_path).network)
+            except ValueError as exc:
+                raise SystemExit(f"网络代理配置无效：{exc}") from exc
     if args.command == "doctor":
         raise SystemExit(doctor(config_path))
     if not config_path.exists():

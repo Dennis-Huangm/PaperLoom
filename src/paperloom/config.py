@@ -256,6 +256,13 @@ class CitationConfig:
 
 
 @dataclass(slots=True)
+class NetworkConfig:
+    """Optional outbound proxy shared by every research direction."""
+    proxy_enabled: bool = False
+    proxy_url: str = ""
+
+
+@dataclass(slots=True)
 class AppConfig:
     timezone: str = "Asia/Shanghai"
     output_dir: str = "run"
@@ -274,6 +281,7 @@ class AppConfig:
     version_tracking: VersionTrackingConfig = field(default_factory=VersionTrackingConfig)
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
     citations: CitationConfig = field(default_factory=CitationConfig)
+    network: NetworkConfig = field(default_factory=NetworkConfig)
     mobile_reports_host: str = ""
 
 
@@ -382,4 +390,5 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
         version_tracking=_section(VersionTrackingConfig, data, "version_tracking"),
         version_sync=_section(VersionSyncConfig, data, "version_sync"),
         citations=_section(CitationConfig, data, "citations"),
+        network=_section(NetworkConfig, data, "network"),
     )

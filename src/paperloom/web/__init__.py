@@ -63,6 +63,7 @@ from .web_catalog import (
     result_artifact_url,
 )
 from ..runtime.jobs.manager import JobManager
+from ..runtime.network_proxy import apply_proxy
 from .web_artifacts import ReportStaticFiles
 from ..runtime.model_access.settings import save_discovery_settings, update_dotenv
 
@@ -74,6 +75,7 @@ def create_app(config_path: Path | str) -> FastAPI:
     profiles = ProfileManager(project_root)
     profiles.ensure_default(config_path)
     config = load_config(config_path)
+    apply_proxy(config.network)
     output_root = output_root_for(config, project_root)
     output_root.mkdir(parents=True, exist_ok=True)
     package_root = PACKAGE_ROOT

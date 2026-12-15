@@ -85,7 +85,7 @@ bash start.sh --low-memory
 ### 从 Windows 迁移
 
 1. 等待任务结束，暂停调度和写入。保留原件，通过 SSH 复制 `.env`、`config.yaml`、`profiles/` 和完整输出目录（默认 `run/`），包含隐藏子目录。跳过 Windows 的 `.venv/`、`run/.desktop-gui/`、临时下载和锁文件。可执行 `chmod 600 .env config.yaml` 限制凭据文件的访问。
-2. 检查 `output_dir`。使用相对路径 `run` 最方便。请把 Windows 绝对路径改为服务器上的路径。检查 `.env` 的代理地址、模型地址和证书路径。服务器能直连时，移除指向旧电脑的 `HTTP_PROXY`、`HTTPS_PROXY`，设 `ARXIV_PDF_BACKEND=httpx`。按需关闭 Zotero 和 Obsidian。
+2. 检查 `output_dir`。使用相对路径 `run` 最方便。请把 Windows 绝对路径改为服务器上的路径。检查 `.env` 的代理地址、模型地址和证书路径。服务器能直连时，移除指向旧电脑的 `HTTP_PROXY`、`HTTPS_PROXY`，设 `ARXIV_PDF_BACKEND=httpx`；需要代理时可在设置页“网络代理”中填写服务器上的代理地址。若 `config.yaml` 已启用网络代理，同样改为服务器可用的地址或取消勾选。按需关闭 Zotero 和 Obsidian。
 3. 执行 `bash setup.sh`。若 `config.yaml` 使用默认输出目录 `run` 且该目录已存在，脚本会自动修正可定位的版本差异报告、队列项目根目录和同步请求中的 Windows 路径，原 JSON 保存到 `backups/windows-paths-*/`；若配置了自定义输出目录（包括项目外路径），脚本只执行只读预览并提示手动应用命令。迁移会跳过损坏的旧记录且不中断安装，拒绝符号链接，并保留找不到的目标、历史报告内容和桌面应用的验证状态检查。自定义目录、旧输出目录已改名、存在多个历史来源路径或安装后才复制数据时，停服运行 `.venv-linux/bin/python scripts/linux/migrate.py` 只读预览（必要时追加 `--source-project`、`--source-output` 指定原 Windows 路径前缀），确认后追加 `--apply` 应用。重复运行不会重复改写已经迁移的路径。
 4. 核对方向、报告、PDF 和阅读会话，再决定在哪台设备启用调度。迁移是一次性复制，两个资料库后续独立写入。
 
@@ -243,7 +243,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_windows_task
 
 ## 网络与 PDF 排错
 
-浏览器访问成功不证明 Python 的网络路径可用。先运行 `doctor`，核对实际 Python、代理、证书和环境变量。更改 `.env` 后重启服务；不要用关闭证书校验排错。
+浏览器访问成功不证明 Python 的网络路径可用。先运行 `doctor`，核对实际 Python、代理、证书和环境变量；`Proxy` 一行显示设置中的代理、环境变量代理或直连。更改 `.env` 后重启服务；不要用关闭证书校验排错。设置页“网络代理”保存后对新任务立即生效，无需重启；命令行和定时任务读取同一设置，见 [通过代理访问外部服务](USAGE.md#通过代理访问外部服务)。
 
 Windows 可用 `scripts/start_gui_pdf_direct.cmd` 启动 PDF 专用直连模式，或设置 `ARXIV_PDF_BACKEND=curl-direct` 后重启。它使用系统 `curl.exe` 分段下载 PDF；API 和模型保留原代理配置。默认 `httpx`，改回该值可恢复。它不能绕过代理软件的 TUN 接管，也不保证远端始终可用。
 

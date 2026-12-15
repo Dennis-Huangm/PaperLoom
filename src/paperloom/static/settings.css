@@ -158,7 +158,7 @@
 .discovery-detail-body { padding: 3px 2px 16px; }
 .discovery-detail-body .draft-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .discovery-detail-body .draft-checks label { display: inline-flex; align-items: center; gap: 5px; font-size: .85rem; }
-.discovery-detail-body .toggle-field { width: fit-content; gap: 14px; font-size: .8125rem; }
+.discovery-detail-body .toggle-field, #proxy .toggle-field { width: fit-content; gap: 14px; font-size: .8125rem; }
 .discovery-block { margin-top: 23px; }
 .discovery-block h3 { font-size: 1rem; margin: 0 0 12px; }
 .discovery-block .config-grid, .discovery-details > .form-columns { margin-top: 0; }

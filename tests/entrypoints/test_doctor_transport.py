@@ -42,3 +42,37 @@ def test_doctor_initializes_and_closes_transport_without_network(config, monkeyp
     assert doctor(config) == 0
     assert closed == [True]
     assert 'HTTP 客户端与代理配置' in capsys.readouterr().out
+
+
+@pytest.fixture
+def proxy_environment(monkeypatch):
+    from paperloom.runtime import network_proxy
+    for name in network_proxy.PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(network_proxy, '_inherited', None)
+
+
+def test_command_line_applies_saved_proxy_before_running(config, proxy_environment, monkeypatch, capsys):
+    import os
+    from paperloom.cli import main
+    config.write_text('output_dir: run\nnetwork:\n  proxy_enabled: true\n  proxy_url: socks5h://127.0.0.1:7891\n',
+                      encoding='utf-8')
+    with pytest.raises(SystemExit):
+        main(['--config', str(config), 'doctor'])
+    assert 'Proxy: socks5h://127.0.0.1:7891（设置）' in capsys.readouterr().out
+    assert os.environ['HTTPS_PROXY'] == 'socks5h://127.0.0.1:7891'
+
+
+def test_command_line_rejects_invalid_saved_proxy(config, proxy_environment):
+    from paperloom.cli import main
+    config.write_text('output_dir: run\nnetwork:\n  proxy_enabled: true\n  proxy_url: http://user:secret@proxy:1\n',
+                      encoding='utf-8')
+    with pytest.raises(SystemExit) as stopped:
+        main(['--config', str(config), 'doctor'])
+    assert '网络代理配置无效' in str(stopped.value)
+    assert 'secret' not in str(stopped.value)
+
+
+def test_doctor_reports_direct_connection_without_any_proxy(config, proxy_environment, capsys):
+    doctor(config)
+    assert 'Proxy: 直连' in capsys.readouterr().out

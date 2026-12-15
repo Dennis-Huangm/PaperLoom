@@ -18,6 +18,7 @@ from ...utils import atomic_write_text
 
 
 from ...papers.paper_data import ARXIV_ID_RE
+from ..network_proxy import normalize_proxy_url
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -125,6 +126,10 @@ def build_config_update(form: Any) -> dict[str, Any]:
     pdf_attachment_mode = str(form.get("zotero_pdf_attachment_mode", "imported_file")).strip()
     if pdf_attachment_mode not in {"imported_file", "linked_file"}:
         raise ValueError("无效的 Zotero PDF 附件模式")
+    proxy_enabled = "proxy_enabled" in form
+    proxy_url = normalize_proxy_url(str(form.get("proxy_url", "")))
+    if proxy_enabled and not proxy_url:
+        raise ValueError("启用网络代理时需要填写代理地址")
     obsidian_enabled = "obsidian_enabled" in form
     obsidian_vault_path = str(form.get("obsidian_vault_path", "")).strip()
     if obsidian_enabled:
@@ -231,6 +236,7 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "max_pages": _int_value(form, "max_pages", 1, 500),
             "figure_dpi": _int_value(form, "figure_dpi", 72, 600),
         },
+        "network": {"proxy_enabled": proxy_enabled, "proxy_url": proxy_url},
         "delivery": {
             "email_enabled": email_enabled,
             "smtp_host": smtp_host,

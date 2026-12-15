@@ -18,6 +18,7 @@ from ...runtime.model_access.model_presets import ModelPresets
 from ...integrations.obsidian import ObsidianExporter, discover_obsidian_vaults
 from ...discovery.conference_scope import scope_from_form
 from ...discovery import network_diagnostics
+from ...runtime.network_proxy import apply_proxy, inherited_proxy
 from ...runtime.model_access.settings import (
     build_config_update,
     credential_specs,
@@ -79,6 +80,7 @@ def register_routes(
                 low_memory=low_memory_mode(),
                 private_socket=access.private_socket,
                 public_proxy=access.public_proxy,
+                inherited_proxy=inherited_proxy(),
                 saved=saved,
                 service_instance=instance,
                 can_restart=hasattr(app.state, "request_restart"),
@@ -121,6 +123,7 @@ def register_routes(
             discovery.update(scope)
             ranking = values.pop("ranking")
             save_config_settings(config_path, values)
+            apply_proxy(load_config(config_path).network)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if current.discovery.search_plan.get("version") == 2:

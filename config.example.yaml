@@ -172,5 +172,11 @@ citations:
   min_interval: 1.1
   max_retries: 3
 
+# 外部请求的代理，所有研究方向共用。关闭时沿用环境变量 HTTP_PROXY / HTTPS_PROXY。
+# 地址只含协议、主机和端口（http、https、socks5、socks5h），本机地址始终直连。
+network:
+  proxy_enabled: false
+  proxy_url: ""
+
 # 配置已开通私有 HTTPS 报告库的 SSH 主机别名后，显示本地更新按钮。
 mobile_reports_host: ""

@@ -42,6 +42,7 @@
       <a href="#credentials" class="active" aria-current="location"><i class="fas fa-key" aria-hidden="true"></i>模型与 API</a>
       <a href="#network"><i class="fas fa-heartbeat" aria-hidden="true"></i>网络诊断</a>
       <a href="#appearance"><i class="fas fa-text-height" aria-hidden="true"></i>外观</a>
+      <a href="#proxy"><i class="fas fa-globe" aria-hidden="true"></i>网络代理</a>
       <a href="#general"><i class="fas fa-cog" aria-hidden="true"></i>常规</a>
       <a href="#discovery"><i class="fas fa-search" aria-hidden="true"></i>检索</a>
       <a href="#ranking"><i class="fas fa-sort-amount-down" aria-hidden="true"></i>排序</a>
@@ -162,6 +163,15 @@
   </section>
 
   <form id="runtime-settings-form" class="settings-form" method="post" action="/settings/config"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
+    <section class="form-section" id="proxy" aria-labelledby="proxy-heading">
+      <p class="section-kicker">NETWORK</p><h2 id="proxy-heading">网络代理</h2>
+      <label class="toggle-field"><span>通过代理发送网络请求</span><input type="checkbox" name="proxy_enabled" value="true" aria-describedby="proxy-help" {% if config.network.proxy_enabled %}checked{% endif %}></label>
+      <div class="form-columns">
+        <label>代理地址<input name="proxy_url" value="{{ config.network.proxy_url }}" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"><small>支持 http、https、socks5、socks5h，不含用户名和密码。</small></label>
+      </div>
+      <p class="draft-help" id="proxy-help">勾选后，arXiv、元数据、alphaXiv、模型服务和网络诊断的请求经此代理发送。保存后新提交的任务和检测立即生效，运行中的任务沿用原设置；本机地址仍直连。未勾选时{% if inherited_proxy %}沿用启动环境变量中的代理（HTTP_PROXY / HTTPS_PROXY）{% else %}直接连接{% endif %}。邮件发送和 curl-direct 的 PDF 下载始终直连。</p>
+    </section>
+
     <section class="form-section" id="general">
       <p class="section-kicker">APPLICATION</p><h2>常规设置</h2>
       <div class="form-columns">
