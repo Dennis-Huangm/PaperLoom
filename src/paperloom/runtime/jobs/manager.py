@@ -15,6 +15,7 @@ from typing import Callable
 
 from ..artifacts import result_artifact_url
 from ...config import AppConfig, low_memory_mode
+from ..memory import return_free_memory
 from .task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from .job_store import JobStore
 from .job_requests import (
@@ -521,6 +522,8 @@ class JobManager:
                 self._dispatch_locked()
                 if self.closed and self.active_count == 0:
                     self.store.close()
+            # A finished task freed its papers, prompts and answers; do not keep that peak.
+            return_free_memory()
 
     def _model_progress(self, job_id: str, key: str, value: dict | None) -> None:
         # Parallel requests share one card. Never write a job file per streamed delta.

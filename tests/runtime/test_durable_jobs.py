@@ -545,6 +545,20 @@ def test_history_pages_retain_older_recoverable_failures_on_first_page(tmp_path)
         stop(manager)
 
 
+def test_a_finished_task_returns_free_memory(tmp_path, monkeypatch):
+    returned = []
+    monkeypatch.setattr("paperloom.runtime.jobs.manager.return_free_memory", lambda: returned.append(1))
+    manager = JobManager(tmp_path)
+    try:
+        assert wait_job(manager, manager.submit("report", "a", lambda: None)).status == "succeeded"
+        deadline = time.monotonic() + 5
+        while not returned and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert returned == [1]
+    finally:
+        stop(manager)
+
+
 def test_low_memory_limits_tasks_at_once_and_never_queues_reading_answers(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPERLOOM_LOW_MEMORY", "1")
     manager = JobManager(tmp_path)

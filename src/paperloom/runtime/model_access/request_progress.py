@@ -16,6 +16,7 @@ def retry_reason(outcome: str, status: int | None) -> str:
         "APITimeoutError": "超时",
         "APIConnectionError": "连接失败",
         "EmptyCompletion": "返回空内容",
+        "AnswerInterrupted": "中途断开",
     }.get(outcome, "未完成")
 
 

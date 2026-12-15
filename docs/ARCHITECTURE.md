@@ -102,7 +102,12 @@ DailyPipeline and feature orchestrators
   and the `label` and `resume_hint` used in progress and failure messages. A missing
   complete answer raises `AnswerTruncated`, `AnswerInterrupted` or `AnswerEmpty` (all
   `IncompleteAnswer`); `is_transient` and `retry_delay` are the one retry policy, shared
-  by the overview backoff and the reading chat's tool loop. `chat()` is a shortcut for a
+  by the overview backoff and the reading chat's tool loop. A stream that breaks off after
+  part of the answer arrived is continued: the received text up to its last line break goes
+  back as the assistant's message with `CONTINUE_PROMPT`, up to `MAX_CONTINUATIONS` times
+  (not in JSON mode, and not when a stream merely ends without a finish reason). Some relays
+  report a rate or concurrency limit as an error event inside an HTTP 200 stream;
+  `provider_busy` treats it as HTTP 429 and waits `BUSY_RETRY_DELAYS`. `chat()` is a shortcut for a
   general request. Attempt events go to an explicit `on_attempt` observer or to observers
   bound with `observe_model_attempts` (report request logs, daily scoring's 429 signal).
   Feature prompts stay with their features: candidate scoring in `discovery/rerank.py`,
@@ -133,7 +138,9 @@ DailyPipeline and feature orchestrators
   that memory after the document closes. When no document is open the cache is emptied
   and `malloc_trim` returns free memory to the system. In low-memory mode one document is
   open at a time across threads, so concurrent tasks never parse at once; model requests
-  keep their configured parallelism.
+  keep their configured parallelism. The job queue also returns free memory
+  (`runtime/memory.py`) after every task, so the service does not keep the peak of its
+  busiest moment.
 - `discovery/discovery.py` coordinates arXiv and alphaXiv. `hybrid` actively queries both;
   `auto` preserves legacy fallback semantics and `arxiv` uses only arXiv.
   Candidates merge by arXiv ID, retaining per-paper provenance. arXiv hydrates
@@ -602,8 +609,8 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   execution guarantee is made.
 - Job records expose only saved-step counts/flags, not cached evidence. Abstract
   fallbacks after failure retain their result link and permit explicit retry.
-  In particular a truncated or interrupted final writing call stops full-report
-  synthesis. The builder may publish a separately labelled abstract report and
+  In particular a truncated final writing call, or one still cut off after its
+  continuations, stops full-report synthesis. The builder may publish a separately labelled abstract report and
   keeps the completed analysis checkpoints for “继续全文分析”. A normal writing
   response that fails structural validation can instead publish the fact dossier.
   Retry linkage, profile guards and no automatic replay remain unchanged. The

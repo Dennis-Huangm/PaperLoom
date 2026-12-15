@@ -8,8 +8,6 @@ time, so tasks never read PDFs at once; their model requests still run in parall
 """
 from __future__ import annotations
 
-import ctypes
-import sys
 import threading
 from contextlib import contextmanager
 from typing import Iterator
@@ -17,6 +15,7 @@ from typing import Iterator
 import pymupdf
 
 from ..config import low_memory_mode
+from ..runtime.memory import return_free_memory
 
 _turn = threading.RLock()  # Taken only in low-memory mode.
 _count_lock = threading.Lock()
@@ -24,23 +23,10 @@ _depth = threading.local()
 _open = 0
 
 
-def _find_malloc_trim():
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        return ctypes.CDLL("libc.so.6").malloc_trim
-    except (OSError, AttributeError):  # Not glibc.
-        return None
-
-
-_malloc_trim = _find_malloc_trim()
-
-
 def release_memory() -> None:
     """Empty MuPDF's resource cache and return freed heap memory to the system."""
     pymupdf.TOOLS.store_shrink(100)
-    if _malloc_trim is not None:
-        _malloc_trim(0)
+    return_free_memory()
 
 
 @contextmanager

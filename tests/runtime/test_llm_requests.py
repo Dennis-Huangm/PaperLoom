@@ -4,10 +4,13 @@ import time
 
 import httpx
 import pytest
-from openai import APIStatusError, APITimeoutError, OpenAI
+from openai import APIError, APIStatusError, APITimeoutError, OpenAI
 
 from paperloom.config import AppConfig, LLMConfig
-from paperloom.runtime.model_access.llm import AnswerTruncated, LLMClient, ModelRequest
+from paperloom.runtime.model_access.llm import (
+    BUSY_RETRY_DELAYS, CONTINUE_PROMPT, MAX_CONTINUATIONS, AnswerInterrupted, AnswerTruncated, LLMClient,
+    ModelRequest, is_transient,
+)
 from paperloom.papers.models import Paper, ParsedPaper, VerifiedMetadata
 from paperloom.reports.report import ReportGenerator
 from paperloom.reports.report_checkpoint import CachedModelGateway, ReportCheckpoint, bind_report_checkpoint
@@ -312,33 +315,67 @@ def test_final_synthesis_accepts_complete_json_from_gateway_ignoring_stream(offl
     assert [json.loads(req.content).get("stream") for req in requests] == [True]
 
 
-@pytest.mark.parametrize("ending", ["disconnect", "eof", "provider_error"])
-def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, ending):
-    class PartialStream(httpx.SyncByteStream):
+VALID_REPORT = (
+    "# Offline paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nstreamed answer\n\n"
+    "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
+)
+REPORT_HEAD = VALID_REPORT[:VALID_REPORT.index("streamed answer")]
+
+
+def cut_stream(text, ending):
+    """A stream that delivers ``text`` and then ends without a finish reason."""
+    class CutStream(httpx.SyncByteStream):
         def __iter__(self):
-            yield next(stream_events())
+            yield next(stream_events(parts=(text,)))
             if ending == "disconnect":
                 raise httpx.ReadError("connection reset")
             if ending == "provider_error":
                 yield b'data: {"error":{"message":"upstream error"}}\n\n'
 
-    def respond(request):
-        if len(requests) == 2:
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PartialStream())
-        if len(requests) == 3:
-            valid = (
-                "# Offline paper\n\n## 研究问题与背景\n背景。\n\n## 核心方法\nstreamed answer\n\n"
-                "## 实验设置\n设置。\n\n## 关键结果\n结果。\n\n## 局限性\n局限。"
-            )
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(stream_events(parts=(valid,))))
-        return completion(request)
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=CutStream())
 
+
+def offline_report(offline_llm, tmp_path, respond):
     config = AppConfig(output_dir=str(tmp_path))
-    llm, requests, _ = offline_llm(respond, config.llm)
+    llm, requests, sleeps = offline_llm(respond, config.llm)
     paper = Paper.from_dict({"arxiv_id": "2501.12345", "title": "Offline paper"})
     checkpoint = ReportCheckpoint(config.output_dir, config, paper)
-    reporter = ReportGenerator(llm, config.llm)
     args = (paper, VerifiedMetadata(), ParsedPaper("source", ["source"]), [])
+    return ReportGenerator(llm, config.llm), checkpoint, args, requests
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "provider_error"])
+def test_cut_final_synthesis_continues_from_its_last_complete_line(offline_llm, tmp_path, ending):
+    def respond(request):
+        if len(requests) == 2:
+            return cut_stream(REPORT_HEAD + "half a li", ending)
+        if len(requests) == 3:
+            rest = VALID_REPORT[len(REPORT_HEAD):]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=b"".join(stream_events(parts=(rest,))))
+        return completion(request)
+
+    reporter, checkpoint, args, requests = offline_report(offline_llm, tmp_path, respond)
+    with bind_report_checkpoint(checkpoint):
+        assert "streamed answer" in reporter.generate(*args)
+    continued = json.loads(requests[2].content)["messages"]
+    assert continued[-2] == {"role": "assistant", "content": REPORT_HEAD}
+    assert continued[-1] == {"role": "user", "content": CONTINUE_PROMPT}
+    assert json.loads(requests[1].content)["messages"] == continued[:-2]
+    assert (checkpoint.root / "report-rewrite.json").is_file()
+
+
+def test_final_synthesis_without_a_finish_reason_waits_for_manual_resume(offline_llm, tmp_path):
+    # A stream may end cleanly without a reason; some relays never send one.
+    def respond(request):
+        if len(requests) == 2:
+            return cut_stream(REPORT_HEAD + "half a li", "eof")
+        if len(requests) == 3:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=b"".join(stream_events(parts=(VALID_REPORT,))))
+        return completion(request)
+
+    reporter, checkpoint, args, requests = offline_report(offline_llm, tmp_path, respond)
     with bind_report_checkpoint(checkpoint):
         with pytest.raises(RuntimeError, match="继续全文分析"):
             reporter.generate(*args)
@@ -347,7 +384,64 @@ def test_partial_final_synthesis_waits_for_manual_resume(offline_llm, tmp_path, 
         assert not (checkpoint.root / "report-rewrite.json").exists()
         assert "streamed answer" in reporter.generate(*args)
     assert (checkpoint.root / "report-rewrite.json").is_file()
-    assert [json.loads(req.content).get("stream", False) for req in requests] == [True, True, True]
+
+
+def test_final_synthesis_cut_again_and_again_waits_for_manual_resume(offline_llm, tmp_path):
+    def respond(request):
+        if len(requests) >= 2 and len(requests) <= 2 + MAX_CONTINUATIONS:
+            return cut_stream(f"part {len(requests)}\n", "disconnect")
+        if len(requests) > 2 + MAX_CONTINUATIONS:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=b"".join(stream_events(parts=(VALID_REPORT,))))
+        return completion(request)
+
+    reporter, checkpoint, args, requests = offline_report(offline_llm, tmp_path, respond)
+    with bind_report_checkpoint(checkpoint):
+        with pytest.raises(RuntimeError, match="继续全文分析"):
+            reporter.generate(*args)
+        assert len(requests) == 2 + MAX_CONTINUATIONS
+        assert (checkpoint.root / "chunk-1.json").is_file()
+        assert not (checkpoint.root / "report-rewrite.json").exists()
+        assert "streamed answer" in reporter.generate(*args)
+    assert (checkpoint.root / "report-rewrite.json").is_file()
+
+
+def test_a_cut_json_answer_is_not_continued(offline_llm):
+    llm, requests, _ = offline_llm(lambda request: cut_stream('{"rows": [\n', "disconnect"))
+    with pytest.raises(AnswerInterrupted):
+        llm.complete(ModelRequest(role="table_org", system="s", user="u", json_mode=True))
+    assert len(requests) == 1
+
+
+BUSY = b'data: {"error":{"message":"Concurrency limit exceeded for user, please retry later"}}\n\n'
+
+
+def busy_response():
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=BUSY)
+
+
+def test_a_busy_provider_is_retried_after_a_wait(offline_llm):
+    events = []
+    llm, requests, sleeps = offline_llm(lambda request: busy_response() if len(requests) == 1 else completion(request))
+    assert llm.complete(CHUNK, on_attempt=events.append).text == "streamed answer"
+    assert len(requests) == 2 and sum(sleeps) == pytest.approx(BUSY_RETRY_DELAYS[0])
+    assert [e["status"] for e in events if e["event"] == "finished"] == [429, None]
+
+
+def test_a_busy_provider_is_given_up_after_the_last_wait(offline_llm):
+    llm, requests, sleeps = offline_llm(lambda request: busy_response())
+    with pytest.raises(APIError, match="Concurrency limit"):
+        llm.complete(CHUNK)
+    assert len(requests) == 1 + len(BUSY_RETRY_DELAYS)
+    assert sum(sleeps) == pytest.approx(sum(BUSY_RETRY_DELAYS))
+
+
+def test_a_caller_that_backs_off_itself_sees_the_busy_provider_at_once(offline_llm):
+    llm, requests, sleeps = offline_llm(lambda request: busy_response())
+    with pytest.raises(APIError):
+        llm.complete(ModelRequest(role="extraction", system="s", user="u", transport_retry=False))
+    assert len(requests) == 1 and not sleeps
+    assert is_transient(APIError("Concurrency limit exceeded for user, please retry later", None, body=None))
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])

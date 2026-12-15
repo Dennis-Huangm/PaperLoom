@@ -50,6 +50,16 @@ _ROLE_LABELS: dict[str, str] = {
 
 AttemptCallback = Callable[[dict[str, Any]], None]
 
+# Some relays report a rate or concurrency limit as an error event inside an HTTP 200 stream.
+_PROVIDER_BUSY = re.compile(r"rate.?limit|concurrency limit|too many (?:concurrent )?requests|retry later"
+                            r"|overloaded", re.IGNORECASE)
+# Seconds to wait before each repeat of a request the provider refused as busy.
+BUSY_RETRY_DELAYS = (15.0, 30.0, 60.0)
+# Relays may cut a long stream (one cuts at ten minutes): continue a cut answer this often.
+MAX_CONTINUATIONS = 2
+CONTINUE_PROMPT = ("上一条回答在传输途中断开了，上面是已经收到的部分。请从断开处继续输出剩余内容："
+                   "不要重复已有内容，不要添加任何说明，保持原来的格式，直接接着写到结束。")
+
 
 # What complete() raises once the provider still fails after the retries it allows.
 ProviderError = APIError
@@ -66,8 +76,13 @@ class AnswerTruncated(IncompleteAnswer):
 class AnswerInterrupted(IncompleteAnswer):
     """The answer stopped before its end marker; part of it may have arrived.
 
-    A transport failure after partial text is its ``__cause__``.
+    ``partial`` is the text an attempt received before its stream broke off; the
+    transport failure or provider error event is then its ``__cause__``.
     """
+
+    def __init__(self, message: str, partial: str = "") -> None:
+        super().__init__(message)
+        self.partial = partial
 
 
 class AnswerEmpty(IncompleteAnswer):
@@ -175,8 +190,19 @@ def observe_model_attempts(observer: AttemptCallback | None):
         _OBSERVER.reset(token)
 
 
+def provider_busy(exc: BaseException) -> bool:
+    """A rate or concurrency limit that the provider reported without an HTTP error status."""
+    if not isinstance(exc, APIError) or isinstance(exc, (APIStatusError, APIConnectionError)):
+        return False
+    body = exc.body if isinstance(exc.body, dict) else {}
+    code = str(body.get("code") or body.get("type") or "")
+    return "rate_limit" in code or code == "429" or bool(_PROVIDER_BUSY.search(exc.message or ""))
+
+
 def is_transient(exc: BaseException) -> bool:
     """Whether repeating the failed request shortly may succeed."""
+    if provider_busy(exc):
+        return True
     if isinstance(exc, AnswerInterrupted):
         cause = exc.__cause__
         return is_transient(cause) if isinstance(cause, APIStatusError) else True
@@ -191,6 +217,8 @@ def retry_delay(exc: BaseException) -> float | None:
     None when the provider asks not to retry soon: an exhausted quota, an explicit
     no-retry header or a cooldown longer than ten seconds.
     """
+    if provider_busy(exc):
+        return BUSY_RETRY_DELAYS[0]
     if isinstance(exc, AnswerInterrupted):
         cause = exc.__cause__
         return retry_delay(cause) if isinstance(cause, APIStatusError) else 0.0
@@ -276,7 +304,7 @@ def _read_completion(
             if reason and isinstance(exc, httpx.TransportError):
                 return "".join(parts), reason, usage
             if parts and requires_stop:
-                raise AnswerInterrupted(cut_message) from exc
+                raise AnswerInterrupted(cut_message, "".join(parts)) from exc
             if isinstance(exc, httpx.TransportError) and requires_stop:
                 raise APIConnectionError(request=events.response.request) from exc
             raise
@@ -294,10 +322,16 @@ def _incomplete(request: ModelRequest, content: str, reason: str | None,
         return None if content.strip() else AnswerEmpty(f"{label}未收到完整内容（结束原因 stop，返回空内容）。{hint}")
     if reason is None:
         if content.strip():
+            # A clean end without a reason is not continued: some relays omit the reason.
             return AnswerInterrupted(f"{label}未收到结束标记，已收到部分正文。{hint}")
         return AnswerInterrupted(f"{label}未收到正文或结束标记。{hint}")
     detail = "，返回空内容" if not content.strip() else ""
     return IncompleteAnswer(f"{label}未收到完整内容（结束原因 {reason}{detail}）。{hint}")
+
+
+def _complete_lines(text: str) -> str:
+    """Text up to its last line break; a continuation then starts on a fresh line."""
+    return text[:text.rfind("\n") + 1] if "\n" in text else text
 
 
 def _unsupported_parameter(exc: APIError, kwargs: dict[str, Any]) -> str | None:
@@ -442,7 +476,8 @@ class LLMClient:
         Raises ``AnswerTruncated``, ``AnswerInterrupted`` or ``IncompleteAnswer`` when a
         complete answer is required and missing, the ``validate`` error for an unusable
         answer, and the provider's ``APIError`` once retries are exhausted (see
-        ``is_transient`` and ``retry_delay``).
+        ``is_transient`` and ``retry_delay``). An answer cut off after part of it arrived
+        is continued from its last complete line, up to ``MAX_CONTINUATIONS`` times.
         """
         client, model_name, endpoint_limit, ep_id = self._endpoint_for_role(request.role)
         if client is None:
@@ -458,10 +493,16 @@ class LLMClient:
         with self._param_lock:
             known_unsupported = set(self._unsupported_params.get(ep_id, ()))
 
-        kwargs: dict[str, Any] = {
-            "model": model_name,
-            "messages": self._build_messages(request, single_user="system_role" in known_unsupported),
-        }
+        single_user = "system_role" in known_unsupported
+        prefix = ""  # The received start of an answer the provider cut off.
+
+        def messages() -> list[dict[str, Any]]:
+            built = self._build_messages(request, single_user=single_user)
+            if prefix:
+                built += [{"role": "assistant", "content": prefix}, {"role": "user", "content": CONTINUE_PROMPT}]
+            return built
+
+        kwargs: dict[str, Any] = {"model": model_name, "messages": messages()}
         temperature = self.config.temperature if request.temperature is None else request.temperature
         if "temperature" not in known_unsupported:
             kwargs["temperature"] = temperature
@@ -511,6 +552,8 @@ class LLMClient:
         attempt = 0
         transient_retries = 0
         compat_retries = 0
+        busy_retries = 0
+        continuations = 0
         opt_param_probes = 0
         max_retries = 1 if request.retry_on_error else 0
         previous = ""
@@ -536,6 +579,8 @@ class LLMClient:
                 "output_limit": effective_limit,
                 "read_timeout_seconds": read_timeout,
             }
+            if prefix:
+                diagnostics["continued_chars"] = len(prefix)
 
             def mark_stream_time(name: str) -> None:
                 # Elapsed since this attempt started. An event can precede visible JSON.
@@ -563,6 +608,7 @@ class LLMClient:
                         diagnostics[name] = count
                 if (
                     not content.strip()
+                    and not prefix
                     and reason in {"stop", None}
                     and (transient_retries + compat_retries) < max_retries
                 ):
@@ -572,11 +618,13 @@ class LLMClient:
                     transient_retries += 1
                     delay = 1.0
                 else:
-                    if requires_stop:
+                    # A continuation that finds nothing left to write completes the answer.
+                    if requires_stop and not (prefix and reason == "stop" and not content.strip()):
                         incomplete = _incomplete(request, content, reason, effective_limit)
                         if incomplete is not None:
                             raise incomplete
-                    elif not content.strip():
+                    content = prefix + content
+                    if not requires_stop and not content.strip():
                         raise AnswerEmpty(f"{label}返回空内容。{request.resume_hint}")
                     if request.validate is not None:
                         try:
@@ -603,8 +651,17 @@ class LLMClient:
                 outcome = type(exc).__name__
                 failure = connection_failure(exc, progress.chars, "response_headers_seconds" in diagnostics)
                 if isinstance(exc, IncompleteAnswer):
-                    raise
-                status = exc.status_code if isinstance(exc, APIStatusError) else None
+                    # JSON mode would make the continuation a separate object.
+                    if (not isinstance(exc, AnswerInterrupted) or not exc.partial.strip() or request.json_mode
+                            or not (request.retry_on_error and request.transport_retry)
+                            or continuations >= MAX_CONTINUATIONS):
+                        raise
+                    continuations += 1
+                    prefix += _complete_lines(exc.partial)
+                    kwargs["messages"] = messages()
+                    continue
+                busy = provider_busy(exc)
+                status = exc.status_code if isinstance(exc, APIStatusError) else 429 if busy else None
                 sent = dict(kwargs)
                 if stream:
                     sent["stream"] = True
@@ -622,7 +679,8 @@ class LLMClient:
                     with self._param_lock:
                         self._unsupported_params.setdefault(ep_id, set()).add(parameter)
                     if parameter == "system_role":
-                        kwargs["messages"] = self._build_messages(request, single_user=True)
+                        single_user = True
+                        kwargs["messages"] = messages()
                     elif parameter == "stream_options":
                         include_usage = False
                     elif parameter == "stream":
@@ -633,15 +691,23 @@ class LLMClient:
                     else:
                         kwargs.pop(parameter, None)
                     continue
-                if (not request.transport_retry or not is_transient(exc)
-                        or (transient_retries + compat_retries) >= max_retries
-                        or not isinstance(exc, (APIConnectionError, APIStatusError))):
-                    raise
-                delay_value = retry_delay(exc)
-                if delay_value is None:
-                    raise
-                transient_retries += 1
-                delay = delay_value
+                if busy:
+                    # Slots free up as other long answers finish, so wait longer each time.
+                    if (not (request.retry_on_error and request.transport_retry)
+                            or busy_retries >= len(BUSY_RETRY_DELAYS)):
+                        raise
+                    delay = BUSY_RETRY_DELAYS[busy_retries]
+                    busy_retries += 1
+                else:
+                    if (not request.transport_retry or not is_transient(exc)
+                            or (transient_retries + compat_retries) >= max_retries
+                            or not isinstance(exc, (APIConnectionError, APIStatusError))):
+                        raise
+                    delay_value = retry_delay(exc)
+                    if delay_value is None:
+                        raise
+                    transient_retries += 1
+                    delay = delay_value
                 if requires_stop and status == 524 and not stream:
                     with self._param_lock:
                         unsupported = self._unsupported_params.get(ep_id, ())
