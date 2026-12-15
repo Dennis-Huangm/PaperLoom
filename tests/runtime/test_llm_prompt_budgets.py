@@ -6,14 +6,10 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
-import httpx
-from openai import APIStatusError
-
 from paperloom.config import AppConfig
 from paperloom.discovery.active_search import ActiveSearch
 from paperloom.papers.models import Paper
 from paperloom.profiles.direction_overview import OverviewGenerator
-from paperloom.reading.reading_model import create_completion, run_reading
 from paperloom.reports.comparison import ComparisonService, _bounded_comparison_input
 from paperloom.reports.weekly import WeeklySynthesizer
 from paperloom.discovery.rerank import _BATCH_MAX_CHARS, _BATCH_MAX_PAPERS, rerank
@@ -231,79 +227,3 @@ def test_comparison_service_bounds_five_paper_prompt_without_breaking_snapshot_v
     )
     assert rejected == 0
     assert matrix["P1"]["研究问题"]["evidence"] == ["P1:A"]
-
-
-def test_reading_model_retries_524_and_initial_empty_completion(monkeypatch) -> None:
-    monkeypatch.setattr("paperloom.reading.reading_model.time.sleep", lambda _s: None)
-    attempts = 0
-
-    def create(**_kwargs):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            req = httpx.Request("POST", "https://relay.example/v1/chat/completions")
-            resp = httpx.Response(524, request=req)
-            raise APIStatusError("timeout", response=resp, body=None)
-        return "ok"
-
-    fake_client = SimpleNamespace(
-        with_options=lambda **_kw: SimpleNamespace(
-            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
-        )
-    )
-    assert create_completion(fake_client, lambda **_kw: None, lambda: None, model="m") == "ok"
-    assert attempts == 2
-
-    # First-turn 0-token empty stop retries once and recovers.
-    stream_calls = 0
-
-    def create_stream(**_kwargs):
-        nonlocal stream_calls
-        stream_calls += 1
-        if stream_calls == 1:
-            return iter(
-                [
-                    SimpleNamespace(
-                        choices=[
-                            SimpleNamespace(
-                                delta=SimpleNamespace(content="", reasoning_content=None, tool_calls=None),
-                                finish_reason="stop",
-                            )
-                        ],
-                        usage=None,
-                    )
-                ]
-            )
-        return iter(
-            [
-                SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            delta=SimpleNamespace(content="恢复后的回答。", reasoning_content=None, tool_calls=None),
-                            finish_reason="stop",
-                        )
-                    ],
-                    usage=None,
-                )
-            ]
-        )
-
-    stream_client = SimpleNamespace(
-        with_options=lambda **_kw: SimpleNamespace(
-            chat=SimpleNamespace(completions=SimpleNamespace(create=create_stream))
-        )
-    )
-    sources = SimpleNamespace(tools=[], images=False)
-    text, limited = run_reading(
-        stream_client,
-        "m",
-        [{"role": "user", "content": "解释核心思想"}],
-        sources,
-        lambda **_kw: None,
-        lambda: None,
-        max_tools=0,
-        max_tokens=2000,
-    )
-    assert stream_calls == 2
-    assert text == "恢复后的回答。"
-    assert limited is False

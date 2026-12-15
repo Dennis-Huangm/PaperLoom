@@ -1,10 +1,10 @@
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from paperloom.runtime.model_access.llm import ModelResponse
 from paperloom.utils import write_json
 from paperloom.web import create_app
 from tests.reading.test_reading_chat import config_path, wait_answer
@@ -21,14 +21,14 @@ def test_session_snapshots_survive_rewrites_restart_retry_and_rollback(config_pa
     monkeypatch.setenv('LLM_API_KEY', 'fixture')
     seen = []
 
-    def read(_client, _model, _messages, sources, update, checkpoint, **kwargs):
+    def read(_gateway, _messages, sources, update, checkpoint, **kwargs):
         result = sources.execute('read_report', {'paper_id': '2401.12345v1'})
         seen.append((result['text'], result['total_chars']))
         return 'done', False
 
     monkeypatch.setattr('paperloom.reading.reading_chat.run_reading', read)
-    summary = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='summary'))])
-    monkeypatch.setattr('paperloom.reading.reading_chat.create_completion', lambda *a, **kw: summary)
+    monkeypatch.setattr('paperloom.reading.reading_chat.LLMClient.complete',
+                        lambda self, request, **kw: ModelResponse(text='summary', finish_reason='stop'))
 
     def ask(client, sid, request_id, **extra):
         response = client.post(f'/api/reading/sessions/{sid}/messages',
@@ -104,7 +104,7 @@ def test_retry_legacy_single_paper_message_reads_its_original_report(config_path
                                                    'messages': [message]})
     monkeypatch.setenv('LLM_API_KEY', 'fixture')
 
-    def read(_client, _model, _messages, sources, update, checkpoint, **kwargs):
+    def read(_gateway, _messages, sources, update, checkpoint, **kwargs):
         return sources.execute('read_report', {'paper_id': '2401.12345v1'})['text'], False
 
     monkeypatch.setattr('paperloom.reading.reading_chat.run_reading', read)

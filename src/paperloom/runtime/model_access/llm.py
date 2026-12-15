@@ -3,7 +3,10 @@
 Callers state their policy on the ``ModelRequest`` (whether a complete answer is
 required, who retries transient failures, how to validate the text, what to call the
 step). The gateway owns the transport: streaming, gateways that ignore ``stream``,
-learned fallbacks for unsupported parameters, ``Retry-After`` and budgets.
+learned fallbacks for unsupported parameters, ``Retry-After`` and budgets. A
+conversation that calls tools, as the reading chat does, streams each turn as a
+``ChatTurn`` with the same waits and parameter fallbacks, outside budgets and attempt
+observers.
 """
 from __future__ import annotations
 
@@ -152,6 +155,42 @@ class ModelResponse:
     streamed: bool = False
     elapsed_seconds: float = 0.0
     from_cache: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ChatTurn:
+    """One streamed request of a conversation that may call tools (the reading chat)."""
+
+    messages: list[dict[str, Any]]
+    max_tokens: int
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | None = None
+    reasoning_effort: str = ""
+    # A turn that runs away with tool calls is stopped before its stream ends.
+    max_tool_calls: int = 30
+    max_argument_chars: int = 16000
+
+
+@dataclass(frozen=True, slots=True)
+class TurnResult:
+    text: str
+    # The latest TURN_REASONING_KEPT characters of the turn's reasoning.
+    reasoning: str
+    # All reasoning characters streamed, to estimate cost when usage is not reported.
+    reasoning_chars: int
+    tool_calls: list[dict[str, Any]]
+    finish_reason: str | None
+    completion_tokens: int | None = None
+
+
+class UnusableTurn(RuntimeError):
+    """A turn the caller cannot use, such as one requesting too many tools; for users."""
+
+
+# Waits for transient failures of one turn, after the first attempt.
+TURN_TRANSIENT_RETRIES = 2
+# A turn keeps only the end of a long reasoning passage; earlier thoughts are counted.
+TURN_REASONING_KEPT = 24000
 
 
 class ModelGateway(Protocol):
@@ -344,6 +383,61 @@ def _read_completion(
                 raise APIConnectionError(request=events.response.request) from exc
             raise
     return "".join(parts), reason, usage
+
+
+def _read_turn(raw_client, kwargs: dict[str, Any], turn: ChatTurn,
+               on_delta: Callable[[str, str], None], checkpoint: Callable[[], None]) -> TurnResult:
+    stream = raw_client.chat.completions.create(**kwargs)
+    text = reasoning = ""
+    reasoning_chars = 0
+    calls: dict[int, dict[str, Any]] = {}
+    reason = tokens = None
+    try:
+        for chunk in stream:
+            checkpoint()
+            # Some compatible services send usage in a final chunk with no choices.
+            used = getattr(getattr(chunk, "usage", None), "completion_tokens", None)
+            if isinstance(used, int) and used > 0:
+                tokens = used
+            if not getattr(chunk, "choices", None):
+                continue
+            choice = chunk.choices[0]
+            reason = choice.finish_reason or reason
+            delta = choice.delta
+            if delta is None:
+                continue
+            thought = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            thought = thought if isinstance(thought, str) else ""
+            if thought:
+                reasoning_chars += len(thought)
+                reasoning = (reasoning + thought)[-TURN_REASONING_KEPT:]
+            text += delta.content or ""
+            if thought or delta.content:
+                on_delta(text, reasoning)
+            for part in delta.tool_calls or []:
+                if len(calls) >= turn.max_tool_calls and part.index not in calls:
+                    raise UnusableTurn("模型一次请求的工具过多")
+                entry = calls.setdefault(part.index, {"id": "", "type": "function",
+                                                      "function": {"name": "", "arguments": ""}})
+                if part.id:
+                    entry["id"] = part.id
+                if part.function:
+                    entry["function"]["name"] += part.function.name or ""
+                    entry["function"]["arguments"] += part.function.arguments or ""
+                    if len(entry["function"]["arguments"]) > turn.max_argument_chars:
+                        raise UnusableTurn("工具参数过长")
+    except (httpx.TransportError, APIError) as exc:
+        # A turn that already finished keeps its answer; any other break is transient.
+        if not reason:
+            if isinstance(exc, httpx.TransportError):
+                request = getattr(getattr(stream, "response", None), "request", None)
+                raise APIConnectionError(request=request or httpx.Request("POST", str(raw_client.base_url))) from exc
+            raise
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+    return TurnResult(text, reasoning, reasoning_chars, list(calls.values()), reason, tokens)
 
 
 def _incomplete(request: ModelRequest, content: str, reason: str | None,
@@ -798,6 +892,103 @@ class LLMClient:
                         delay -= interval
                 finally:
                     progress.close()
+
+    def stream_turn(
+        self,
+        turn: ChatTurn,
+        on_delta: Callable[[str, str], None],
+        *,
+        on_wait: Callable[[str], None] | None = None,
+        checkpoint: Callable[[], None] = task_checkpoint,
+    ) -> TurnResult:
+        """Stream one conversation turn and return its text, reasoning and tool calls.
+
+        ``on_delta(text, reasoning)`` receives what the turn has produced so far. Until it is
+        first called, a busy provider waits ``BUSY_RETRY_DELAYS``, other transient failures
+        follow ``retry_delay`` (at most ``TURN_TRANSIENT_RETRIES`` times), and parameters the
+        provider rejects are learned and dropped as in ``complete``. Once something was
+        shown, reasoning included, a failure is raised instead, so the caller keeps what its
+        reader saw. ``on_wait`` describes each wait; ``checkpoint`` runs between stream
+        events and during waits and may raise to stop. Raises the provider's error once
+        retries are exhausted and ``UnusableTurn`` for a turn that cannot be used.
+
+        Unlike ``complete``, a turn reserves no model budget, reports to no attempt
+        observer and needs a provider that streams: interactive reading runs outside
+        report tasks.
+        """
+        client, model_name, _, ep_id = self._endpoint_for_role("general")
+        if client is None:
+            raise RuntimeError(
+                f"LLM 未配置：请设置 {self.config.api_key_env}，或同时配置本地 OpenAI-compatible base URL。"
+            )
+        raw_client = client.with_options(max_retries=0, timeout=_request_timeout(self.config.request_timeout_seconds))
+        attempt = busy_retries = transient_retries = probes = 0
+        while True:
+            attempt += 1
+            checkpoint()
+            with self._param_lock:
+                unsupported = set(self._unsupported_params.get(ep_id, ()))
+            kwargs: dict[str, Any] = {"model": model_name, "messages": turn.messages, "stream": True}
+            if "stream_options" not in unsupported:
+                kwargs["stream_options"] = {"include_usage": True}
+            kwargs["max_completion_tokens" if "max_tokens" in unsupported else "max_tokens"] = turn.max_tokens
+            if turn.reasoning_effort and "reasoning_effort" not in unsupported:
+                kwargs["reasoning_effort"] = turn.reasoning_effort
+            if turn.tools:
+                kwargs["tools"] = turn.tools
+                if turn.tool_choice:
+                    kwargs["tool_choice"] = turn.tool_choice
+            started = time.monotonic()
+            outcome, status, delay, busy = "interrupted", None, 0.0, False
+            shown = False
+
+            def show(text: str, reasoning: str) -> None:
+                nonlocal shown
+                shown = True
+                on_delta(text, reasoning)
+
+            try:
+                result = _read_turn(raw_client, kwargs, turn, show, checkpoint)
+                outcome = "success"
+                return result
+            except APIError as exc:
+                outcome = type(exc).__name__
+                if shown:
+                    raise
+                parameter = _unsupported_parameter(exc, kwargs)
+                if parameter in {"stream_options", "reasoning_effort", "max_tokens"} and probes < 3:
+                    probes += 1
+                    with self._param_lock:
+                        self._unsupported_params.setdefault(ep_id, set()).add(parameter)
+                    continue
+                busy = provider_busy(exc)
+                status = exc.status_code if isinstance(exc, APIStatusError) else 429 if busy else None
+                if busy:
+                    if busy_retries >= len(BUSY_RETRY_DELAYS):
+                        raise
+                    delay = BUSY_RETRY_DELAYS[busy_retries]
+                    busy_retries += 1
+                else:
+                    wait = retry_delay(exc) if is_transient(exc) else None
+                    if wait is None or transient_retries >= TURN_TRANSIENT_RETRIES:
+                        raise
+                    delay = max(wait, 0.5 * (transient_retries + 1))
+                    transient_retries += 1
+            except BaseException as exc:
+                outcome = type(exc).__name__
+                raise
+            finally:
+                logger.info("model_request kind=turn attempt=%d outcome=%s status=%s elapsed_seconds=%.3f",
+                            attempt, outcome, status, time.monotonic() - started)
+            if on_wait is not None:
+                count, limit = ((busy_retries, len(BUSY_RETRY_DELAYS)) if busy
+                                else (transient_retries, TURN_TRANSIENT_RETRIES))
+                on_wait(f"模型服务{'繁忙' if busy else '暂时不可用'}，{math.ceil(delay)} 秒后重试（{count}/{limit}）")
+            while delay > 0:
+                checkpoint()
+                interval = min(delay, 0.25)
+                time.sleep(interval)
+                delay -= interval
 
     def chat(
         self,

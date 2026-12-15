@@ -1,11 +1,10 @@
-"""Bounded OpenAI-compatible tool loop and incremental answer transport."""
+"""The reading chat's bounded tool loop; each turn streams through the model gateway."""
 import json
-import time
 from typing import Any
 
-from openai import APIConnectionError, APIStatusError
+from openai import APIConnectionError
 
-from ..runtime.model_access.llm import is_transient, retry_delay
+from ..runtime.model_access.llm import ChatTurn, UnusableTurn
 
 from .reading_sources import TOOLS
 
@@ -30,26 +29,6 @@ paper_id 是论文标识，不是 citation_id。只引用支持当前结论的�
 没有取得依据、范围不全或看不清时说明限制，不把未读到当作论文没有提到。
 发现报告与原文冲突时指出差异，不修改任何资料。只回答当前问题，工具调用和输出有预算。
 '''
-
-
-def create_completion(client, update, checkpoint, **kwargs):
-    """Retry transient request failures only, before any streamed output is consumed."""
-    for attempt in range(3):
-        checkpoint()
-        try:
-            return client.with_options(max_retries=0, timeout=60).chat.completions.create(**kwargs)
-        except (APIConnectionError, APIStatusError) as exc:
-            # The gateway's policy: honour Retry-After, never retry a long cooldown early.
-            wait = retry_delay(exc) if is_transient(exc) else None
-            if attempt == 2 or wait is None:
-                raise
-            update(detail=f'模型服务暂时不可用，正在重试当前请求（{attempt + 1}/2）')
-            # The user can stop during backoff; completed tools are never replayed.
-            deadline = time.monotonic() + max(wait, .5 * (attempt + 1))
-            while time.monotonic() < deadline:
-                checkpoint()
-                time.sleep(.1)
-    raise RuntimeError('模型请求未完成')
 
 
 class ReadingResponseError(RuntimeError):
@@ -134,7 +113,7 @@ def prepare_request_context(messages, question_index):
     return text_size, image_count
 
 
-def run_reading(client, model, messages, sources, update, checkpoint, *, max_tools, max_tokens, reasoning_effort=''):
+def run_reading(gateway, messages, sources, update, checkpoint, *, max_tools, max_tokens, reasoning_effort=''):
     calls_used, remaining = 0, max_tokens
     full = ''
     steps = []
@@ -159,53 +138,29 @@ def run_reading(client, model, messages, sources, update, checkpoint, *, max_too
                         'tools_used': calls_used, 'tools_limit': max_tools if tools else 0,
                         'images': image_count,
                         'summarized': any(isinstance(m.get('content'), str) and '较早讨论滚动摘要' in m['content'] for m in messages)})
-        tool_options = {'tools': tools, 'tool_choice': 'none' if final else 'auto'} if tools else {}
-        stream = create_completion(client, update, checkpoint,
-            model=model, messages=messages, **tool_options,
-            stream=True, max_tokens=allowance,
-            **({'reasoning_effort': reasoning_effort} if reasoning_effort else {}))
-        text = ''
-        # Replace the previous completion's thoughts when new reasoning arrives.
-        # Chunks within this completion still form one continuous passage.
-        reasoning = ''
-        reasoning_chars = 0
-        reported_tokens = None
-        calls: dict[int, dict[str, Any]] = {}
-        reason = None
+        turn = ChatTurn(messages=messages, max_tokens=allowance, tools=tools or None,
+                        tool_choice=('none' if final else 'auto') if tools else None,
+                        reasoning_effort=reasoning_effort)
+        shown = {'text': '', 'reasoning': ''}
+
+        def show(text, reasoning):
+            # Replace the previous completion's thoughts when new reasoning arrives.
+            # Chunks within this completion still form one continuous passage.
+            if reasoning != shown['reasoning']:
+                shown['reasoning'] = reasoning
+                update(reasoning=reasoning, detail='模型正在思考')
+            if text != shown['text']:
+                shown['text'] = text
+                update(text=full + text)
+
         try:
-            for chunk in stream:
-                checkpoint()
-                # Some compatible services send usage in a final chunk with no choices.
-                usage = getattr(getattr(chunk, 'usage', None), 'completion_tokens', None)
-                if isinstance(usage, int) and usage > 0:
-                    reported_tokens = usage
-                if not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                reason = choice.finish_reason or reason
-                delta = choice.delta
-                thought = getattr(delta, 'reasoning_content', None) or getattr(delta, 'reasoning', None)
-                if isinstance(thought, str) and thought:
-                    reasoning_chars += len(thought)
-                    reasoning = (reasoning + thought)[-24000:]
-                    update(reasoning=reasoning, detail='模型正在思考')
-                if delta.content:
-                    text += delta.content
-                    update(text=full + text)
-                for part in delta.tool_calls or []:
-                    if len(calls) >= 30 and part.index not in calls:
-                        raise ReadingResponseError('模型一次请求的工具过多')
-                    entry = calls.setdefault(part.index, {'id': '', 'type': 'function', 'function': {'name': '', 'arguments': ''}})
-                    if part.id:
-                        entry['id'] = part.id
-                    if part.function:
-                        entry['function']['name'] += part.function.name or ''
-                        entry['function']['arguments'] += part.function.arguments or ''
-                        if len(entry['function']['arguments']) > 16000:
-                            raise ReadingResponseError('工具参数过长')
-        finally:
-            if hasattr(stream, 'close'):
-                stream.close()
+            result = gateway.stream_turn(turn, show, on_wait=lambda detail: update(detail=detail),
+                                         checkpoint=checkpoint)
+        except UnusableTurn as exc:
+            raise ReadingResponseError(str(exc)) from None
+        text, reasoning, reason = result.text, result.reasoning, result.finish_reason
+        reasoning_chars, reported_tokens = result.reasoning_chars, result.completion_tokens
+        calls = {index: call for index, call in enumerate(result.tool_calls)}
         # Without reported usage, a length stop spends the allowance. Otherwise
         # estimate from all visible output, including streamed reasoning.
         if reported_tokens is not None:

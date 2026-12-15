@@ -102,7 +102,7 @@ DailyPipeline and feature orchestrators
   and the `label` and `resume_hint` used in progress and failure messages. A missing
   complete answer raises `AnswerTruncated`, `AnswerInterrupted` or `AnswerEmpty` (all
   `IncompleteAnswer`); `is_transient` and `retry_delay` are the one retry policy, shared
-  by the overview backoff and the reading chat's tool loop. A stream that breaks off after
+  by the overview backoff. A stream that breaks off after
   part of the answer arrived is continued: the received text up to its last line break goes
   back as the assistant's message with `CONTINUE_PROMPT`, up to `MAX_CONTINUATIONS` times
   (not in JSON mode, and not when a stream merely ends without a finish reason). A cut after
@@ -116,6 +116,16 @@ DailyPipeline and feature orchestrators
   bound with `observe_model_attempts` (report request logs, daily scoring's 429 signal).
   Feature prompts stay with their features: candidate scoring in `discovery/rerank.py`,
   figure readings in `reports/report_figures.py`.
+- The reading chat has no transport of its own. `reading_chat.generate` opens an
+  `LLMClient` on the reading model's connection; its summaries of earlier discussion are
+  `complete` requests, and every turn of the tool loop (`reading_model.run_reading`) is a
+  `ChatTurn` sent with `stream_turn`, which streams text, reasoning and tool calls back
+  through `on_delta`. Until anything, reasoning included, was shown, a busy provider waits
+  `BUSY_RETRY_DELAYS`, other transient failures follow `retry_delay` and rejected
+  parameters are learned as for `complete`; afterwards a failure ends the answer and keeps
+  what was shown. Unlike `complete`, a turn reserves no model budget, reports to no attempt
+  observer and needs a provider that streams, since reading runs outside report tasks.
+  Tests script turns with `tests/model_fakes.ScriptedTurns`.
 - `static/app.js` retains shared requests, notifications and job state. Settings
   and conference entry scripts load only on their respective pages, after the
   shared script, using content-versioned asset URLs. Page scripts use the small

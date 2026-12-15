@@ -618,7 +618,8 @@ def test_long_history_keeps_messages_and_model_attribution(config_path, monkeypa
     def complete(_self, **kwargs):
         captured.append(kwargs)
         if not kwargs.get('stream'):
-            return NS(choices=[NS(message=NS(content='问题 0 的概念解释与后续讨论。'))])
+            return NS(choices=[NS(message=NS(content='问题 0 的概念解释与后续讨论。'), finish_reason='stop')],
+                      usage=None)
         return iter([NS(choices=[NS(delta=NS(content='通俗概念说明。', tool_calls=None), finish_reason='stop')])])
     monkeypatch.setattr(Completions, 'create', complete)
     with TestClient(create_app(config_path)) as client:

@@ -6,7 +6,7 @@ import inspect
 from typing import Callable
 
 from paperloom.config import LLMConfig
-from paperloom.runtime.model_access.llm import LLMClient, ModelRequest, ModelResponse
+from paperloom.runtime.model_access.llm import ChatTurn, LLMClient, ModelRequest, ModelResponse, TurnResult
 
 Reply = Callable[[ModelRequest], "str | ModelResponse"]
 
@@ -107,3 +107,25 @@ def offline_client(openai_client, config: LLMConfig | None = None) -> LLMClient:
     llm.client = openai_client
     llm.enabled = True
     return llm
+
+
+class ScriptedTurns:
+    """Answer each conversation turn with the next result: a ``TurnResult``, text, or an exception.
+
+    ``turns`` keeps every ``ChatTurn`` in order; text arrives through ``on_delta`` as it would stream.
+    """
+
+    def __init__(self, *results: "TurnResult | str | BaseException") -> None:
+        self.results = list(results)
+        self.turns: list[ChatTurn] = []
+
+    def stream_turn(self, turn: ChatTurn, on_delta, *, on_wait=None, checkpoint=None) -> TurnResult:
+        self.turns.append(turn)
+        result = self.results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        if isinstance(result, str):
+            result = TurnResult(result, "", 0, [], "stop")
+        if result.text or result.reasoning:
+            on_delta(result.text, result.reasoning)
+        return result

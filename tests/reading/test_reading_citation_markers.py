@@ -62,7 +62,7 @@ def test_unknown_grouped_markers_do_not_leak_ids(tmp_path, marker):
     '[[来源:evidence-a],[evidence-b],[invented]]',
 ])
 def test_grouped_citations_survive_answer_completion(config_path, monkeypatch, marker):
-    def run(_client, _model, _messages, sources, update, checkpoint, **kwargs):
+    def run(_gateway, _messages, sources, update, checkpoint, **kwargs):
         citations = [{'id': cid, 'source_id': 'paper', 'page': page,
                       'url': f'/api/reading/sources/paper#page={page}'}
                      for page, cid in enumerate(('evidence-a', 'evidence-b'), 1)]
@@ -97,7 +97,7 @@ def test_normalization_preserves_unrelated_brackets_and_is_idempotent():
 def test_bare_citations_survive_answer_completion(config_path, monkeypatch, marker):
     ids = ['ee528c7f4d6bff44', '2da64cbd1c4752f3']
 
-    def run(_client, _model, _messages, sources, update, checkpoint, **kwargs):
+    def run(_gateway, _messages, sources, update, checkpoint, **kwargs):
         sources.citations = [{'id': cid, 'source_id': 'paper', 'page': page,
                               'url': f'/api/reading/sources/paper#page={page}'}
                              for page, cid in enumerate(ids, 1)]

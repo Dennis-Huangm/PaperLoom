@@ -1,5 +1,7 @@
 """Version-bound reading conversations, independent of report lifecycle."""
+from contextlib import closing
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,6 +21,7 @@ from ..papers.paper_data import base_id, requested_version
 from ..reports.report_store import explicit_report
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint
+from ..runtime.model_access.llm import LLMClient, ModelRequest
 from ..sources.image_headers import image_size
 from ..utils import read_json
 from .session_storage import (discard_progress, display_history, read_session, read_session_history, set_aside,
@@ -26,7 +29,7 @@ from .session_storage import (discard_progress, display_history, read_session, r
 from .reading_sources import ReferencedSources
 from .reading_math import mark_reading_formulas
 from .reading_references import ReadingReferences
-from .reading_model import run_reading, create_completion, failure_message
+from .reading_model import run_reading, failure_message
 from .reading_citations import (
     SOURCE_MARKER,
     normalize_source_markers,
@@ -593,7 +596,7 @@ class ReadingService:
             try:
                 job = self.jobs.submit('reading', value['title'],
                     lambda: self.generate(sid, answer['id'], deepcopy(value), user, deepcopy(config),
-                                          settings, model, key, url),
+                                          settings, model, key_name, url_name),
                     identity=f'reading:{sid}:{request_id}', profile_id=config.profile_id)
             except Exception:
                 answer.update(status='failed', detail='任务提交失败，请重试')
@@ -630,8 +633,7 @@ class ReadingService:
                 value['messages'][-1] = message
                 self.save(value)
 
-    def generate(self, sid, mid, value, user, config, settings, model, key, url):
-        from openai import OpenAI
+    def generate(self, sid, mid, value, user, config, settings, model, key_name, url_name):
         update = lambda **fields: self.update_answer(sid, mid, **fields)
         def checkpoint():
             task_checkpoint()
@@ -641,7 +643,10 @@ class ReadingService:
                     raise TaskCancelled()
         try:
             update(status='running', detail='正在阅读问题')
-            with ResearchClients(config) as clients, OpenAI(api_key=key or 'local', base_url=url, max_retries=0) as client:
+            # The reading model's own connection, through the same gateway as every model call.
+            gateway = LLMClient(replace(config.llm, model=model, api_key_env=key_name, base_url_env=url_name,
+                                        figure_model_preset_id=''))
+            with ResearchClients(config) as clients, closing(gateway):
                 sources = ReferencedSources(self.root, value, user, clients, update, settings['images'])
                 allowed = set(sources.sources)
                 known_citations = {c['id']: c for m in value['messages'][:-2]
@@ -656,12 +661,10 @@ class ReadingService:
                     update(detail='正在整理较早讨论')
                     allowance = min(1000, settings['max_tokens'] // 3)
                     output_budget -= allowance
-                    result = create_completion(client, update, checkpoint,
-                        model=model, messages=[{'role': 'system', 'content':
-                            '压缩阅读讨论，保留用户问题、已解释概念、未决问题和引用 ID。不要创造事实。摘要不是原文证据。'},
-                            {'role': 'user', 'content': text}], max_tokens=allowance)
+                    summary = gateway.complete(ModelRequest(
+                        role='general', user=text, max_tokens=allowance, label='整理较早讨论',
+                        system='压缩阅读讨论，保留用户问题、已解释概念、未决问题和引用 ID。不要创造事实。摘要不是原文证据。')).text
                     checkpoint()
-                    summary = result.choices[0].message.content or ''
                     if not summary.strip():
                         raise RuntimeError('讨论摘要为空，请重试')
                     return summary
@@ -673,7 +676,7 @@ class ReadingService:
                         stored['memory'] = memory
                         self.save(stored)
                     update(summarized=True)
-                answer, limited = run_reading(client, model, messages, sources, update, checkpoint,
+                answer, limited = run_reading(gateway, messages, sources, update, checkpoint,
                     max_tools=settings['max_tools'], max_tokens=output_budget,
                     reasoning_effort=settings['reasoning_effort'])
                 known = {c['id'] for c in sources.citations}
