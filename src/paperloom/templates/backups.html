@@ -6,13 +6,92 @@
   <a href="/status"><i class="fas fa-heartbeat" aria-hidden="true"></i>系统状态</a>
   <a href="/backups" aria-current="page"><i class="fas fa-history" aria-hidden="true"></i>备份与恢复</a>
 </nav>
-<header class="page-heading"><div><p class="section-kicker">LOCAL BACKUP</p><h1>备份与恢复</h1><p>保存全部研究方向的本地记录，在独立目录中检查恢复结果。</p></div><a class="button secondary" href="/settings">返回配置</a></header>
+<header class="page-heading"><div><p class="section-kicker">BACKUP</p><h1>备份与恢复</h1><p>把全部研究方向的资料增量备份到坚果云等 WebDAV 网盘，也可以保存本地备份包。</p></div><a class="button secondary" href="/settings">返回配置</a></header>
 {% if message %}<p class="notice success" role="status">{{ message }}</p>{% endif %}
+{% set cb = config.cloud_backup %}
+{% set running = cloud.running %}
+{% set pending = cloud.pending_import %}
+<section class="form-section cloud-backup" id="cloud" aria-labelledby="cloud-heading"{% if running %} data-cloud-running="{{ running.kind }}"{% endif %}>
+  <header class="settings-card-heading">
+    <div class="settings-card-title"><span class="settings-card-icon"><i class="fas fa-cloud-upload-alt" aria-hidden="true"></i></span><div><h2 id="cloud-heading">云端备份</h2><p>通过 WebDAV 备份配置、方向、笔记、阅读会话和报告。只上传新增或变化的内容，换服务器时可以一键导入。</p></div></div>
+    <span class="settings-scope"><i class="fas fa-desktop" aria-hidden="true"></i>本机 · {{ cloud_device }}</span>
+  </header>
+  {% if cloud_notice %}<p class="notice success" role="status">{{ cloud_notice }}</p>{% endif %}
+  {% if cloud_check %}<p class="notice{% if cloud_check.ok %} success{% endif %}" role="status">{{ cloud_check.message }}</p>{% endif %}
+  {% if running %}
+  <div class="cloud-progress" role="status" aria-live="polite">
+    <strong>{{ '正在备份到云端' if running.kind == 'backup' else '正在下载云端备份' }}{% if running.trigger == 'auto' %}（每日自动备份）{% endif %}</strong>
+    <progress max="100" value="{{ running.percent or 0 }}" data-cloud-progress></progress>
+    <span data-cloud-detail>{{ running.detail }}</span>
+    <form method="post" action="/backups/cloud/stop"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button secondary" type="submit"><i class="fas fa-stop" aria-hidden="true"></i>停止</button></form>
+  </div>
+  {% endif %}
+  {% if pending and pending.status == 'staged' %}
+  <div class="notice cloud-import-ready">
+    <strong>导入已准备好：「{{ pending.device }}」{{ pending.created_at|local_time }} 的备份</strong>
+    <p>已下载并校验 {{ pending.files }} 个文件（{{ (pending.bytes / 1048576)|round(1) }} MB）{% if pending.secrets %}，含 .env 凭据{% endif %}。重启服务时会替换当前的配置、研究方向和输出目录，原数据整体移到 <code>backups/before-import-…</code> 保留。本机的网络代理和云端备份设置保持不变；导入后定时推荐会先暂停，确认无误后在「定时任务」中重新启用。</p>
+    <div class="cloud-actions">
+      <button class="button primary" type="button" id="cloud-apply"{% if not can_restart %} disabled title="当前启动方式由外部程序管理，请手动重启"{% endif %}><i class="fas fa-redo" aria-hidden="true"></i>重启并完成导入</button>
+      <form method="post" action="/backups/cloud/discard" data-confirm="放弃这次导入？已下载的数据会删除，当前数据保持不变。"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button secondary" type="submit">放弃导入</button></form>
+    </div>
+    <p id="cloud-apply-status" role="status" hidden></p>
+  </div>
+  {% elif pending and pending.status == 'failed' %}
+  <div class="notice cloud-import-failed"><strong>上次导入没有完成，当前数据保持原样</strong><p>{{ pending.error }}</p>
+    <div class="cloud-actions">
+      <button class="button secondary" type="button" id="cloud-apply"{% if not can_restart %} disabled title="当前启动方式由外部程序管理，请手动重启"{% endif %}><i class="fas fa-redo" aria-hidden="true"></i>重启并重试导入</button>
+      <form method="post" action="/backups/cloud/discard"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button secondary" type="submit">清除这次导入</button></form>
+    </div>
+    <p id="cloud-apply-status" role="status" hidden></p></div>
+  {% endif %}
+  <dl class="cloud-status">
+    <div><dt>上次备份</dt><dd>{% if cloud.backup %}<span class="{{ 'cloud-ok' if cloud.backup.ok else 'cloud-failed' }}">{{ cloud.backup.finished_at|local_time }} · {{ '成功' if cloud.backup.ok else '未完成' }}</span>{% if cloud.backup.trigger == 'auto' %}（自动）{% endif %}<small>{{ cloud.backup.message }}{% if cloud.backup.warnings %}（{{ cloud.backup.warnings|length }} 条提示：{{ cloud.backup.warnings[:3]|join('；') }}）{% endif %}</small>{% else %}尚未备份{% endif %}</dd></div>
+    <div><dt>自动备份</dt><dd>{% if cb.auto %}每天 {{ cb.time }}（{{ config.timezone }}）{% else %}未开启{% endif %}</dd></div>
+    {% if cloud.import %}<div><dt>上次导入</dt><dd><span class="{{ 'cloud-ok' if cloud.import.ok else 'cloud-failed' }}">{{ cloud.import.finished_at|local_time }} · {{ '已下载' if cloud.import.ok else '未完成' }}</span><small>{{ cloud.import.message }}</small></dd></div>{% endif %}
+    {% if cloud.applied %}<div><dt>已导入</dt><dd>「{{ cloud.applied.device }}」{{ cloud.applied.created_at|local_time }} 的备份<small>导入前的数据保存在 <code>{{ cloud.applied.before }}</code>，确认无误后可以删除。</small></dd></div>{% endif %}
+  </dl>
+  <div class="cloud-actions">
+    <form method="post" action="/backups/cloud/run"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button primary" type="submit"{% if running or not cloud.configured %} disabled{% endif %}><i class="fas fa-cloud-upload-alt" aria-hidden="true"></i>立即备份</button></form>
+    <form method="post" action="/backups/cloud/snapshots"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button secondary" type="submit"{% if not cloud.configured %} disabled{% endif %}><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>查看云端备份 / 导入</button></form>
+  </div>
+  {% if cloud_snapshots is defined and cloud_snapshots is not none %}
+  <div class="cloud-snapshots">
+    <h3>云端备份</h3>
+    {% for item in cloud_snapshots %}
+    <div class="cloud-snapshot">
+      <div><strong>{{ item.created_at|local_time }} · {{ item.device }}</strong><small>{{ item.files }} 个文件 · {{ (item.bytes / 1048576)|round(1) }} MB{% if not item.complete %} · 部分备份，缺 {{ item.missing }} 个文件{% endif %}{% if item.secrets %} · 含 .env 凭据{% endif %}</small></div>
+      <form method="post" action="/backups/cloud/import" data-confirm="导入「{{ item.device }}」{{ item.created_at|local_time }} 的备份？先下载校验，重启服务时才替换当前数据，原数据会保留在 backups/ 中。"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="snapshot" value="{{ item.id }}"><button class="button secondary" type="submit"{% if running %} disabled{% endif %}>导入</button></form>
+    </div>
+    {% else %}<p>这个云端文件夹里还没有备份。</p>{% endfor %}
+  </div>
+  {% endif %}
+  <details class="settings-advanced cloud-settings"{% if not cloud.configured %} open{% endif %}><summary>WebDAV 连接与备份设置</summary>
+  <form method="post" action="/backups/cloud/settings" autocomplete="off"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
+    <div class="config-grid four">
+      <div class="connection-field"><label for="cloud-url">WebDAV 地址</label><input id="cloud-url" name="url" value="{{ cb.url }}" inputmode="url" spellcheck="false" required><small>坚果云为 https://dav.jianguoyun.com/dav/</small></div>
+      <div class="connection-field"><label for="cloud-folder">云端文件夹</label><input id="cloud-folder" name="folder" value="{{ cb.folder }}" spellcheck="false" required><small>不存在时自动创建；多台电脑可共用同一文件夹。</small></div>
+      <div class="connection-field"><label for="cloud-username">账号</label><input id="cloud-username" name="username" value="{{ webdav_username }}" placeholder="坚果云登录邮箱" autocomplete="off" spellcheck="false"><small>保存在本机 .env。</small></div>
+      <div class="connection-field"><label for="cloud-password">应用密码</label><input id="cloud-password" name="password" type="password" value="" placeholder="{{ '已保存，留空不修改' if webdav_password_saved else '第三方应用密码' }}" autocomplete="new-password" spellcheck="false"><small>坚果云网页版「账户信息 → 安全选项 → 第三方应用管理」生成，不是登录密码。</small></div>
+      <div class="connection-field"><label for="cloud-device">本机名称</label><input id="cloud-device" name="device" value="{{ cb.device or cloud_device }}" maxlength="40" required><small>用来区分不同电脑的备份。</small></div>
+      <div class="connection-field"><label for="cloud-keep">保留份数</label><input id="cloud-keep" name="keep" type="number" min="1" max="90" value="{{ cb.keep }}" required><small>本机最多保留的备份份数；资料没有变化时不新增。</small></div>
+      <div class="connection-field"><label for="cloud-time">自动备份时间</label><input id="cloud-time" name="time" type="time" value="{{ cb.time }}" required><small>按设置中的时区 {{ config.timezone }}。</small></div>
+    </div>
+    <div class="switch-panel">
+      <label class="toggle-field"><input class="switch" type="checkbox" role="switch" name="auto" value="true" {% if cb.auto %}checked{% endif %}><span><strong>每天自动备份</strong><small>到点后在后台上传，不占用模型任务队列；错过时段会在当天补上。</small></span></label>
+      <label class="toggle-field"><input class="switch" type="checkbox" role="switch" name="include_pdfs" value="true" {% if cb.include_pdfs %}checked{% endif %}><span><strong>包含 PDF 原文</strong><small>论文 PDF 和阅读原文缓存；关闭可省流量，导入后需要时会重新下载。</small></span></label>
+      <label class="toggle-field"><input class="switch" type="checkbox" role="switch" name="include_secrets" value="true" {% if cb.include_secrets %}checked{% endif %}><span><strong>包含 .env 凭据</strong><small>API Key 等以明文上传到网盘，导入后无需重新填写。</small></span></label>
+    </div>
+    <p class="cloud-scope-note"><i class="fas fa-info-circle" aria-hidden="true"></i>每篇论文只备份最新生成的报告，并保留质量最好的那份；阅读对话和比较仍在用的旧报告也会保留。方向综述只备份当前版本。搜索索引和缓存不备份。坚果云免费版每月上传流量有限，每 30 分钟最多 600 次请求；首次备份可能要分几次完成，中断后会接着上传。</p>
+    <div class="section-save"><span>保存后会立即测试连接。</span><button class="button primary" type="submit">保存并测试连接</button></div>
+  </form>
+  </details>
+</section>
+<h2 class="backup-local-heading">本地备份包</h2>
 {% if restored %}<section class="feedback-panel"><h2>恢复完成</h2><p>恢复目录：<code>{{ restored.target }}</code></p>{% if restored.before %}<p>恢复前的完整目录保存在：<code>{{ restored.before }}</code></p>{% endif %}<p>检查资料后，可在终端运行以下命令启动恢复副本：</p><pre class="search-source-text">paperloom --config "{{ restored.target }}/config.yaml" gui --port 8001</pre><p>该副本使用独立 run 目录。启动不会自动重跑中断任务；请在执行模型任务或同步前检查凭据和外部路径。</p></section>{% endif %}
 {% if pending_restores %}<section class="feedback-panel"><h2>有 {{ pending_restores|length }} 条中断恢复记录</h2><p>整理会在目标目录缺失时放回旧目录；已经发布的新目录继续保留。暂存资料不删除。</p><form method="post" action="/backups/reconcile"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button secondary">整理中断恢复</button></form></section>{% endif %}
-<section class="feedback-panel"><h2>创建备份</h2><p>默认包含配置、全部方向、收藏/阅读/笔记/反馈、推荐记录、版本状态与批次、GUI 任务历史。报告与 PDF 可按需加入，搜索索引可重新建立。</p>
+<section class="feedback-panel"><h2>创建备份</h2><p>默认包含配置、全部方向、收藏/阅读/笔记/反馈、推荐记录、版本状态与批次、阅读对话设置、GUI 任务历史。报告与 PDF 可按需加入，搜索索引可重新建立。</p>
 <form method="post" action="/backups/create"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
-<p><label><input type="checkbox" name="reports" value="true"> 包含报告、周报、比较、图谱及配图</label></p>
+<p><label><input type="checkbox" name="reports" value="true"> 包含报告（每篇论文最新一份）、周报、比较、图谱及配图</label></p>
 <p><label><input type="checkbox" name="reading_sessions" value="true"> 包含阅读会话（含问答、逐轮引用和当时保存的报告正文）</label></p>
 <p><label><input type="checkbox" name="pdfs" value="true"> 包含本地 PDF（同时勾选阅读会话会包含阅读原文缓存，可能较大）</label></p>
 <p><label><input type="checkbox" name="secrets" value="true"> 包含 .env 凭据文件（明文保存，请妥善保管）</label></p>

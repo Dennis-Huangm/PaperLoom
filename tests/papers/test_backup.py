@@ -90,7 +90,7 @@ def test_reading_sessions_restore_question_scope_snapshot_and_optional_pdf(servi
     chat = reading.create(None, mode="workspace")
     chat["messages"] = [{"role": "user", "text": "A separate question", "references": []}]
     reading.save(chat)
-    write_json(reading.folder / "settings" / "config.json", {"model": "private-setting"})
+    write_json(reading.folder / "settings" / "config.json", {"model": "reading-model"})
 
     archive = service.create(reading_sessions=True, pdfs=pdfs)
     plan = service.preview(archive, "copy")
@@ -99,7 +99,7 @@ def test_reading_sessions_restore_question_scope_snapshot_and_optional_pdf(servi
     assert restored.get(session["id"])["messages"] == session["messages"]
     assert restored.present(session["id"])["messages"][1]["text"] == "The first result."
     assert restored.present(chat["id"])["messages"] == chat["messages"]
-    assert not (restored.folder / "settings/config.json").exists()
+    assert read_json(restored.folder / "settings/config.json") == {"model": "reading-model"}
     source_id = references[0]["report"]["source_id"]
     pdf = restored.folder / "sources" / f"{source_id}.pdf"
     if pdfs:
@@ -107,7 +107,8 @@ def test_reading_sessions_restore_question_scope_snapshot_and_optional_pdf(servi
     else:
         assert not pdf.exists()
     manifest = service.inspect(service.create(reports=True, pdfs=True))
-    assert not any(item["path"].startswith("data/.reading/") for item in manifest["files"])
+    assert {item["path"] for item in manifest["files"] if item["path"].startswith("data/.reading/")} == {
+        "data/.reading/settings/config.json"}
 
 
 @pytest.mark.parametrize("stream_large_session", [False, True])
@@ -277,7 +278,7 @@ def test_running_target_and_unmanaged_directories_rejected(service):
 
 
 def test_changed_source_aborts_backup_without_publishing(service):
-    select = service._selection
+    select = service.selection
     def changing(*args):
         result = select(*args)
         if changing.calls:
@@ -285,7 +286,7 @@ def test_changed_source_aborts_backup_without_publishing(service):
         changing.calls += 1
         return result
     changing.calls = 0
-    with patch.object(service, "_selection", side_effect=changing), pytest.raises(ValueError, match="发生变化"):
+    with patch.object(service, "selection", side_effect=changing), pytest.raises(ValueError, match="发生变化"):
         service.create()
     assert not service.list()
 

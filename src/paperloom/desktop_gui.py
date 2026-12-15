@@ -68,8 +68,10 @@ def serve(config, port, directory, state, nonce):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             sock.bind(('127.0.0.1', port))
             from .cli import _load_dotenv
+            from .papers.cloud_backup import apply_pending_import
             from .web import create_app
 
+            apply_pending_import(config)
             _load_dotenv(config.parent / '.env')
             app = create_app(config)
             server, restart = restartable_server(app, port)

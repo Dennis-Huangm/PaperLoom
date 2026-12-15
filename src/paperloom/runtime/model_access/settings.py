@@ -270,15 +270,23 @@ def _parse_dotenv_value(raw: str) -> str:
     return stripped
 
 
-def load_dotenv(path: Path) -> None:
+def dotenv_values(path: Path) -> dict[str, str]:
+    """The assignments in a .env file; the first assignment of a name wins."""
+    values: dict[str, str] = {}
     if not path.exists():
-        return
+        return values
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), _parse_dotenv_value(value))
+        values.setdefault(key.strip(), _parse_dotenv_value(value))
+    return values
+
+
+def load_dotenv(path: Path) -> None:
+    for key, value in dotenv_values(path).items():
+        os.environ.setdefault(key, value)
 
 
 def save_config_settings(config_path: Path, values: dict[str, Any]) -> None:

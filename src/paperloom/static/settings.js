@@ -106,28 +106,23 @@ networkRows.forEach(row => {
 });
 networkAll?.addEventListener('click', () => runNetworkChecks(networkRows));
 
-const restartButton = document.querySelector('#restart-service');
-restartButton?.addEventListener('click', async () => {
-  if (!window.confirm('重启 PaperLoom 服务？运行中的任务会中断，页面恢复后会刷新。请先保存需要保留的设置。')) return;
-  const status = document.querySelector('#restart-service-status');
-  const instance = restartButton.dataset.instance;
-  restartButton.disabled = true;
+// Request a restart, then load `target` (or reload) once a new service instance answers.
+const restartService = async (button, status, instance, request, waiting, target = '') => {
+  button.disabled = true;
   status.hidden = false;
   status.textContent = '正在请求重启…';
   try {
-    const response = await scopedFetch('/api/service/restart', {
-      method:'POST', headers:{'x-paperloom-instance':instance}, signal:AbortSignal.timeout(6000)
-    });
+    const response = await request();
     if (!response.ok) {
       const payload = await readJson(response, '服务未接受重启请求。');
       status.textContent = payload.detail || '服务未接受重启请求。';
-      restartButton.disabled = false;
+      button.disabled = false;
       return;
     }
   } catch {
     // Shutdown can interrupt the acknowledgement. Check the instance before retrying.
   }
-  status.textContent = '正在等待 PaperLoom 服务重新启动…';
+  status.textContent = waiting;
   const slowAfter = Date.now() + 120000;
   while (true) {
     const slow = Date.now() >= slowAfter;
@@ -138,12 +133,23 @@ restartButton?.addEventListener('click', async () => {
       if (response.ok) {
         const result = await readJson(response, '');
         if (result.instance && result.instance !== instance) {
-          window.location.reload();
+          if (target) window.location.replace(target);
+          else window.location.reload();
           return;
         }
       }
     } catch { /* The listener is temporarily offline during restart. */ }
   }
+};
+
+const restartButton = document.querySelector('#restart-service');
+restartButton?.addEventListener('click', () => {
+  if (!window.confirm('重启 PaperLoom 服务？运行中的任务会中断，页面恢复后会刷新。请先保存需要保留的设置。')) return;
+  const instance = restartButton.dataset.instance;
+  restartService(restartButton, document.querySelector('#restart-service-status'), instance,
+    () => scopedFetch('/api/service/restart', {
+      method:'POST', headers:{'x-paperloom-instance':instance}, signal:AbortSignal.timeout(6000)
+    }), '正在等待 PaperLoom 服务重新启动…');
 });
 
 document.querySelectorAll('.credential-visibility').forEach((button) => {
@@ -531,5 +537,48 @@ if (settingsLinks.length) {
   document.querySelector('.settings-content').addEventListener('toggle', scheduleUpdate, true);
 
 }
+
+
+// Cloud backup: follow a running backup or import, confirm imports, restart to apply one.
+const cloudSection = document.querySelector('#cloud[data-cloud-running]');
+if (cloudSection) {
+  const detail = cloudSection.querySelector('[data-cloud-detail]');
+  const bar = cloudSection.querySelector('[data-cloud-progress]');
+  const follow = async () => {
+    try {
+      const response = await scopedFetch('/backups/cloud/status', {cache:'no-store'});
+      const state = await readJson(response, '');
+      if (response.ok && !state.running) {
+        window.location.replace('/backups#cloud');
+        return;
+      }
+      if (state.running) {
+        detail.textContent = state.running.detail;
+        bar.value = state.running.percent ?? bar.value;
+      }
+    } catch { /* Keep following through brief network errors. */ }
+    setTimeout(follow, 2000);
+  };
+  setTimeout(follow, 2000);
+}
+
+document.querySelectorAll('#cloud form[data-confirm]').forEach((form) => {
+  form.addEventListener('submit', (event) => {
+    if (!window.confirm(form.dataset.confirm)) event.preventDefault();
+  });
+});
+
+const cloudApply = document.querySelector('#cloud-apply');
+cloudApply?.addEventListener('click', async () => {
+  if (!window.confirm('现在重启 PaperLoom 并换成导入的数据？当前数据会移到 backups/ 中保留。')) return;
+  let instance = '';
+  try {
+    const current = await fetch('/api/service/instance', {cache:'no-store'});
+    instance = (await readJson(current, '')).instance || '';
+  } catch { /* The restart request below reports an unreachable service. */ }
+  restartService(cloudApply, document.querySelector('#cloud-apply-status'), instance,
+    () => scopedFetch('/backups/cloud/apply', {method:'POST', signal:AbortSignal.timeout(6000)}),
+    '正在重启并替换数据，完成后页面会自动刷新…', '/backups#cloud');
+});
 
 })();

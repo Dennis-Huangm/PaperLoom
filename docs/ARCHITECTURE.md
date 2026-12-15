@@ -646,9 +646,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 
 - `papers/backup.py` defines a version-1 ZIP manifest with explicit project/data namespaces,
   sizes and SHA-256 for every payload. The allowlist includes configuration,
-  profiles, direction state, recommendation JSON, version state/batches and GUI
-  job records. Reports/figures and PDFs are independent opt-ins; PDF-only backups
-  retain adjacent metadata. `.env` is a separate explicit plaintext opt-in.
+  profiles, direction state, recommendation JSON, version state/batches, reading
+  chat preferences and GUI job records. Reports/figures and PDFs are independent
+  opt-ins; PDF-only backups retain adjacent metadata. Superseded report generations
+  are left out. `.env` is a separate explicit plaintext opt-in.
   Runtime environment values, code, external libraries, locks and search caches
   are excluded. Backups are private data, not sanitized exports.
 - Creation streams files, compares selected source membership/size/mtime before
@@ -688,6 +689,56 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   route; generic artifacts deny `backups`/`restored` components as well as private
   job/search data. CLI exposes the same service through `backup` subcommands.
   Restore never targets the live source installation or arbitrary existing folders.
+
+### Cloud backups (WebDAV)
+
+- `runtime/webdav.py` is a small httpx WebDAV client (PROPFIND depth 0/1, MKCOL, PUT, GET,
+  DELETE) that follows the process proxy settings. It retries transport failures and 5xx
+  responses, but not a provider rate limit: Jianguoyun allows 600 requests per 30 minutes
+  (1500 paid), blocks for hours once exceeded, and accepts files up to 500 MB.
+- `papers/cloud_backup.py` stores a repository in one WebDAV folder: `packs/<sha256>.zip`
+  (contents named by SHA-256, about 64 MB each, text deflated), `snapshots/<id>.json.gz`
+  (every path with its content hash and size), a catalogue in two alternating gzip slots
+  (the higher generation wins, so a damaged write leaves the previous one) and a writer
+  lease in `lock.json`. A backup selects what `BackupService.selection` returns with reports,
+  reading sessions and the configured PDF/.env options, reuses hashes while size and mtime
+  are unchanged (`.cloud-backup/hashes.json`), uploads only missing contents in priority
+  order and saves the catalogue after each pack. A failed upload records a partial snapshot;
+  the next run reuses every pack already listed. Unchanged data records no snapshot.
+  Retention keeps each device's newest snapshots plus its newest complete one; packs no
+  snapshot names are deleted after two days, after the catalogue stops naming them.
+- Backup selection, local or cloud, skips report generations a newer one replaces
+  (`superseded_reports`): per paper and direction it keeps the newest report of the latest
+  version and the best report of any version, so an abstract fallback never displaces the
+  only full report. Reports a reading session or comparison names stay, so those
+  conversations can go on after a restore. Direction overview attempts their `state.json`
+  no longer names are left out.
+- An import holds the lease, verifies every pack and file hash, stages the snapshot under
+  `.cloud-backup/import/`, migrates configuration and task paths like a local restore and
+  keeps this installation's `network` and `cloud_backup` sections. `apply_pending_import`
+  runs in `gui_process.run` and the desktop server before `.env` is loaded and the app opens
+  any data. It first checks that the staged configuration loads (a backup from a newer
+  version is refused before anything changes), then journals the swap: configuration,
+  profiles and the `run` entry (a link is moved as a link) go to `backups/before-import-*`,
+  an output folder inside the project goes with them and one outside it stays in place.
+  The staged copies are published, a backed-up `.env` is merged without the local WebDAV
+  account, and `.paperloom-restore.json` pauses schedules until confirmed. Any failure
+  moves every entry back and restores `.env`, the process variables and the restore marker,
+  so the installation is either imported or unchanged; the page can retry the same
+  download. A start interrupted mid-swap finishes the journal.
+- Cloud backups do not wait for background tasks. Each file is read whole once and the
+  application replaces files atomically, so every backed-up file is consistent on its own;
+  a report still being written is complete in the next backup.
+- The lease is written, then read back after a three-second settle, so of two devices that
+  start together only the last writer proceeds; renewals check the token, and imports renew
+  during downloads so no device prunes packs they still need.
+- `runtime/jobs/cloud_backup_runner.py` runs one backup or import at a time on its own
+  thread, outside the job queue and its low-memory slot. A 60-second poller starts the
+  daily backup once its local time has passed and retries a failed one after 30 minutes,
+  three attempts a day. Progress, the last results and the daily attempts live in
+  `.cloud-backup/status.json`; the backups page polls a no-store status route. Settings
+  are validated and saved by `cloud_backup.save_settings`; the connection test runs off
+  the event loop with fewer retries.
 
 ### Explicit multi-profile scheduling
 

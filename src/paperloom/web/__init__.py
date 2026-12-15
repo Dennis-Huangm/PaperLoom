@@ -54,6 +54,7 @@ from .web_catalog import (
     recommendations_for_date,
     result_artifact_url,
 )
+from ..runtime.jobs.cloud_backup_runner import CloudBackupRunner
 from ..runtime.jobs.manager import JobManager
 from ..runtime.network_proxy import apply_proxy
 from .web_artifacts import ReportStaticFiles
@@ -99,13 +100,16 @@ def create_app(config_path: Path | str) -> FastAPI:
     templates.env.filters["clean_summary_text"] = clean_summary_text
     jobs = JobManager(output_root, profile_is_deleted=profiles.is_deleted)
     scheduler = ProfileScheduler(config_path, output_root, jobs)
+    cloud_backup = CloudBackupRunner(config_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         scheduler.start()
+        cloud_backup.start_schedule()
         try:
             yield
         finally:
+            cloud_backup.close()
             scheduler.close()
             jobs.close()
 
@@ -123,6 +127,7 @@ def create_app(config_path: Path | str) -> FastAPI:
     app.state.jobs = jobs
     app.state.profiles = profiles
     app.state.scheduler = scheduler
+    app.state.cloud_backup = cloud_backup
     app.mount("/static", StaticFiles(directory=str(package_root / "static")), name="static")
     app.mount("/artifacts", ReportStaticFiles(directory=str(output_root), html=True), name="artifacts")
 
@@ -264,7 +269,7 @@ def create_app(config_path: Path | str) -> FastAPI:
     schedules_routes.register_routes(app, context, profiles, scheduler, templates)
 
 
-    backups_routes.register_routes(app, config_path, context, jobs, templates)
+    backups_routes.register_routes(app, config_path, context, jobs, templates, cloud_backup)
 
 
     search_routes.register_routes(app, context, current_config, jobs, output_root, project_root, templates)

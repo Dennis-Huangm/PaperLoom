@@ -74,7 +74,9 @@ def run(config, port, managed_nonce=None, open_browser=False):
         return serve(config, port, directory, directory / f'gui-{port}.json', managed_nonce)
 
     from ..cli import _load_dotenv
+    from ..papers.cloud_backup import apply_pending_import
     from ..web import create_app
+    apply_pending_import(config)
     _load_dotenv(config.parent / '.env')
     app = create_app(config)
     server, restart = restartable_server(app, port, open_browser=open_browser)

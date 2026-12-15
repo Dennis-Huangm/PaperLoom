@@ -21,7 +21,9 @@ import yaml
 
 from ..config import load_config
 from ..reading.session_storage import portable_session_chunks
+from ..reports.report_store import StoredReport, iter_report_records, quality_rank
 from ..runtime.jobs.job_store import JobStore
+from .paper_data import base_id
 from .reading_state import _locked
 from ..utils import write_json, read_json
 
@@ -32,6 +34,7 @@ MAX_FILE = 2 * 1024**3
 DATA_DIRS = {"papers", "version-batches", "versions", "weekly", "comparisons", "citations",
              "metadata-cache", "direction-overviews"}
 EXTENSIONS = {".json", ".md", ".html", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg"}
+READING_SETTINGS = ".reading/settings/config.json"
 PROFILE_PATH = re.compile(r"project/profiles/(?:(deleted-profiles)/)?([a-z0-9][a-z0-9-]{0,62}\.yaml)")
 
 
@@ -67,7 +70,8 @@ def allowed(value: str) -> bool:
         return False
     data = parts[1:]
     if data[0] == ".reading":
-        return bool(re.fullmatch(r"data/\.reading/(?:[a-f0-9]{32}\.json|sources/[a-f0-9]{64}\.pdf)", value))
+        return bool(re.fullmatch(r"data/\.reading/(?:[a-f0-9]{32}\.json|sources/[a-f0-9]{64}\.pdf|settings/config\.json)",
+                                 value))
     if any(part.startswith(".") for part in data) and not (len(data) == 2 and data[0] == ".jobs"):
         return False
     if len(data) == 1:
@@ -124,6 +128,119 @@ def rename_directory(source: Path, target: Path) -> None:
             time.sleep(min(.02 * 2**attempt, .2))
 
 
+_REPORT_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}/reports/[^/\"\\\\]+")
+
+
+def _generated(record: StoredReport) -> float:
+    try:
+        return datetime.fromisoformat(str(record.metadata.get("generated_at"))).timestamp()
+    except ValueError:
+        return record.metadata_path.stat().st_mtime
+
+
+def _named_reports(output: Path) -> set[str]:
+    """Report folders a reading session or comparison names; asking on needs the report itself."""
+    named: set[str] = set()
+    for path in (*output.glob(".reading/*.json"), *output.glob("comparisons/**/*.json")):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as source:
+                tail = ""
+                for chunk in iter(lambda: source.read(1024 * 1024), ""):
+                    named.update(_REPORT_FOLDER.findall(tail + chunk))
+                    tail = (tail + chunk)[-512:]
+        except OSError:
+            continue
+    return named
+
+
+def superseded_reports(output: Path) -> set[str]:
+    """Generated folders that a newer generation of the same work replaces, relative to `output`.
+
+    Each paper keeps, per research direction, the newest report of its latest version and its
+    best report of any version, so an abstract fallback never displaces the only full report.
+    Revisions count as generations of their paper. Reports a reading session or comparison
+    names are kept. A direction overview keeps the attempts its state still names. Folders
+    without readable metadata are never superseded.
+    """
+    groups: dict[tuple[str, str], list[tuple[int, float, int, str]]] = {}
+    for record in iter_report_records(output):
+        paper = record.metadata.get("paper")
+        if not isinstance(paper, dict) or not isinstance(paper.get("arxiv_id"), str) or not paper["arxiv_id"]:
+            continue
+        try:
+            generated = _generated(record)
+        except OSError:
+            continue
+        version = paper["version"] if type(paper.get("version")) is int else 0
+        key = (base_id(paper["arxiv_id"]), str(record.metadata.get("profile_id") or ""))
+        groups.setdefault(key, []).append((version, generated, quality_rank(record.metadata),
+                                           record.metadata_path.parent.relative_to(output).as_posix()))
+    superseded = set()
+    for items in groups.values():
+        latest = max(item[0] for item in items)
+        newest = max((item for item in items if item[0] == latest), key=lambda item: item[1])
+        best = max(items, key=lambda item: (item[2], item[0], item[1]))
+        superseded.update(item[3] for item in items if item[3] not in {newest[3], best[3]})
+    superseded -= _named_reports(output)
+    for path in output.glob("direction-overviews/*/state.json"):
+        try:
+            state = read_json(path, {})
+        except (OSError, ValueError):
+            continue
+        named = {entry.get("id") for section in ("attempts", "articles")
+                 for entry in ((state.get(section) or {}) if isinstance(state, dict) else {}).values()
+                 if isinstance(entry, dict)}
+        if not named:
+            continue
+        for folder in path.parent.iterdir():
+            if folder.is_dir() and re.fullmatch(r"[0-9a-f]{32}", folder.name) and folder.name not in named:
+                superseded.add(folder.relative_to(output).as_posix())
+    return superseded
+
+
+def needs_migration(name: str) -> bool:
+    """Whether a backed-up file names paths of the installation it came from."""
+    return name == "project/config.yaml" or (name.startswith(("data/.jobs/", "data/version-batches/", "data/version-state-"))
+                                             and name.endswith(".json"))
+
+
+def migrated_payload(name: str, raw: bytes, *, source_project: str | None, source_output: str | None,
+                     target: Path) -> bytes:
+    """Point a backed-up configuration or task record at the installation in `target`.
+
+    The configuration keeps its output in the relative `run` folder. Task, batch and
+    version records have their project and output paths moved from the source prefixes.
+    """
+    if name == "project/config.yaml":
+        config = yaml.safe_load(raw)
+        if not isinstance(config, dict):
+            raise ValueError("备份配置格式错误")
+        config["output_dir"] = "run"
+        return yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode("utf-8")
+    payload = json.loads(raw)
+    def rewrite(value):
+        if isinstance(value, list):
+            return [rewrite(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        result = {}
+        for key, item in value.items():
+            if key in {"project_root", "output_dir", "report_path", "pdf_path"} and isinstance(item, str):
+                normalized = item.replace("\\", "/")
+                for source, destination in ((source_output, target / "run"), (source_project, target)):
+                    prefix = str(source or "").replace("\\", "/").rstrip("/")
+                    if prefix and (normalized.casefold() == prefix.casefold() or normalized.casefold().startswith(prefix.casefold() + "/")):
+                        item = str(destination) + normalized[len(prefix):]
+                        break
+                if key == "project_root":
+                    item = str(target)
+                if key == "output_dir":
+                    item = str(target / "run")
+            result[key] = rewrite(item)
+        return result
+    return json.dumps(rewrite(payload), ensure_ascii=False, indent=2).encode("utf-8")
+
+
 class BackupService:
     def __init__(self, config_path: Path):
         self.config_path = config_path.resolve()
@@ -134,7 +251,8 @@ class BackupService:
         self.backups = contained(self.project / "backups", self.project)
         self.restores = contained(self.project / "restored", self.project)
 
-    def _selection(self, reports: bool, pdfs: bool, secrets: bool, reading_sessions: bool) -> dict[str, Path]:
+    def selection(self, reports: bool, pdfs: bool, secrets: bool, reading_sessions: bool) -> dict[str, Path]:
+        """Backed-up files by archive name; a reading session's `.progress` rides with its JSON."""
         files = {"project/config.yaml": self.config_path}
         if secrets and (self.project / ".env").is_file():
             files["project/.env"] = contained(self.project / ".env", self.project)
@@ -142,8 +260,11 @@ class BackupService:
             key = "project/profiles/" + name
             if allowed(key):
                 files[key] = path
+        superseded = superseded_reports(self.output) if reports or pdfs else set()
         for name, path in inventory(self.output).items():
             key = "data/" + name
+            if "/".join(PurePosixPath(name).parts[:3]) in superseded:
+                continue
             if reading_sessions and re.fullmatch(r"\.reading/[a-f0-9]{32}\.progress", name):
                 # Track concurrent edits through the final stat check. The
                 # archive carries this answer inside its owning session JSON.
@@ -153,7 +274,8 @@ class BackupService:
             if not allowed(key):
                 continue
             parts = PurePosixPath(name).parts
-            if parts[0] == ".reading" and not reading_sessions:
+            # Reading chat preferences are settings, kept without the sessions.
+            if parts[0] == ".reading" and not reading_sessions and name != READING_SETTINGS:
                 continue
             artifact = ("reports" in parts or parts[0] in {"weekly", "comparisons", "citations", "versions", "direction-overviews"}
                         or path.suffix.lower() not in {".json", ".pdf"})
@@ -170,7 +292,7 @@ class BackupService:
         name = f"paperloom-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.zip"
         destination = self.backups / name
         temporary = destination.with_suffix(".tmp")
-        files = self._selection(reports, pdfs, secrets, reading_sessions)
+        files = self.selection(reports, pdfs, secrets, reading_sessions)
         before = {key: (p.stat().st_size, p.stat().st_mtime_ns) for key, p in files.items()}
         if len(files) > MAX_FILES or sum(item[0] for item in before.values()) > MAX_TOTAL:
             raise ValueError("备份超出首版限制（10 万文件 / 20 GiB）")
@@ -198,7 +320,7 @@ class BackupService:
                             "options": {"reports": reports, "pdfs": pdfs, "secrets": secrets,
                                         "reading_sessions": reading_sessions}, "files": entries}
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-            after = self._selection(reports, pdfs, secrets, reading_sessions)
+            after = self.selection(reports, pdfs, secrets, reading_sessions)
             if before != {key: (p.stat().st_size, p.stat().st_mtime_ns) for key, p in after.items()}:
                 raise ValueError("资料在备份期间发生变化，请等待任务结束并停止编辑后重试")
             self.inspect(temporary)
@@ -283,38 +405,8 @@ class BackupService:
         raw = archive.read(name)
         if hashlib.sha256(raw).hexdigest() != record["sha256"]:
             raise ValueError("备份内容已变化，请重新预览")
-        if name == "project/config.yaml":
-            config = yaml.safe_load(raw)
-            if not isinstance(config, dict):
-                raise ValueError("备份配置格式错误")
-            config["output_dir"] = "run"
-            return yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode("utf-8")
-        payload = json.loads(raw)
-        def rewrite(value):
-            if isinstance(value, list):
-                return [rewrite(item) for item in value]
-            if not isinstance(value, dict):
-                return value
-            result = {}
-            for key, item in value.items():
-                if key in {"project_root", "output_dir", "report_path", "pdf_path"} and isinstance(item, str):
-                    normalized = item.replace("\\", "/")
-                    for source, destination in ((manifest.get("source_output"), target / "run"), (manifest.get("source_project"), target)):
-                        prefix = str(source or "").replace("\\", "/").rstrip("/")
-                        if prefix and (normalized.casefold() == prefix.casefold() or normalized.casefold().startswith(prefix.casefold() + "/")):
-                            item = str(destination) + normalized[len(prefix):]
-                            break
-                    if key == "project_root":
-                        item = str(target)
-                    if key == "output_dir":
-                        item = str(target / "run")
-                result[key] = rewrite(item)
-            return result
-        return json.dumps(rewrite(payload), ensure_ascii=False, indent=2).encode("utf-8")
-
-    @staticmethod
-    def _transform(name):
-        return name == "project/config.yaml" or (name.startswith(("data/.jobs/", "data/version-batches/", "data/version-state-")) and name.endswith(".json"))
+        return migrated_payload(name, raw, source_project=manifest.get("source_project"),
+                                source_output=manifest.get("source_output"), target=target)
 
     def preview(self, archive_path: Path, name: str, mode="keep") -> dict:
         with archive_path.open("rb") as source:
@@ -335,7 +427,7 @@ class BackupService:
                 mapped = self._mapped(record["path"])
                 path = contained(target / mapped, target)
                 fingerprint = record["sha256"]
-                if self._transform(record["path"]):
+                if needs_migration(record["path"]):
                     if record["size"] > 64 * 1024**2:
                         raise ValueError("需要迁移的配置或任务记录过大")
                     fingerprint = hashlib.sha256(self._bytes(archive, record, manifest, target)).hexdigest()
@@ -394,7 +486,7 @@ class BackupService:
                         if other_profile is not None:
                             other_profile.unlink(missing_ok=True)
                         destination.parent.mkdir(parents=True, exist_ok=True)
-                        if self._transform(record["path"]):
+                        if needs_migration(record["path"]):
                             destination.write_bytes(self._bytes(archive, record, manifest, target))
                         else:
                             with archive.open(record["path"]) as source, destination.open("wb") as output:

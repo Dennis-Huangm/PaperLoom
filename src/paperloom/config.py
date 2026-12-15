@@ -217,6 +217,24 @@ class NetworkConfig:
 
 
 @dataclass(slots=True)
+class CloudBackupConfig:
+    """Backups of this installation to a WebDAV folder, such as Jianguoyun (坚果云).
+
+    The account and app password live in .env under the names given here.
+    """
+    url: str = "https://dav.jianguoyun.com/dav/"
+    folder: str = "PaperLoom"
+    device: str = ""
+    username_env: str = "WEBDAV_USERNAME"
+    password_env: str = "WEBDAV_PASSWORD"
+    auto: bool = False
+    time: str = "04:00"
+    include_pdfs: bool = True
+    include_secrets: bool = False
+    keep: int = 14
+
+
+@dataclass(slots=True)
 class AppConfig:
     timezone: str = "Asia/Shanghai"
     output_dir: str = "run"
@@ -233,6 +251,7 @@ class AppConfig:
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
     citations: CitationConfig = field(default_factory=CitationConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    cloud_backup: CloudBackupConfig = field(default_factory=CloudBackupConfig)
 
 
 # Retired settings that older config files, research-direction profiles and saved
@@ -372,4 +391,5 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
         version_sync=_section(VersionSyncConfig, data, "version_sync"),
         citations=_section(CitationConfig, data, "citations"),
         network=_section(NetworkConfig, data, "network"),
+        cloud_backup=_section(CloudBackupConfig, data, "cloud_backup"),
     )
