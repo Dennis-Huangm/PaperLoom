@@ -56,8 +56,8 @@ def _tracking_cards(tree):
         tail = text.split('arXiv:', 1)[1]
         match = re.fullmatch(r'\s*v([1-9]\d*)\s*', tail.split('·')[1]) if '·' in tail else None
         latest = f'最新 v{match[1]}' if match else '版本待核实'
-        sources = [label for label in ('本地报告', 'Zotero') if label in tail]
-        source_names = ' '.join('reports' if label == '本地报告' else 'zotero' for label in sources)
+        sources = ['本地报告'] if '本地报告' in tail else []
+        source_names = 'reports' if sources else ''
         records.append({'sources': sources, 'unknown': not match})
         badges = ''.join(f'<span class="source-chip">{label}</span>' for label in sources)
         # New snapshots include independent material versions after the source label.
@@ -108,13 +108,10 @@ def task_document(source: str, title: str, kind: str, *, asset_base: str = '/sta
     panels = ''.join(f'<section class="result-panel"><h2>{html.escape(name)}</h2><div class="result-prose">{content}</div></section>' for name, content in sections)
     stats, filters, paper_list = '', '', ''
     if cards:
-        counts = [('记录论文', len(records)), ('含本地报告', sum('本地报告' in r['sources'] for r in records)),
-                  ('含 Zotero', sum('Zotero' in r['sources'] for r in records)), ('最新版本待核实', sum(r['unknown'] for r in records))]
+        counts = [('记录论文', len(records)), ('最新版本待核实', sum(r['unknown'] for r in records))]
         stats = '<dl class="result-stats">' + ''.join(f'<div><dt>{name}</dt><dd>{count}<small>篇</small></dd></div>' for name, count in counts) + '</dl>'
-        filters = '<div class="result-filters"><div role="group" aria-label="按来源查看">' + ''.join(
-            f'<button type="button" data-scope="{key}" aria-pressed="{str(key == "all").lower()}">{name}</button>'
-            for key, name in [('all', '全部'), ('reports', '本地报告'), ('zotero', 'Zotero')]) + '</div><label><span class="sr-only">查找论文</span><input type="search" placeholder="搜索标题或 arXiv ID" aria-label="查找论文"></label></div>'
-        paper_list = f'<section class="result-library"><div class="list-heading"><h2>追踪记录</h2><span id="result-count" role="status">{len(records)} 篇</span></div>{filters}<div class="result-papers">{cards}</div><p id="result-empty" hidden>没有符合条件的论文，试试其他来源或关键词。</p></section>'
+        filters = '<div class="result-filters"><label><span class="sr-only">查找论文</span><input type="search" placeholder="搜索标题或 arXiv ID" aria-label="查找论文"></label></div>'
+        paper_list = f'<section class="result-library"><div class="list-heading"><h2>追踪记录</h2><span id="result-count" role="status">{len(records)} 篇</span></div>{filters}<div class="result-papers">{cards}</div><p id="result-empty" hidden>没有符合条件的论文，换个关键词试试。</p></section>'
     assets = html.escape(asset_base.rstrip('/'), quote=True)
     return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)} · PaperLoom</title>
 <script src="{_reader_asset_url(asset_base, 'display-preferences.js')}"></script>

@@ -62,6 +62,7 @@ JOB_LABELS = {
     "version-sync": "同步论文修订版",
     "version-batch": "批量同步论文修订版",
     "citation": "生成相关工作地图",
+    # Retired; kept so earlier job records still load in the task history.
     "obsidian": "同步 Obsidian 知识库",
 }
 
@@ -261,11 +262,6 @@ class JobManager:
             if self.jobs[job_id].kind == "direction-overview" and key == "overview_review":
                 self.checkpoints[job_id][key] = copy.deepcopy(value)
                 self._save(self.jobs[job_id])
-                return
-            # Publish the link on this attempt only. A retry must not inherit it.
-            if self.jobs[job_id].kind == "report" and key == "report_saved":
-                url = result_artifact_url(Path(value["path"]), self.output_root)
-                self._update(job_id, result_url=url)
                 return
             # A nested daily/version workflow must not replace a report request.
             if self.jobs[job_id].kind == "report" and key in {"paper", "report_work", "report_progress"}:

@@ -26,32 +26,16 @@ from tests.versions.test_version_sync import Arxiv, paper, tracked_report
 @pytest.fixture
 def automatic(tmp_path, monkeypatch):
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="test")
-    config.version_tracking.include_zotero = True
-    config.version_sync.zotero = True
+    config.version_sync.report = True
+    # Rounds are limited by paper count here; the model quota has its own test.
+    config.version_sync.max_model_papers = 10
     config.version_tracking.analyze_pdf_diff = False
     clients = SimpleNamespace(arxiv=Arxiv(), alphaxiv=None)
     library = PaperLibraryStore(tmp_path / "run", "test")
     for index in range(1, 4):
         library.add({"paper": paper(1, f"2501.0000{index}").to_dict()}, "Test")
         tracked_report(tmp_path / "run", f"2501.0000{index}")
-    from paperloom.integrations.zotero import ZoteroClient
-    versions = {f"2501.0000{index}": 1 for index in range(1, 4)}
-    class Zotero:
-        def __init__(self, *args, **kwargs):
-            self.client = SimpleNamespace(close=lambda: None)
-        def list_trackable_papers(self):
-            return [{"arxiv_id": aid, "title": aid, "zotero_version": version,
-                     "zotero_keys": [aid], "zotero_library": "test-library"} for aid, version in versions.items()]
-        def library_identity(self):
-            return "test-library"
-        def get_item(self, key):
-            return {"archiveID": key}
-        _arxiv_ids = staticmethod(ZoteroClient._arxiv_ids)
-        def save_paper(self, value, *args, **kwargs):
-            versions[value["arxiv_id"]] = value["version"]
-            return SimpleNamespace(to_dict=lambda: {"item_key": value["arxiv_id"]})
-    monkeypatch.setattr("paperloom.versions.version_tracker.ZoteroClient", Zotero)
-    monkeypatch.setattr("paperloom.versions.version_sync.ZoteroClient", Zotero)
+    monkeypatch.setattr(PaperVersionSync, "_report", lambda self, *args: {})
     tracker = VersionTracker(config, tmp_path, clients=clients)
     return config, clients, tracker, VersionSyncBatch(config, tmp_path)
 
@@ -74,7 +58,7 @@ def test_automatic_rounds_cap_downloads_keep_history_and_do_not_repeat(automatic
     assert "查看本轮自动同步结果" in first.read_text(encoding="utf-8")
     state = batches.recent()[0]
     assert state["origin"] == "automatic" and state["status"] == "succeeded"
-    assert state["options"] == {"report": False, "zotero": True, "obsidian": False}
+    assert state["options"] == {"report": True}
     assert all(item["target_version"] == 3 for item in state["items"])
     tracker.check()
     tracker.check()
@@ -170,16 +154,10 @@ def test_model_paper_limit_and_frozen_export_options(automatic, monkeypatch):
     assert batches.recent()[0]["config"]["version_sync"]["report"] is True
 
 
-@pytest.mark.parametrize(("report_count", "expected_ids"), [
-    (0, list(range(1, 11))),
-    (4, [1, 2, 5, 6, 7, 8, 9, 10]),
-])
-def test_model_paper_quota_only_limits_planned_reports(tmp_path, monkeypatch, report_count, expected_ids):
+def test_model_paper_quota_limits_planned_reports(tmp_path, monkeypatch):
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="test")
-    config.zotero.enabled = config.zotero.attach_pdf = True
-    config.version_sync = VersionSyncConfig(enabled=True, report=True, zotero=True, max_papers=10, max_model_papers=2)
-    items = [{"arxiv_id": f"2501.{n:05}", "sources": ["本地报告", "Zotero"] if n <= report_count else ["Zotero"],
-              "report_version": 1, "zotero_version": 1} for n in range(1, 11)]
+    config.version_sync = VersionSyncConfig(enabled=True, report=True, max_papers=10, max_model_papers=2)
+    items = [{"arxiv_id": f"2501.{n:05}", "sources": ["本地报告"], "report_version": 1} for n in range(1, 11)]
     tracked = {item["arxiv_id"]: {"tracked": True, "latest_version": 2} for item in items}
     monkeypatch.setattr("paperloom.versions.version_auto.tracking_snapshot", lambda *_: {"items": items[::-1]})
     monkeypatch.setattr(VersionSyncBatch, "run", lambda *args, **kwargs: None)
@@ -187,11 +165,9 @@ def test_model_paper_quota_only_limits_planned_reports(tmp_path, monkeypatch, re
     auto = AutomaticVersionSync(config, tmp_path)
     result = auto.run(tracked)
     plan = auto.batches.read(result["batch_id"])
-    assert result["selected"] == len(expected_ids)
-    assert result["deferred"] == len(items) - len(expected_ids)
-    assert [item["arxiv_id"] for item in plan["items"]] == [f"2501.{n:05}" for n in expected_ids]
-    for n, item in zip(expected_ids, plan["items"]):
-        assert item["options"] == {"report": n <= report_count, "zotero": True, "obsidian": False}
+    assert result["selected"] == 2 and result["deferred"] == 8
+    assert [item["arxiv_id"] for item in plan["items"]] == ["2501.00001", "2501.00002"]
+    assert all(item["options"] == {"report": True} for item in plan["items"])
 
 
 def fake_llm(responses=None):
@@ -283,8 +259,9 @@ def test_policy_settings_are_direction_scoped_and_validate_targets(tmp_path):
         assert load_config(config_path).version_sync.enabled
         assert client.post("/versions/policy", data={**values, "max_papers": 0}).status_code == 400
         assert client.post("/versions/policy", data={**values, "max_model_calls": 0}).status_code == 400
-        assert client.post("/versions/policy", data={**values, "zotero": "true"}).status_code == 400
-        assert client.post("/versions/policy", data={**values, "obsidian": "true"}).status_code == 400
+        # Fields of the removed exports are ignored rather than stored.
+        assert client.post("/versions/policy", data={**values, "zotero": "true"}).status_code == 200
+        assert "zotero" not in ProfileManager(tmp_path).get("one")["version_sync"]
         profiles.activate("two")
         assert not load_config(config_path).version_sync.enabled
         assert client.post("/versions/policy", data=values).status_code == 409
@@ -325,17 +302,3 @@ def test_auto_sync_does_not_touch_another_direction(automatic):
     tracker.check()
     assert other_library.all()["2501.00001"]["paper"]["version"] == 1
     assert not (batches.output_root / "papers/other").exists()
-
-
-def test_pending_report_attempt_does_not_block_new_zotero_target(automatic):
-    config, clients, tracker, batches = automatic
-    tracker.check(auto_sync=False)
-    from paperloom.web.web_catalog import version_tracking_data
-    items = version_tracking_data(batches.output_root, "test")["items"]
-    batches.preview(["2501.00001"], items, scope="reports", report=True, origin="automatic")
-    config.version_sync.enabled = True
-    tracker.check()
-    automatic_plans = [batch for batch in batches.recent() if batch["options"]["zotero"]]
-    assert len(automatic_plans) == 1
-    assert {item["arxiv_id"] for item in automatic_plans[0]["items"]} == {
-        "2501.00001", "2501.00002", "2501.00003"}

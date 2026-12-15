@@ -64,11 +64,11 @@ class AutomaticVersionSync:
             model_papers = 0
             for item in candidates:
                 options = update_options(item)
-                if not (options["report"] and policy.report or options["zotero"] and policy.zotero):
+                if not (options["report"] and policy.report):
                     continue
-                item["attempted_targets"] = [target for target in ("report", "zotero")
+                item["attempted_targets"] = [target for target in options
                     if (item["arxiv_id"], item["latest_version"], target) in attempted]
-                remaining = automatic_options(options, report=policy.report, zotero=policy.zotero,
+                remaining = automatic_options(options, report=policy.report,
                                               attempted_targets=item["attempted_targets"])
                 if not any(remaining.values()):
                     result["held"] += 1
@@ -82,8 +82,7 @@ class AutomaticVersionSync:
                 result["status"] = "idle"
             else:
                 batch = self.batches.preview([item["arxiv_id"] for item in selected], selected,
-                                             report=policy.report, zotero=policy.zotero,
-                                             origin="automatic", scope="all")
+                                             report=policy.report, origin="automatic")
                 result["batch_id"] = batch["id"]
                 write_json(self.state_path, result)
                 self.batches.run(batch["id"], clients=clients)

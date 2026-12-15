@@ -31,14 +31,6 @@
         <button class="button secondary" type="submit"><i class="fas fa-chart-line" aria-hidden="true"></i>生成研究周报</button>
       </form>
     </article>
-
-    <article class="task-pane weekly-task-pane obsidian-task-pane">
-      <header><span class="task-icon"><i class="fas fa-gem" aria-hidden="true"></i></span><div><h2>同步 Obsidian 知识库</h2><p>同步每日推荐、论文笔记、图片、周报、研究方向、概念页和 MOC 索引。</p></div></header>
-      <form class="job-form task-form" action="/api/jobs/obsidian" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
-        <small>{% if config.obsidian.enabled %}目标：{{ config.obsidian.vault_path }}\{{ config.obsidian.root_folder }}{% else %}请先在配置中心启用并选择 Obsidian vault。{% endif %}</small>
-        <button class="button secondary" type="submit" {% if not config.obsidian.enabled %}disabled{% endif %}><i class="fas fa-sync-alt" aria-hidden="true"></i>立即同步</button>
-      </form>
-    </article>
   </section>
 
   <section class="queue-section">
@@ -59,7 +51,7 @@
           {% if job.paper_title and job.status in ['succeeded', 'succeeded_with_warnings'] %}<p class="job-paper-title">{{ job.paper_title }}</p>{% endif %}
           <p class="job-detail">
             {% if job.progress is not none %}{{ job.progress }}% · {% endif %}{{ job.detail }}
-            {% if job.progress == 100 and job.report_progress.obsidian_synced %} · Obsidian 同步完成{% endif %}
+            
             {% if job.status == 'running' and job.step_started_at and not job.model_requests %}
               · <time data-step-started-at="{{ job.step_started_at }}" data-status="running">本步用时计算中…</time>
             {% endif %}

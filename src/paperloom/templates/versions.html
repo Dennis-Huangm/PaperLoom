@@ -29,12 +29,10 @@
       </div>
       <div class="version-sync-form batch-options">
         <label><input type="checkbox" name="report" value="true" {% if config.version_sync.report %}checked{% endif %}>生成新版阅读报告</label>
-        <label><input type="checkbox" name="zotero" value="true" {% if config.version_sync.zotero %}checked{% endif %}>同步 Zotero</label>
-
         <button class="button primary" type="submit">保存当前方向策略</button>
       </div>
     </form>
-    <p>仅更新已存在且确认落后的材料，跳过待核实项；未勾选目标时不执行材料更新。报告生成受模型篇数上限约束，余下论文留待后续检查。Obsidian 请使用单篇同步工具。模型请求上限包含图像解读和兼容重试，达到后停止发出模型请求，未完成步骤可手动继续；不限制 token 或费用。版本差异分析由配置页单独控制，不计入此同步上限。</p>
+    <p>仅更新已存在且确认落后的材料，跳过待核实项；未勾选目标时不执行材料更新。报告生成受模型篇数上限约束，余下论文留待后续检查。模型请求上限包含图像解读和兼容重试，达到后停止发出模型请求，未完成步骤可手动继续；不限制 token 或费用。版本差异分析由配置页单独控制，不计入此同步上限。</p>
     <p>失败、中断或未启动的自动批次需在下方手动继续，不会反复自动重试。修改策略只影响后续新批次；已提交的任务沿用原设置。</p>
     {% if not config.version_tracking.enabled %}<p class="version-error">版本追踪未启用，请先到配置页启用。</p>{% elif not config.version_tracking.auto_check %}<p>每日任务自动检查已关闭；当前策略仅在 CLI 检查后执行。</p>{% endif %}
     {% if automatic %}<p role="status">最近自动同步轮次：{{ batch_labels.get(automatic.status, '本轮无新增任务' if automatic.status == 'idle' else automatic.status) }} · 选择 {{ automatic.selected }} 篇 · 因上限推迟 {{ automatic.deferred }} 篇 · 已有自动尝试记录 {{ automatic.held }} 篇。</p>
@@ -45,7 +43,7 @@
   <details class="version-direct version-tool" id="sync-tools">
     <summary class="version-tool-summary">
       <span class="version-tool-icon"><i class="fas fa-file-import" aria-hidden="true"></i></span>
-      <span class="version-tool-copy"><span class="version-tool-title">单篇同步工具</span><span class="version-tool-description">新增阅读材料，或收录到 Zotero 与 Obsidian</span></span>
+      <span class="version-tool-copy"><span class="version-tool-title">单篇同步工具</span><span class="version-tool-description">下载指定论文的最新修订版，可同时生成新版报告</span></span>
       <i class="fas fa-chevron-down version-tool-chevron" aria-hidden="true"></i>
     </summary>
     <div class="version-tool-body">
@@ -53,15 +51,13 @@
     <form class="job-form version-sync-form" action="/api/jobs/version-sync" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
       <label>arXiv ID<input name="arxiv_id" placeholder="例如 2407.05600" required></label>
       <label><input type="checkbox" name="report" value="true">生成新版阅读报告</label>
-      <label><input type="checkbox" name="zotero" value="true" {% if not config.zotero.enabled %}disabled{% endif %}>Zotero 新版附件</label>
-      <label><input type="checkbox" name="obsidian" value="true" {% if not config.obsidian.enabled %}disabled{% endif %}>Obsidian 笔记</label>
       <button class="button primary" type="submit">同步最新版</button>
     </form>
-    <p>默认下载元数据与 PDF，并更新已有收藏。报告生成使用当前模型；外部同步需先在配置页启用。</p>
+    <p>默认下载元数据与 PDF，并更新已有收藏。报告生成使用当前模型。</p>
     </div>
   </details>
   <details class="queue-section version-queue research-queue" id="tracking-jobs" {% if jobs|selectattr("status", "in", ["queued", "running"])|list %}open{% endif %}><summary>后台任务与运行进度</summary>
-    <header><h2>后台任务</h2><a class="button secondary" href="/versions?scope={{ scope }}&view={{ view }}">刷新版本状态</a></header>
+    <header><h2>后台任务</h2><a class="button secondary" href="/versions?view={{ view }}">刷新版本状态</a></header>
     <div id="job-list" class="job-list" aria-live="polite">
       {% for job in jobs if job.kind in ['versions', 'version-sync', 'version-batch'] and job.profile_id == config.profile_id %}
       <article class="job job-{{ job.status }}" data-job-id="{{ job.id }}" data-job-status="{{ job.status }}">
@@ -80,16 +76,14 @@
     <h2>批量同步记录</h2><p>记录在重启后保留。处理中断后可继续；重试沿用预览时的方向、版本、模型及同步目标。</p>
     {% for batch in batches %}
     <details class="version-card" id="batch-{{ batch.id }}"><summary>{{ batch.created_label }} · {{ '自动' if batch.origin == 'automatic' else '手动' }}批次 {{ batch.id[:6] }} · {{ batch_labels[batch.status] }} · 已完成 {{ batch.summary.succeeded }}/{{ batch.summary.total }} 篇</summary>
-      <p>报告：{{ '启用' if batch.options.report else '不生成' }} · Zotero：{{ '启用' if batch.options.zotero else '不导出' }} · Obsidian：{{ '启用' if batch.options.obsidian else '不导出' }}</p>
-      {% if batch.options.report or batch.options.obsidian %}<p>模型：{{ batch.config.llm.model }}{% if batch.options.obsidian %}（笔记摘要也可能调用模型）{% endif %}</p>{% endif %}
+      <p>报告：{{ '启用' if batch.options.report else '不生成' }}</p>
+      {% if batch.options.report %}<p>模型：{{ batch.config.llm.model }}</p>{% endif %}
       {% if batch.origin == 'automatic' %}<p>模型请求：本次执行 {{ batch.model_requests_this_run or 0 }}/{{ batch.config.version_sync.max_model_calls }} 次 · 累计 {{ batch.model_requests_total or 0 }} 次；每次手动继续重新分配同等请求额度。</p>{% endif %}
-      {% if batch.options.zotero %}<p>Zotero：{{ "已有条目（保留所属分类）" if batch.scope else batch.config.zotero.collection_name }}</p>{% endif %}
-      {% if batch.options.obsidian %}<p>Obsidian：{{ batch.config.obsidian.vault_path }}</p>{% endif %}
       <ul class="batch-result-list">
       {% for item in batch['items'] %}<li><strong>{{ item.title }} · v{{ item.target_version }}</strong><span>{{ batch_labels[item.status] }}{% if item.current_stage %} · {{ item.current_stage }}{% endif %}</span>
-        {% if item.options %}<p>目标：{{ "本地报告 " if item.options.report else "" }}{{ "Zotero 原文" if item.options.zotero else "" }}</p>{% endif %}
+        {% if item.options %}<p>目标：{{ "本地报告" if item.options.report else "元数据与 PDF" }}</p>{% endif %}
         {% if item.error %}<p class="version-error">{{ item.error }}</p>{% endif %}
-        {% for name, step in item.steps.items() %}{% if step.status in ['failed', 'degraded', 'interrupted'] %}<p class="version-error">{{ step_labels[name] }}：{{ step.error or batch_labels[step.status] }}</p>{% endif %}{% endfor %}
+        {% for name, step in item.steps.items() if name in step_labels %}{% if step.status in ['failed', 'degraded', 'interrupted'] %}<p class="version-error">{{ step_labels[name] }}：{{ step.error or batch_labels[step.status] }}</p>{% endif %}{% endfor %}
       </li>{% endfor %}
       </ul>
       <footer>{% if batch.summary.remaining %}<form class="job-form" action="/api/jobs/version-batch/{{ batch.id }}" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><button class="button primary" type="submit">{{ '开始此批次' if batch.status == 'preview' else '继续未完成论文' }}（{{ batch.summary.remaining }} 篇）</button></form>{% endif %}

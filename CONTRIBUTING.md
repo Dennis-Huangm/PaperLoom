@@ -44,7 +44,7 @@ src/paperloom/
 ├── papers/          # 论文资料、阅读状态、本地检索与备份
 ├── versions/        # 版本追踪与材料更新
 ├── related_work/    # 相关工作地图
-├── integrations/    # Zotero、Obsidian 与邮件
+├── integrations/    # 邮件
 ├── runtime/
 │   ├── jobs/        # 持久化任务、取消、恢复与调度
 │   └── model_access/ # 模型调用、连接配置与请求预算

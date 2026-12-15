@@ -419,50 +419,6 @@ if (connectionForm && connectionTest) {
   });
 }
 
-const zoteroConnect = document.querySelector('#zotero-connect');
-if (zoteroConnect) {
-  const panel = zoteroConnect.closest('.zotero-connect-panel');
-  const heading = panel.querySelector('strong');
-  const detail = panel.querySelector('p');
-  const observer = new IntersectionObserver(async (entries) => {
-    if (!entries.some(entry => entry.isIntersecting)) return;
-    observer.disconnect();
-    try {
-      const {ready, authorized} = await requestJson('/api/zotero/status', {cache: 'no-store'});
-      if (ready) {
-        heading.textContent = '已检测到 Zotero';
-        detail.textContent = authorized ? '本地 API 已响应，写入授权已配置。' : '请点击右侧按钮并在 Zotero 中批准写入。';
-        if (authorized) zoteroConnect.querySelector('span').textContent = '重新授权';
-      } else {
-        heading.textContent = '尚未连接 Zotero';
-        detail.textContent = '请启动 Zotero，并在“设置 → 高级”中允许本机应用通信。';
-      }
-    } catch {
-      heading.textContent = '无法读取 Zotero 连接状态';
-      detail.textContent = '请刷新页面重试。';
-    } finally {
-      zoteroConnect.disabled = false;
-    }
-  });
-  observer.observe(panel);
-}
-zoteroConnect?.addEventListener('click', async () => {
-  const original = zoteroConnect.innerHTML;
-  zoteroConnect.disabled = true;
-  zoteroConnect.textContent = '等待 Zotero 确认…';
-  try {
-    const response = await scopedFetch(zoteroConnect.dataset.action, {method: 'POST'});
-    const payload = await readJson(response, 'Zotero 授权失败');
-    if (!response.ok) throw new Error(payload.detail || 'Zotero 授权失败');
-    toast(payload.message);
-    window.setTimeout(() => window.location.reload(), 800);
-  } catch (error) {
-    toast(error.message);
-    zoteroConnect.disabled = false;
-    zoteroConnect.innerHTML = original;
-  }
-});
-
 const provider = document.querySelector('#discovery-provider');
 const providerHelp = document.querySelector('#provider-help');
 const alphaEnabled = document.querySelector('[name="alphaxiv_fallback_enabled"]');
@@ -487,6 +443,25 @@ runtimeForm?.addEventListener('invalid', (event) => {
   }
 }, true);
 
+// The switch only edits the form; the route pill changes once the setting is saved.
+const proxySection = document.querySelector('#proxy');
+const proxySwitch = proxySection?.querySelector('#proxy-enabled');
+const proxyUrl = proxySection?.querySelector('#proxy-url');
+const syncProxyField = () => {
+  proxySection.dataset.enabled = String(proxySwitch.checked);
+  proxyUrl.required = proxySwitch.checked;
+};
+proxySwitch?.addEventListener('change', syncProxyField);
+const showProxyRoute = (network) => {
+  const route = proxySection?.querySelector('.proxy-route');
+  if (!route) return;
+  const kind = network.proxy_enabled ? 'proxy' : (proxySection.dataset.inherited === 'true' ? 'environment' : 'direct');
+  route.dataset.route = kind;
+  route.querySelector('[data-route-label]').textContent =
+    kind === 'proxy' ? `经代理 · ${network.proxy_url}` : kind === 'environment' ? '沿用环境变量代理' : '直连';
+  proxyUrl.value = network.proxy_url;
+};
+
 runtimeForm?.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (runtimeForm.getAttribute('aria-busy') === 'true') return;
@@ -499,34 +474,7 @@ runtimeForm?.addEventListener('submit', async (event) => {
   }
   try {
     const payload = await requestJson(runtimeForm.action, {method: 'POST', body: new FormData(runtimeForm)}, '保存运行配置失败，请检查输入。');
-    if (payload.obsidian) {
-      const panel = document.querySelector('#obsidian .zotero-connect-panel');
-      if (panel) {
-        const heading = panel.querySelector('strong');
-        const detail = panel.querySelector('p');
-        if (heading) heading.textContent = payload.obsidian.ready ? 'Obsidian vault 已就绪' : '尚未配置 Obsidian';
-        if (detail) {
-          detail.textContent = payload.obsidian.ready
-            ? `同步目录：${payload.obsidian.detail}`
-            : '选择本机 vault 后，应用会按配置的资料目录同步研究成果。';
-        }
-        const actions = panel.querySelector('.obsidian-actions');
-        if (actions) {
-          let openLink = actions.querySelector('a.button.primary');
-          if (payload.obsidian.open_url) {
-            if (!openLink) {
-              openLink = document.createElement('a');
-              openLink.className = 'button primary';
-              openLink.innerHTML = '<i class="fas fa-external-link-alt" aria-hidden="true"></i>在 Obsidian 打开';
-              actions.append(openLink);
-            }
-            openLink.href = payload.obsidian.open_url;
-          } else {
-            openLink?.remove();
-          }
-        }
-      }
-    }
+    if (payload.network) showProxyRoute(payload.network);
     toast(payload.message || '运行配置已保存。');
   } catch (error) {
     toast(error.message);

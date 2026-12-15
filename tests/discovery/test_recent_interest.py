@@ -274,7 +274,7 @@ def test_daily_run_publishes_profile_scoped_guidance_and_uses_one_snapshot(tmp_p
     config.discovery.recent_library_enabled = enabled
     config.discovery.minimum_concept_groups = 1
     config.discovery.concept_groups = [["robot"]]
-    config.obsidian.enabled = config.weekly.enabled = config.version_tracking.enabled = False
+    config.weekly.enabled = config.version_tracking.enabled = False
     library = PaperLibraryStore(tmp_path / "run", "robotics")
     library.add({"paper": paper("2609.00001", "Tactile grasping").to_dict()}, "Robotics")
     PaperLibraryStore(tmp_path / "run", "biology").add({"paper": paper("2609.00002", "Protein folding").to_dict()}, "Biology")

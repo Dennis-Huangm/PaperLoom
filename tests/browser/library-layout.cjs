@@ -31,7 +31,6 @@ const fs = require('node:fs');
     await card.locator('.library-more>summary').click();
     assert.equal(await card.getByRole('link', {name: '查看 arXiv 原文'}).isVisible(), true);
     assert.equal(await card.getByRole('link', {name: '打开 PDF'}).isVisible(), true);
-    assert.match(await card.getByRole('link', {name: '收录与同步'}).getAttribute('href'), /2407.05600v2/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.keyboard.press('Escape');
     assert.equal(await card.locator('.library-more').getAttribute('open'), null);

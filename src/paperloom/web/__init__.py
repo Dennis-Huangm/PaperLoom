@@ -1,11 +1,8 @@
 from __future__ import annotations
 from ..discovery import abstracts
-from ..discovery import arxiv_client
-from ..integrations import zotero as zotero_adapter
 
 import hashlib
 
-import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -13,14 +10,12 @@ from datetime import datetime
 from paperloom.resources import PACKAGE_ROOT
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .validation import ARXIV_ID_RE
 from .browser_access import browser_error, resolve_browser_access
 from .routes import (
     recommendations as recommendations_routes,
@@ -34,7 +29,6 @@ from .routes import (
     related_work as related_work_routes,
     profiles as profiles_routes,
     settings as settings_routes,
-    zotero as zotero_routes,
     feedback as feedback_routes,
     jobs as jobs_routes,
 )
@@ -46,14 +40,12 @@ from ..reports.render import summary_html
 from ..reports.summary_cleaning import clean_summary_text
 from ..config import AppConfig, load_config
 from ..papers.feedback import FeedbackStore
-from ..papers.models import Paper
 from ..papers.paper_data import local_paper_item, base_id, requested_version
 from ..reports.report_store import explicit_report, StoredReport
 from ..profiles.profiles import ProfileManager
 from .web_conferences import register_conference_routes
 from ..discovery.conference_scope import CONFERENCES, MODES
 from ..runtime.jobs.scheduler import ProfileScheduler
-from ..integrations.zotero import ZoteroAuthorizationRequired, ZoteroClient, ZoteroError, ZoteroUnavailable
 from .web_catalog import (
     DATE_DIR_RE,
     latest_recommendations,
@@ -195,15 +187,6 @@ def create_app(config_path: Path | str) -> FastAPI:
 
     def context(request: Request, active: str, **values: Any) -> dict[str, Any]:
         current = current_config()
-        links_cache: dict[str, dict[str, str]] | None = None
-
-        def get_collection_links(aid: str) -> dict[str, str]:
-            nonlocal links_cache
-            if links_cache is None:
-                from ..integrations.collaboration import PaperCollection
-                links_cache = PaperCollection(current, project_root).page_links()
-            return links_cache.get(base_id(aid), {})
-
         if "date_label" in values and "recommendation_count" in values:
             date_label = values["date_label"]
             recommendation_count = values["recommendation_count"]
@@ -236,7 +219,6 @@ def create_app(config_path: Path | str) -> FastAPI:
             "nav_profiles": nav_profiles,
             "job_load_errors": jobs.load_errors,
             "active_profile": current.profile_id,
-            "collection_links": get_collection_links,
         }
         base.update(values)
         return base
@@ -244,21 +226,6 @@ def create_app(config_path: Path | str) -> FastAPI:
     register_conference_routes(app, templates, context, current_config, jobs, output_root, project_root)
     from .web_reading import register_reading_routes
     register_reading_routes(app, templates, context, current_config, jobs, output_root)
-
-    def raise_zotero_http_error(exc: Exception) -> None:
-        if isinstance(exc, ZoteroAuthorizationRequired):
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if isinstance(exc, ZoteroUnavailable):
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    def recommendation_item(arxiv_id: str, current: AppConfig | None = None) -> dict[str, Any]:
-        current = current or current_config()
-        item = local_paper_item(output_root, current.profile_id, arxiv_id)
-        if item:
-            abstracts.localize_abstracts(current, output_root, [item], generate=False)
-            return item
-        raise HTTPException(status_code=404, detail="当前推荐中没有这篇论文")
 
     def selected_report(arxiv_id: str, report_id: str) -> StoredReport:
         report = explicit_report(output_root, base_id(arxiv_id), report_id)
@@ -284,50 +251,6 @@ def create_app(config_path: Path | str) -> FastAPI:
         # Saving a paper should never wait for or pay for a model request.
         abstracts.localize_abstracts(current, output_root, [item], generate=False)
         return item
-
-    def cached_zotero_pdf(paper: dict[str, Any], enabled: bool) -> Path | None:
-        if not enabled:
-            return None
-        arxiv_id = base_id(str(paper.get("arxiv_id") or ""))
-        if not ARXIV_ID_RE.fullmatch(arxiv_id):
-            raise ZoteroError("论文缺少有效的 arXiv ID")
-        pdf_url = str(paper.get("pdf_url") or "")
-        if not pdf_url:
-            return None
-        if urlparse(pdf_url).hostname not in {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}:
-            raise ZoteroError("PDF 地址不是可信的 arXiv 地址")
-        version = paper.get("version") or requested_version(str(paper.get("arxiv_id") or ""))
-        if version:
-            version = int(version)
-            if version < 1:
-                raise ZoteroError("无效的论文修订版")
-            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}v{version}"
-        # Unknown revisions never reuse an unversioned cache across requests.
-        revision = f"v{version}" if version else f"unknown-{uuid.uuid4().hex}"
-        destination = output_root / "zotero-cache" / f"{arxiv_id.replace('/', '-')}-{revision}.pdf"
-        client = arxiv_client.ArxivClient()
-        try:
-            if version:
-                client.download_version(arxiv_id, version, destination)
-            else:
-                client.download_pdf(Paper.from_dict({**paper, "pdf_url": pdf_url}), destination)
-        finally:
-            client.client.close()
-        return destination
-
-    def save_recommendation_to_zotero(
-        item: dict[str, Any], collection_key: str = "", current: AppConfig | None = None
-    ) -> dict[str, Any]:
-        current = current or current_config()
-        from ..integrations.collaboration import PaperCollection, zotero_result
-        operation = PaperCollection(current, project_root).collect(
-            item, zotero=True, collection_key=collection_key,
-            pdf_loader=cached_zotero_pdf, zotero_factory=zotero_adapter.ZoteroClient)
-        return zotero_result(operation)
-
-    from .web_collection import register_collection_routes
-    register_collection_routes(app, current_config, selected_paper, project_root, cached_zotero_pdf,
-                               templates, context, selected_report=selected_report)
 
     recommendations_routes.register_routes(app, context, current_config, jobs, output_root, profiles, templates)
 
@@ -361,9 +284,6 @@ def create_app(config_path: Path | str) -> FastAPI:
 
 
     settings_routes.register_routes(app, config_path, context, current_config, output_root, profiles, project_root, templates)
-
-
-    zotero_routes.register_routes(app, current_config, output_root, profiles, project_root, raise_zotero_http_error, recommendation_item, save_recommendation_to_zotero)
 
 
     feedback_routes.register_routes(app, context, current_config, output_root, project_root, selected_paper, templates)

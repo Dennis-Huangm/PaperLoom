@@ -8,20 +8,15 @@ const assert = require('node:assert/strict');
     const navigateByClick = async (locator) => Promise.all([page.waitForEvent('load'), locator.click()]);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    let zoteroChecks = 0;
-    await page.route('**/api/zotero/status', route => {
-      zoteroChecks++;
-      return route.fulfill({json: {ready: true, authorized: true}});
+    // Desktop integrations (Zotero, Obsidian) were removed: no sections, no local probes.
+    let integrationRequests = 0;
+    await page.route(/\/api\/(zotero|collection)\b/, route => {
+      integrationRequests++;
+      return route.abort();
     });
-    await page.goto((process.env.SETTINGS_FIXTURE_URL || 'http://127.0.0.1:8774') + '/settings');
-    assert.equal(zoteroChecks, 0);
-    const zoteroLink = page.locator('.settings-section-nav a[href="#zotero"]');
-    await zoteroLink.click();
-    await page.getByRole('button', {name: '重新授权'}).waitFor();
-    await page.locator('.settings-section-nav a[href="#credentials"]').click();
-    await zoteroLink.click();
-    assert.equal(zoteroChecks, 1);
-    await page.locator('.settings-section-nav a[href="#credentials"]').click();
+    await page.goto((process.env.SETTINGS_FIXTURE_URL || 'http://127.0.0.1:8774') + '/settings', {waitUntil: 'networkidle'});
+    assert.equal(await page.locator('#zotero, #obsidian, .settings-section-nav a[href="#zotero"], .settings-section-nav a[href="#obsidian"]').count(), 0);
+    assert.equal(integrationRequests, 0);
     await page.locator('[name=llm_model]').fill('fixture-model');
     await page.locator('#credential-llm_api_key').fill('fixture-key');
     await page.locator('#credential-llm_base_url').fill('https://example.test/v1');
@@ -128,7 +123,8 @@ const assert = require('node:assert/strict');
     assert.equal(await checkbox.isChecked(), !checked);
     const label = await toggle.locator('strong').boundingBox();
     const box = await checkbox.boundingBox();
-    assert(Math.abs(label.y - box.y) < 10 && label.x - box.x < 42);
+    // The label follows its 34px switch on the same line.
+    assert(Math.abs(label.y - box.y) < 10 && label.x - box.x < 52);
     await page.getByText('关键词、概念组与种子论文', {exact: true}).click();
     await page.locator('[name=positive_keywords]').fill('test keyword');
     await page.getByText('关键词、概念组与种子论文', {exact: true}).click();

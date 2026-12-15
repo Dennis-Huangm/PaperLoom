@@ -16,7 +16,6 @@ from paperloom.utils import read_json
 @pytest.mark.parametrize('stage', ['normal', 'outline', 'evidence'])
 def test_pipeline_publishes_frozen_tables_or_preserves_them_after_failed_review(tmp_path, monkeypatch, stage):
     config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='alpha')
-    config.obsidian.enabled = False
     note = '### Table 1: Scores\n| Model | Score |\n|---|---|\n| A | 91.2 |'
     catalogue = ReportTables.from_notes([note], [{'number':1}])
     draft = '# Paper\n\n## 关键结果\n\n[[表格:table-1]]'

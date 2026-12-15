@@ -26,36 +26,37 @@ def test_existing_tracking_result_uses_task_view(tmp_path):
     assert '2601.00001' in response.text
 
 
-def test_new_check_result_is_scoped_and_has_material_versions(tmp_path):
+def test_new_check_result_lists_report_versions_only(tmp_path):
     from types import SimpleNamespace
     from paperloom.config import AppConfig
     from paperloom.utils import write_json
     from paperloom.versions.version_tracker import VersionTracker
-    from tests.versions.test_tracking_scopes import report
+    from tests.versions.test_tracking_sources import report
     from tests.versions.test_version_sync import Arxiv
     config = AppConfig(output_dir=str(tmp_path), profile_id='test')
-    config.zotero.enabled = False
     report(tmp_path)
     write_json(tmp_path / 'version-state-test.json', {'items': {
-        '2501.00002': {'arxiv_id': '2501.00002', 'title': 'Other scope', 'sources': ['Zotero']}}})
+        '2501.00002': {'arxiv_id': '2501.00002', 'title': 'Retired Zotero source', 'sources': ['Zotero']}}})
     with VersionTracker(config, tmp_path, clients=SimpleNamespace(arxiv=Arxiv())) as tracker:
-        page = tracker.check(scope='reports', auto_sync=False)
+        page = tracker.check(auto_sync=False)
     document = page.read_text(encoding='utf-8')
     assert '返回版本追踪' in document
-    assert 'Other scope' not in document
+    assert 'Retired Zotero source' not in document
     assert '本地报告 v1' in document
-    assert '检查范围：本地报告' in document
+    assert '本轮查询 1/1 篇' in document
 
 
-def test_sync_and_batch_outputs_use_task_layout(tmp_path):
+def test_sync_and_batch_outputs_use_task_layout(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from paperloom.config import AppConfig
     from paperloom.versions.version_batch import VersionSyncBatch
+    from paperloom.versions.version_sync import PaperVersionSync
     from tests.versions.test_version_sync import Arxiv
+    monkeypatch.setattr(PaperVersionSync, '_report', lambda self, *args: {})
     config = AppConfig(output_dir=str(tmp_path), profile_id='test')
     service = VersionSyncBatch(config, tmp_path)
-    state = service.preview(['2501.00001'], [{'arxiv_id': '2501.00001', 'title': 'Example',
-        'latest_version': 3, 'local_version': 1}], report=False)
+    state = service.preview(['2501.00001'], [{'arxiv_id': '2501.00001', 'title': 'Example', 'sources': ['本地报告'],
+        'latest_version': 3, 'local_version': 1, 'report_version': 1}])
     page = service.run(state['id'], clients=SimpleNamespace(arxiv=Arxiv(), alphaxiv=None))
     assert '返回版本追踪' in page.read_text(encoding='utf-8')
     sync_page = tmp_path / 'papers/test/2501.00001/index.html'

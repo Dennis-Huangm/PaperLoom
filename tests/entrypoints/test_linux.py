@@ -194,18 +194,6 @@ def test_migrate_windows_paths_preserves_archives_and_preview_is_readonly(tmp_pa
     path = root / "version-state-test.json"
     original = json.dumps({"items": {"paper": {"events": [{"report_path": p} for p in [old, *bad]]}}})
     path.write_text(original, encoding="utf-8")
-    zotero_pdf = root / "zotero-cache" / "paper.pdf"
-    zotero_pdf.parent.mkdir(parents=True)
-    zotero_pdf.write_bytes(b"%PDF-1.4")
-    old_pdf = r"D:\Papers\run\zotero-cache\paper.pdf"
-    receipts = root / "collaboration.json"
-    receipts.write_text(json.dumps({
-        "operations": {"a": {
-            "request": {"report_html": old},
-            "targets": {"zotero": {"downloaded_pdf": {"path": old_pdf, "sha256": "abc"}}},
-        }},
-        "storage_root": r"D:\Papers\run",
-    }), encoding="utf-8")
 
     # CLI preview must stay read-only and never create .jobs/owner.lock.
     monkeypatch.chdir(tmp_path)
@@ -219,21 +207,17 @@ def test_migrate_windows_paths_preserves_archives_and_preview_is_readonly(tmp_pa
     job.write_text(json.dumps({"request": {"project_root": r"D:\Papers"}}), encoding="utf-8")
 
     preview = migrate(tmp_path, root)
-    assert preview.changed == 3 and preview.backup is None
+    assert preview.changed == 2 and preview.backup is None
     assert not (jobs / "owner.lock").exists()
     assert path.read_text(encoding="utf-8") == original
 
     applied = migrate(tmp_path, root, apply=True)
-    assert applied.changed == 3 and applied.backup is not None
+    assert applied.changed == 2 and applied.backup is not None
     assert not applied.skipped and not applied.ambiguous_outputs and not applied.ambiguous_projects
     assert (applied.backup / path.name).read_text(encoding="utf-8") == original
     events = json.loads(path.read_text(encoding="utf-8"))["items"]["paper"]["events"]
     assert [e["report_path"] for e in events] == [str(report), *bad]
     assert json.loads(job.read_text(encoding="utf-8"))["request"]["project_root"] == str(tmp_path.resolve())
-    data = json.loads(receipts.read_text(encoding="utf-8"))
-    assert data["operations"]["a"]["request"]["report_html"] == str(report)
-    assert data["operations"]["a"]["targets"]["zotero"]["downloaded_pdf"]["path"] == str(zotero_pdf)
-    assert data["storage_root"] == r"D:\Papers\run"
 
     again = migrate(tmp_path, root, apply=True)
     assert again.changed == 0 and again.backup is None

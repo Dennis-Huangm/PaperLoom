@@ -54,7 +54,7 @@ class Arxiv:
 @pytest.fixture
 def setup(tmp_path):
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="test", profile_name="Test",
-                       version_tracking=VersionTrackingConfig(include_zotero=False))
+                       version_tracking=VersionTrackingConfig())
     arxiv = Arxiv()
     clients = SimpleNamespace(arxiv=arxiv, alphaxiv=None)
     sync = PaperVersionSync(config, tmp_path, clients=clients)
@@ -133,36 +133,42 @@ def test_retry_runs_only_failed_steps_and_remains_pinned(setup, monkeypatch):
     sync, arxiv, _ = setup
     calls = []
 
-    def generate(value, folder):
+    def offline(value, folder):
         calls.append("report")
+        raise OSError("Model offline")
+
+    def generate(value, folder):
+        calls.append("retry-report")
         path = sync.output_root / "2026-09-23/reports/test/report.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("Full report", encoding="utf-8")
         path.with_suffix(".html").write_text("Full report", encoding="utf-8")
         return {"path": path.relative_to(sync.output_root).as_posix()}
 
-    def zotero(*args):
-        calls.append("zotero")
-        raise OSError("Zotero offline")
-
-    def obsidian(*args):
-        calls.append("obsidian")
-        path = sync.output_root / "note.md"
-        path.write_text("User note", encoding="utf-8")
-        return {"signature": args[-1], "path": str(path)}
-
-    monkeypatch.setattr(sync, "_report", generate)
-    monkeypatch.setattr(sync, "_zotero", zotero)
-    monkeypatch.setattr(sync, "_obsidian", obsidian)
-    sync.sync(paper().arxiv_id, report=True, zotero=True, obsidian=True)
-    assert calls == ["report", "zotero", "obsidian"]
+    monkeypatch.setattr(sync, "_report", offline)
+    sync.sync(paper().arxiv_id, report=True)
     assert operation(sync)["status"] == "partial"
-    monkeypatch.setattr(sync, "_zotero", lambda *args: (calls.append("retry-zotero") or {"signature": args[-1]}))
+    monkeypatch.setattr(sync, "_report", generate)
     arxiv.fail_lookup = True
     sync.sync(paper().arxiv_id, target_version=3, retry=True)
-    assert calls == ["report", "zotero", "obsidian", "retry-zotero", "obsidian"]
+    assert calls == ["report", "retry-report"]
     assert len(arxiv.downloads) == 1
     assert operation(sync)["status"] == "succeeded"
+
+
+def test_retired_export_steps_do_not_affect_status_or_record(setup):
+    sync, arxiv, _ = setup
+    sync.sync(paper().arxiv_id)
+    state = read_json(sync.state_path, {})
+    previous = state["operations"]["3"]
+    previous["options"].update(zotero=True, obsidian=True)
+    previous["steps"]["zotero"] = {"status": "failed", "error": "Zotero offline"}
+    previous["status"] = "partial"
+    write_json(sync.state_path, state)
+    arxiv.fail_lookup = True
+    record = sync.sync(paper().arxiv_id, target_version=3, retry=True)
+    assert operation(sync)["status"] == "succeeded"
+    assert "Zotero" not in record.read_text(encoding="utf-8")
 
 
 def test_degraded_report_can_be_upgraded_without_downloading_again(setup, monkeypatch):
@@ -376,8 +382,7 @@ def test_version_sync_api_validates_input_and_captures_options(tmp_path, monkeyp
         response = client.post("/api/jobs/version-sync", data={"arxiv_id": "2501.00001", "report": "true", "obsidian": "true"})
         assert response.status_code == 202
         assert done.wait(3)
-        assert seen == [("2501.00001", "test", {"target_version": None, "retry": False, "report": True,
-                                              "zotero": False, "obsidian": True})]
+        assert seen == [("2501.00001", "test", {"target_version": None, "retry": False, "report": True})]
 
 
 def test_removed_artifacts_are_not_displayed_as_available(setup):
@@ -393,52 +398,13 @@ def test_removed_artifacts_are_not_displayed_as_available(setup):
     assert not item.get("local_version")
 
 
-def test_sync_cli_exposes_optional_exports_and_pinned_retry():
+def test_sync_cli_exposes_optional_report_and_pinned_retry():
     from paperloom.cli import build_parser
     args = build_parser().parse_args(["sync", "2501.00001", "--target-version", "3", "--retry"])
     assert args.retry and args.target_version == 3
-    assert not args.report and not args.zotero and not args.obsidian
-
-
-def test_sync_obsidian_keeps_handwritten_content_and_old_attachment(setup, tmp_path):
-    from paperloom.config import ObsidianConfig
-    sync, arxiv, _ = setup
-    vault = tmp_path / "vault"
-    vault.mkdir()
-    sync.config.obsidian = ObsidianConfig(enabled=True, vault_path=str(vault), copy_pdf=True)
-    sync.clients.llm = SimpleNamespace(enabled=False)
-    arxiv.latest = 1
-    sync.sync(paper().arxiv_id, obsidian=True)
-    first = operation(sync, 1)["steps"]["obsidian"]
-    assert first["status"] == "succeeded", first
-    from pathlib import Path
-    note = Path(first["path"])
-    note.write_text(note.read_text(encoding="utf-8") + "\nMy handwritten research notes.\n", encoding="utf-8")
-    old_pdf = next(vault.glob("**/v1/paper.pdf"))
-    old_content = old_pdf.read_bytes()
-    arxiv.latest = 3
-    sync.sync(paper().arxiv_id, obsidian=True)
-    assert operation(sync)["steps"]["obsidian"]["status"] == "succeeded"
-    assert "My handwritten research notes." in note.read_text(encoding="utf-8")
-    assert "version: 3" in note.read_text(encoding="utf-8")
-    assert old_pdf.read_bytes() == old_content
-    assert next(vault.glob("**/v3/paper.pdf")).is_file()
-
-
-def test_sync_zotero_receives_exact_revision_files_and_closes_client(setup, monkeypatch):
-    from unittest.mock import Mock
-    import paperloom.versions.version_sync as module
-    sync, _, _ = setup
-    adapter = SimpleNamespace(client=SimpleNamespace(close=Mock()), library_identity=lambda: "test/users/0",
-                              save_paper=Mock(return_value=SimpleNamespace(to_dict=lambda: {"item_key": "ITEM", "created": True})))
-    monkeypatch.setattr(module, "ZoteroClient", lambda _: adapter)
-    sync.sync(paper().arxiv_id, zotero=True)
-    args, kwargs = adapter.save_paper.call_args
-    assert args[0]["version"] == 3
-    assert kwargs["pdf_path"] == sync.root / "v3/paper.pdf"
-    assert kwargs["report_path"] is None
-    adapter.client.close.assert_called_once()
-    assert operation(sync)["steps"]["zotero"]["item_key"] == "ITEM"
+    assert not args.report
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["sync", "2501.00001", "--zotero"])
 
 
 def test_successful_sync_rechecks_current_library_state(setup):
@@ -454,23 +420,6 @@ def test_successful_sync_rechecks_current_library_state(setup):
     assert len(arxiv.downloads) == 1
 
 
-def test_successful_export_rechecks_external_item_on_version_retry(setup, monkeypatch):
-    from unittest.mock import Mock
-    from paperloom.integrations.zotero import ZoteroConflict
-    import paperloom.versions.version_sync as module
-    sync, arxiv, _ = setup
-    adapter = SimpleNamespace(client=SimpleNamespace(close=Mock()), library_identity=lambda: 'test/users/0',
-        save_paper=Mock(side_effect=[SimpleNamespace(to_dict=lambda: {'item_key': 'ITEM', 'created': True}),
-                                    ZoteroConflict('External item was deleted')]))
-    monkeypatch.setattr(module, 'ZoteroClient', lambda _: adapter)
-    sync.sync(paper().arxiv_id, zotero=True)
-    assert operation(sync)['steps']['zotero']['status'] == 'succeeded'
-    sync.sync(paper().arxiv_id, target_version=3, retry=True)
-    assert operation(sync)['steps']['zotero']['status'] == 'failed'
-    assert 'External item was deleted' in operation(sync)['steps']['zotero']['error']
-    assert len(arxiv.downloads) == 1
-
-
 def test_sync_repairs_nonempty_damaged_pdf(setup):
     sync, arxiv, _ = setup
     sync.sync(paper().arxiv_id)
@@ -481,16 +430,6 @@ def test_sync_repairs_nonempty_damaged_pdf(setup):
     with pymupdf.open(path) as document:
         assert document.page_count == 1
     assert operation(sync)['status'] == 'succeeded'
-
-
-def test_version_export_exposes_shared_collection_receipt(setup, tmp_path):
-    from paperloom.config import ObsidianConfig
-    sync, _, _ = setup
-    vault = tmp_path / 'vault'
-    vault.mkdir()
-    sync.config.obsidian = ObsidianConfig(enabled=True, vault_path=str(vault))
-    result = sync.sync(paper().arxiv_id, obsidian=True)
-    assert '收录回执' in result.read_text(encoding='utf-8')
 
 
 def test_fact_draft_does_not_mark_version_report_complete(setup, monkeypatch):

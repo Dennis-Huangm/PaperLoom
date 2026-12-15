@@ -46,7 +46,7 @@ DailyPipeline and feature orchestrators
         │
         ├── discovery: arxiv_client, ranker, feedback, profiles
         ├── enrichment: metadata, abstracts, pdf_pipeline, report
-        ├── integrations: emailer, zotero, obsidian
+        ├── integrations: emailer
         └── outputs: render, activity, weekly, comparison, version_tracker, citation_graph
 ```
 
@@ -83,15 +83,16 @@ DailyPipeline and feature orchestrators
   shared script, using content-versioned asset URLs. Page scripts use the small
   `window.PaperLoom` interface; conference job presentation observes the shared
   renderer's `paperloom:job-rendered` event.
-- Integration modules (`integrations/zotero.py`, `integrations/obsidian.py`, `integrations/emailer.py`) are adapters.
-  They do not decide which papers are recommended.
-- Web collection delegates PDF downloads to `ArxivClient`, sharing report
-  download retries, resumable streams, and the configured HTTP/curl transport.
-  `pdf_download` checks minimum size and the PDF header before publication and
-  pinned-cache reuse; invalid caches are replaced only after a valid download.
-  These checks reject obvious error bodies, not all damaged PDFs; parsing still
-  belongs to the configured PDF parser. Collection retains snapshot revision
-  selection and receipt hashes, and closes its download client on every outcome.
+- The integration module (`integrations/emailer.py`) is an adapter; it does not decide
+  which papers are recommended. Zotero, Obsidian and mobile report publishing were
+  removed; `config.py` (`_RETIRED_FIELDS`, `config_from_snapshot`) ignores their
+  retired settings in older configs, profiles and task snapshots, and saving settings
+  drops them from `config.yaml`.
+- PDF downloads go through `ArxivClient`, sharing retries, resumable streams and the
+  configured HTTP/curl transport. `pdf_download` checks minimum size and the PDF header
+  before publication and pinned-cache reuse; invalid caches are replaced only after a
+  valid download. These checks reject obvious error bodies, not all damaged PDFs;
+  parsing still belongs to the configured PDF parser.
 - `discovery/discovery.py` coordinates arXiv and alphaXiv. `hybrid` actively queries both;
   `auto` preserves legacy fallback semantics and `arxiv` uses only arXiv.
   Candidates merge by arXiv ID, retaining per-paper provenance. arXiv hydrates
@@ -106,7 +107,7 @@ DailyPipeline and feature orchestrators
   library and feedback interfaces retain collection and scoring behavior. One
   locked atomic write updates both states; callers never coordinate two writes.
 - `runtime/research_clients.py` owns lazy construction and lifetime of task dependencies.
-  Pipeline, profile generation, weekly synthesis, version tracking, and Obsidian
+  Pipeline, profile generation, weekly synthesis and version tracking
   accept this module explicitly. Injected adapters remain caller-owned. Web/CLI
   execution scopes close created clients on both success and failure.
 - History/feedback filtering precedes prefilter truncation. Semantic candidates
@@ -192,17 +193,9 @@ these shared facts but retain separate selection policies: direction-local HTML
 selection keeps catalog date/generated-time order for equal scope and quality;
 Markdown evidence uses its file modification time; the cross-direction overview
 retains revision/quality/HTML modification-time ranking. Explicit report selection
-never substitutes a preferred report and resolves metadata and collection materials
-in one scan. Records are not cached across requests or file transactions; collection
-still validates materials at execution. Report publication and deletion locking are
-unchanged.
-
-Obsidian paper manifest keys are `<profile>::<arxiv-id>`; legacy keys are
-migrated on writes for their original named profile. Attachment paths include
-profile and revision. Managed updates retain text on both sides of the markers
-and custom YAML fields, and reject damaged markers/YAML before writing.
-Zotero report exports carry a concrete artifact ID; PDF caches pin the revision,
-and imported attachments deduplicate by content digest rather than PDF presence.
+never substitutes a preferred report and resolves its metadata in one scan. Records
+are not cached across requests or file transactions. Report publication and deletion
+locking are unchanged.
 
 All JSON state writes use atomic same-directory replacement. A result is only
 published after localization is complete, and processed-paper state is committed
@@ -232,10 +225,9 @@ per-revision options and stage outcomes; `vN/` contains validated PDFs, metadata
 and the pre-update library snapshot. A profile/paper lock serializes updates.
 Library refresh preserves original save time and source date, uses compare-and-
 update, and never downgrades an existing newer revision or restores removed entries.
-PDF publication precedes optional report generation and independent integration
-stages. Report metadata distinguishes full and abstract-level output. Retrying a
+PDF publication precedes optional report generation. Report metadata distinguishes full and abstract-level output. Retrying a
 pinned target reuses successful stages and retries failed, degraded or interrupted
-ones. Zotero adds revision attachments without rewriting user-edited parent fields.
+ones. Older records may list retired export steps; `version_scope.active_steps` ignores them.
 Paper sync stages have their own durable recovery. The GUI additionally persists
 generic task records and supports explicit request re-execution as described below.
 
@@ -294,8 +286,6 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   Metadata repair uses compare-and-update so a page read cannot resurrect a removed
   or dismissed paper. Toggle decisions also run entirely under the same lock.
 - Semantic Scholar requests share a process-wide rate limiter.
-- Obsidian exports share a process-wide lock because manifests and indexes are
-  read-modify-write documents.
 - Page-rendering routes use cached or local summaries and do not wait for LLM
   generation.
 
@@ -325,8 +315,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 - PDF synchronization verifies stored SHA-256 digests, with page validation for
   legacy files. The library stage reconciles current state on every execution;
   a prior success cannot certify a later user-modified collection.
-- `ZoteroClient.list_trackable_papers` owns external field parsing. Fallback
-  abstract cache entries may be retried by explicit generation, never by GET.
+- Fallback abstract cache entries may be retried by explicit generation, never by GET.
 
 ### Recommendation controls and report evidence
 
@@ -407,16 +396,15 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   corpus limit and appends deterministic event counts/history after synthesis.
   Reading an older revision cannot borrow the saved newer revision's abstract;
   report selection honors exact identity and the report cutoff. Notes are excluded
-  from model input and appended locally only with explicit `include_notes`. When
-  enabled, configured Obsidian weekly synchronization includes this appendix.
+  from model input and appended locally only with explicit `include_notes`.
 - Weekly attempts use `weekly/<week>-<profile>-<uuid>/` and preserve prior output.
   Alongside Markdown/HTML and metadata, `activity.json` stores the event snapshot
   (without private notes/tags by default), and `sources.json` stores the selected
   corpus and report excerpts. Each deep-report source retains the legacy
   `excerpt` and records the exact `prompt_excerpt` sent for that paper (empty
   when the prompt omitted it). The evidence budget gives extra space to results,
-  experimental conditions and limitations. Catalogs and bulk Obsidian export order attempts by
-  generation time, so the newest weekly attempt becomes the current managed note.
+  experimental conditions and limitations. Catalogs order attempts by
+  generation time, so the newest weekly attempt is shown as current.
 - `reports/comparison.py` validates 2–5 distinct papers with known revisions from local
   recommendations, saved papers or scoped reports. Preparation freezes public
   material before enqueueing: exact revision/profile, preferred full report,
@@ -509,7 +497,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   their complete prepared source snapshot. Weekly requests keep their cutoff and
   note opt-in; activity/materials are read again at execution. Weekly `generated_at`
   records actual publication time separately from `period_end` for correct catalog
-  and Obsidian ordering after a delayed recovery.
+  ordering after a delayed recovery.
 - Digest recovery preserves retrieval options but forces `deliver=False`, even
   when the initial request selected email. This avoids repeating a possibly sent
   email after an ambiguous interruption. It re-queries sources and applies current
@@ -561,7 +549,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   response that fails structural validation can instead publish the fact dossier.
   Retry linkage, profile guards and no automatic replay remain unchanged. The
   first history page retains these unresolved fallback tasks. Metadata and HTML
-  figure discovery still run; configured Obsidian export can run again.
+  figure discovery still run.
 - The existing backup allowlist deliberately excludes these cache directories;
   task records and selected published artifacts remain backed up. CLI reports,
   daily/nested report workflows and version batches do not acquire this new
@@ -720,12 +708,10 @@ to versioned papers, local PDFs or reports and retain their material and
 per-cell checks in `sources.json` and `matrix.json`.
 
 `report_presentation.compact_report` adapts the known generated appendices in
-historical Markdown at HTML rendering and Obsidian export boundaries. It preserves
+historical Markdown at the HTML rendering boundary. It preserves
 core sections, remaps old comparison anchors before dropping the excerpt section,
 and ignores apparent section headings in fenced code. Historical source files
-are not rewritten. Obsidian copies existing evidence JSON into profile/revision
-attachments and rewrites detail links; absent legacy detail files get a plain
-availability note instead of a broken link.
+are not rewritten.
 
 Disk HTML resolves packaged assets relative to its location (file URI for a
 different Windows drive); HTTP `ReportStaticFiles` renders with `/static` URLs.

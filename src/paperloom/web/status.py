@@ -1,18 +1,13 @@
 """Connection readiness shown by the local application."""
 from __future__ import annotations
-from ..integrations import zotero as zotero_adapter
 import importlib.util
 import os
 from pathlib import Path
 from typing import Any
 from ..config import AppConfig
-from ..integrations.obsidian import ObsidianExporter
-from ..integrations.zotero import ZoteroClient
 
 
 def service_status(config: AppConfig, config_path: Path) -> list[dict[str, Any]]:
-    zotero = zotero_adapter.ZoteroClient(config.zotero, timeout=2.0).status()
-    obsidian = ObsidianExporter(config, config_path.parent).status()
     return [
         {"name": "配置文件", "ready": config_path.exists(), "detail": str(config_path)},
         {
@@ -57,21 +52,5 @@ def service_status(config: AppConfig, config_path: Path) -> list[dict[str, Any]]
             "name": "PDF 解析",
             "ready": importlib.util.find_spec("pymupdf") is not None,
             "detail": "Docling 可用" if importlib.util.find_spec("docling") else "PyMuPDF 模式",
-        },
-        {
-            "name": "Zotero",
-            "ready": bool(zotero.get("ready") and zotero.get("authorized")),
-            "detail": (
-                "本地 API 已连接并授权"
-                if zotero.get("ready") and zotero.get("authorized")
-                else "本地 API 已连接，等待写入授权"
-                if zotero.get("ready")
-                else "请启动 Zotero 并启用本地 API"
-            ),
-        },
-        {
-            "name": "Obsidian",
-            "ready": bool(obsidian.get("ready")),
-            "detail": obsidian.get("detail") or "本地 Markdown 知识库",
         },
     ]

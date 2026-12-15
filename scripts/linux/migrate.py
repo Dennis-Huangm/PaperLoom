@@ -83,9 +83,6 @@ def _validate_layout(project: Path, output: Path) -> tuple[Path, _OutputDir]:
             _reject_symlinks_within(path, scope)
     for path in sorted(output.glob("version-state-*.json")):
         _reject_symlinks_within(path, scope)
-    collab = output / "collaboration.json"
-    if collab.exists() or collab.is_symlink():
-        _reject_symlinks_within(collab, scope)
     return project_resolved, scope
 
 
@@ -160,7 +157,6 @@ def _infer_sources(
     scope: _OutputDir,
     version_records: list[tuple[Path, dict]],
     job_records: list[tuple[Path, dict]],
-    collab_data: dict | None,
     *,
     source_project: str | None = None,
     source_output: str | None = None,
@@ -185,9 +181,6 @@ def _infer_sources(
         key = _parts_key(candidate)
         if key != ignore_key:
             bucket.setdefault(key, candidate)
-
-    if collab_data is not None:
-        record(observed_outputs, target_output_key, _parse_windows_path(collab_data.get("storage_root")))
 
     for _, data in job_records:
         request = data.get("request")
@@ -251,15 +244,11 @@ def migrate(
             if data is not None:
                 job_records.append((path, data))
 
-    collab_path = output / "collaboration.json"
-    collab_data = _read_dict(collab_path, report.skipped) if collab_path.is_file() else None
-
     effective_project, effective_output, ambiguous_projects, ambiguous_outputs = _infer_sources(
         project_resolved,
         scope,
         version_records,
         job_records,
-        collab_data,
         source_project=source_project,
         source_output=source_output,
     )
@@ -304,37 +293,6 @@ def migrate(
                 and raw_root != str(project_resolved)):
             request["project_root"] = str(project_resolved)
             save(path, data)
-
-    if collab_data is not None:
-        operations = collab_data.get("operations")
-        if isinstance(operations, dict):
-            dirty = False
-            for operation in operations.values():
-                if not isinstance(operation, dict):
-                    continue
-                request = operation.get("request")
-                if isinstance(request, dict):
-                    for key in ("report_path", "report_html", "pdf_path"):
-                        raw = request.get(key)
-                        updated = _relocate(raw, scope, effective_output)
-                        if updated != raw:
-                            request[key] = updated
-                            dirty = True
-                targets = operation.get("targets")
-                if isinstance(targets, dict):
-                    for step in targets.values():
-                        if not isinstance(step, dict):
-                            continue
-                        downloaded = step.get("downloaded_pdf")
-                        if isinstance(downloaded, dict):
-                            raw = downloaded.get("path")
-                            updated = _relocate(raw, scope, effective_output)
-                            if updated != raw:
-                                downloaded["path"] = updated
-                                dirty = True
-            # Keep storage_root unchanged. A move must invalidate desktop associations.
-            if dirty:
-                save(collab_path, collab_data)
 
     return report
 

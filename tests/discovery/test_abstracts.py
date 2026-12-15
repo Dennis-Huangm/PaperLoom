@@ -336,7 +336,7 @@ def test_daily_pipeline_reports_granular_monotonic_progress_across_all_stages(
     }
     cfg.discovery.recent_library_enabled = False
     cfg.ranking.llm_rerank = True
-    cfg.obsidian.enabled = cfg.weekly.enabled = cfg.version_tracking.enabled = False
+    cfg.weekly.enabled = cfg.version_tracking.enabled = False
 
     def fake_chat(system: str, prompt: str, json_mode: bool = False) -> str:
         if "补查工具" in system:

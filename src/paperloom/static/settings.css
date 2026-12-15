@@ -140,11 +140,7 @@
 
 /* Put related discovery choices together and keep optional fields within reach. */
 .page-settings .settings-form :is(input, textarea, select) { font-weight: 400; }
-.page-settings .settings-form .toggle-field { align-self: start; cursor: pointer; }
 .page-settings .settings-form input[type=checkbox] { flex: none; accent-color: var(--accent); }
-.page-settings #discovery .settings-card-heading { padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
-.page-settings #discovery .settings-card-heading h2 { margin: 0; }
-.discovery-profile { color: var(--muted); font-size: .78rem; text-align: end; overflow-wrap: anywhere; }
 .discovery-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 14px; }
 .discovery-pane { display: grid; align-content: start; gap: 8px; padding: 16px; border: 1px solid var(--line); background: var(--surface-subtle); border-radius: 8px; }
 .discovery-pane label, .discovery-block > label { font-size: .8125rem; font-weight: 650; }
@@ -158,17 +154,86 @@
 .discovery-detail-body { padding: 3px 2px 16px; }
 .discovery-detail-body .draft-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .discovery-detail-body .draft-checks label { display: inline-flex; align-items: center; gap: 5px; font-size: .85rem; }
-.discovery-detail-body .toggle-field, #proxy .toggle-field { width: fit-content; gap: 14px; font-size: .8125rem; }
 .discovery-block { margin-top: 23px; }
 .discovery-block h3 { font-size: 1rem; margin: 0 0 12px; }
 .discovery-block .config-grid, .discovery-details > .form-columns { margin-top: 0; }
 .discovery-block > label:not(.interest-toggle) { display: grid; gap: 6px; }
 .discovery-block .interest-toggle { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 2px; padding: 12px 14px; border-radius: 7px; background: var(--surface-subtle); cursor: pointer; }
-.discovery-block .interest-toggle input { width: 16px; height: 16px; margin: 2px 0 0; }
 .interest-toggle small { display: block; margin-top: 3px; }
 .page-settings #discovery textarea[readonly] { background: var(--surface-subtle); }
 @media (max-width: 760px) {
   .discovery-pair { grid-template-columns: 1fr; gap: 8px; }
   .discovery-pane { padding: 12px; }
-  .discovery-profile { max-width: 55%; }
+}
+
+/* Network proxy: a switch and address share one panel; the pill shows the saved route. */
+.proxy-panel{display:grid;gap:20px;padding:18px 20px;border:1px solid #ebdfd1;border-radius:8px;background:#fdfaf6}
+.proxy-switch-row{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.proxy-switch{display:flex;align-items:flex-start;gap:12px;min-width:0;cursor:pointer}
+.proxy-switch-copy{display:grid;gap:3px;min-width:0}
+.proxy-switch-copy strong{font-size:.875rem;font-weight:650;color:var(--ink)}
+.proxy-switch-copy small{font-size:.75rem;line-height:1.55;color:var(--muted)}
+.proxy-route{display:inline-flex;align-items:center;gap:7px;flex:0 1 auto;max-width:48%;min-width:0;padding:5px 11px;border:1px solid var(--line-default);border-radius:999px;background:var(--surface);color:var(--ink-muted);font-size:.75rem;white-space:nowrap}
+.proxy-route::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+.proxy-route>span{overflow:hidden;text-overflow:ellipsis}
+.proxy-route[data-route="proxy"]{color:var(--success);border-color:var(--success-border);background:var(--success-soft)}
+.proxy-route[data-route="environment"]{color:var(--info);border-color:var(--info-border);background:var(--info-soft)}
+.proxy-address{max-width:560px}
+.proxy-address input{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.8125rem;background:var(--surface)}
+.proxy-address small{font-size:.6875rem;line-height:1.6}
+.proxy-section[data-enabled="false"] .proxy-address>label,.proxy-section[data-enabled="false"] .proxy-address small{color:var(--muted)}
+.proxy-section[data-enabled="false"] .proxy-address input{background:var(--bg-subtle);color:var(--ink-muted)}
+.proxy-notes{display:flex;flex-wrap:wrap;gap:8px 22px;margin:14px 2px 0;padding:0;list-style:none;font-size:.75rem;color:var(--muted)}
+.proxy-notes li{display:flex;align-items:center;gap:7px}
+.proxy-notes i{width:14px;text-align:center;color:var(--ink-faint)}
+@media (max-width:760px){
+  .proxy-panel{padding:16px}
+  .proxy-switch-row{flex-direction:column;gap:12px}
+  .proxy-route{max-width:100%}
+  .proxy-notes{flex-direction:column}
+}
+
+/* Shared settings controls. Checkbox options render as switches; the switch sits
+   before its label so long Chinese labels wrap without moving the control. */
+.page-settings input[type=checkbox].switch{appearance:none;-webkit-appearance:none;position:relative;flex:none;width:34px;height:20px;margin:1px 0 0;border:0;border-radius:999px;background:var(--line-strong);cursor:pointer;transition:background-color .16s ease}
+.page-settings input[type=checkbox].switch::before{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(30,35,40,.25);transition:transform .16s ease}
+.page-settings input[type=checkbox].switch:checked{background:var(--accent)}
+.page-settings input[type=checkbox].switch:checked::before{transform:translateX(14px)}
+.page-settings input[type=checkbox].switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){
+  .page-settings input[type=checkbox],.page-settings input[type=checkbox]::before{transition:none}
+}
+.page-settings .switch-panel{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:0 24px;padding:6px 16px;margin:0 0 20px;border:1px solid var(--line-subtle);border-radius:8px;background:var(--bg-subtle)}
+.page-settings .switch-panel .toggle-field{display:flex!important;align-items:flex-start;justify-content:flex-start;gap:10px;width:auto;min-height:0;margin:0;padding:10px 0;border:0;border-radius:0;background:transparent;font-size:var(--text-sm);font-weight:500;cursor:pointer}
+.page-settings .switch-panel .toggle-field>span{display:grid;gap:2px;min-width:0;line-height:1.45}
+.page-settings .switch-panel .toggle-field strong{font-weight:600;color:var(--ink)}
+.page-settings .switch-panel:has(>.toggle-field:only-child){grid-template-columns:auto;width:fit-content;min-width:260px;padding-right:28px}
+.page-settings .settings-block>h3+.switch-panel{margin-top:12px}
+
+/* Fields share a row without stretching each other when only one has help text. */
+.page-settings .form-columns>label,.page-settings .config-grid>label{align-content:start}
+.page-settings .form-columns+.form-columns{margin-top:16px}
+.page-settings .switch-panel+.form-columns,.page-settings .switch-panel+.config-grid{margin-top:0}
+.page-settings .config-grid.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.page-settings .settings-scope.profile-scope{color:var(--accent);background:var(--accent-soft);border-color:var(--accent-border)}
+.page-settings .settings-note{margin:16px 0 0;font-size:var(--text-xs);line-height:1.65;color:var(--ink-muted)}
+.page-settings .settings-block{margin-top:22px;padding-top:20px;border-top:1px solid var(--line-subtle)}
+.page-settings .settings-card-heading+.settings-block{margin-top:0;padding-top:0;border-top:0}
+.page-settings .settings-block>h3{margin:0 0 4px;font-size:var(--text-md);font-weight:650}
+.page-settings .settings-block>p{margin:0 0 14px;font-size:var(--text-xs);line-height:1.65;color:var(--ink-muted)}
+.page-settings .settings-block>.config-grid,.page-settings .settings-block>.form-columns{margin-top:0}
+.page-settings .settings-block>.settings-note{margin-top:14px}
+
+/* Appearance: one labelled row with its control on the right. */
+.page-settings .setting-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 24px;padding:14px 18px;border:1px solid var(--line-subtle);border-radius:8px;background:var(--bg-subtle)}
+.page-settings .setting-row-copy{display:grid;gap:3px;min-width:0}
+.page-settings .setting-row-copy label{font-size:var(--text-sm);font-weight:650}
+.page-settings .interface-font-preference select{min-width:150px}
+@media(max-width:1100px){
+  .page-settings .config-grid.four{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:760px){
+  .page-settings .config-grid.four{grid-template-columns:1fr}
+  .page-settings .switch-panel,.page-settings .switch-panel:has(>.toggle-field:only-child){grid-template-columns:1fr;width:auto;min-width:0}
+  .page-settings .setting-row{padding:14px}
 }

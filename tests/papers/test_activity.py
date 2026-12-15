@@ -70,7 +70,6 @@ def test_weekly_activity_without_recommendations_notes_opt_in_and_immutable_atte
         tags=["PRIVATE_TAG"], read_version=1, expected_updated_at="")
     llm = SimpleNamespace(enabled=True, chat=Mock(return_value="# Model weekly\n\nPublic analysis"))
     cfg = AppConfig(output_dir=str(tmp_path), profile_id="a", weekly=WeeklyConfig(days=7))
-    cfg.obsidian.enabled = False
     service = WeeklySynthesizer(cfg, tmp_path, clients=SimpleNamespace(llm=llm))
     first = service.generate()
     old = first.with_suffix(".md").read_bytes()
@@ -120,7 +119,6 @@ def test_literal_notes_and_evidence_do_not_become_math_or_active_links():
 def test_recovered_weekly_period_keeps_cutoff_but_records_actual_generation_time(tmp_path):
     cutoff = datetime(2020, 1, 2, tzinfo=timezone.utc)
     config = AppConfig(output_dir=str(tmp_path), profile_id="a", timezone="UTC")
-    config.obsidian.enabled = False
     service = WeeklySynthesizer(config, tmp_path, clients=SimpleNamespace())
     started = datetime.now(timezone.utc)
     result = service.generate(now=cutoff)

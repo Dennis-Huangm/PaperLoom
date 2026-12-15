@@ -186,7 +186,6 @@ def test_real_pdf_pipeline_persists_id_locations_for_comparison(tmp_path):
         pdf.new_page().insert_text((50, 50), 'GPT-4o mini MSE 8526 on the vector editing benchmark.', fontsize=9)
         pdf.save(source)
     config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='test')
-    config.obsidian.enabled = False
     config.pdf = PDFConfig(parser='pymupdf', use_docling_if_available=False)
     parser = PDFParser(config.pdf)
     import re

@@ -13,7 +13,6 @@ from uuid import uuid4
 from fastapi import Form, HTTPException, status
 from fastapi.responses import JSONResponse
 from ...papers.models import Paper
-from ...integrations.obsidian import ObsidianExporter
 from ..web_catalog import DATE_DIR_RE
 from ...runtime.jobs.manager import JobContext
 from ...runtime.jobs.job_requests import REPORT_REVISION_STAGES, capture_request
@@ -90,20 +89,6 @@ def register_routes(
         job = jobs.submit_request(current.profile_name,
                           capture_request("weekly", current, project_root, now=cutoff.isoformat(), include_notes=include_notes),
                           identity=task.identity("weekly", include_notes=include_notes))
-        return JSONResponse(asdict(job), status_code=status.HTTP_202_ACCEPTED)
-
-    @app.post("/api/jobs/obsidian", response_class=JSONResponse)
-    def create_obsidian_job() -> JSONResponse:
-        task = JobContext.capture(current_config(), project_root)
-        current = task.config
-        def run_obsidian() -> Path:
-            with ObsidianExporter(current, project_root) as exporter:
-                return exporter.sync_all()
-
-        job = jobs.submit(
-            "obsidian", current.profile_name, run_obsidian,
-            identity=task.identity("obsidian"), profile_id=current.profile_id
-        )
         return JSONResponse(asdict(job), status_code=status.HTTP_202_ACCEPTED)
 
     @app.delete("/api/jobs/completed", response_class=JSONResponse)

@@ -4,10 +4,8 @@
   <header class="page-heading report-page-heading">
     <div><p class="section-kicker">LOCAL LIBRARY</p><h1>本地报告</h1><p>深度阅读结果、论文 PDF 与方法图均保存在本机。</p></div>
     <div class="report-heading-actions">
-      {% if mobile_enabled %}<button type="button" id="publish-mobile" class="button secondary">更新手机报告库</button>{% endif %}
       <a class="button secondary" href="/compare"><i class="fas fa-columns" aria-hidden="true"></i>跨论文比较</a><a class="button primary" href="/generate"><i class="fas fa-plus" aria-hidden="true"></i>生成新报告</a></div>
   </header>
-  {% if mobile_enabled %}<p id="publish-mobile-status" role="status" hidden></p>{% endif %}
 
   <form id="report-search-form" class="report-search" method="get" role="search" aria-label="搜索本地报告">
     <div class="report-query-controls">
@@ -146,8 +144,6 @@
             {% else %}
             <form class="library-add-form report-action-library" action="/api/library/add" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="far fa-bookmark" aria-hidden="true"></i>加入文献库</button></form>
             {% endif %}
-            <a href="/collection?arxiv_id={{ report.arxiv_id|urlencode }}&amp;origin=report&amp;report_id={{ report.report_id|urlencode }}"><i class="fas fa-exchange-alt" aria-hidden="true"></i>收录与同步</a>
-            {% for target, url in collection_links(report.arxiv_id).items() %}<a href="{{ url }}"><i class="{{ 'fas fa-gem' if target == 'obsidian' else 'fas fa-book' }}" aria-hidden="true"></i>打开 {{ 'Obsidian' if target == 'obsidian' else 'Zotero' }}</a>{% endfor %}
             {% if report.version %}<form class="job-form report-action-regenerate" action="/api/jobs/report" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}v{{ report.version }}"><input type="hidden" name="origin" value="report"><input type="hidden" name="report_id" value="{{ report.report_id }}"><button type="submit"><i class="fas fa-redo" aria-hidden="true"></i>{% if report.report_quality == 'abstract' %}补生成全文报告{% else %}重新生成此版本{% endif %}</button></form>{% endif %}
             {% if report.pdf_url %}<a class="report-action-pdf" href="{{ report.pdf_url }}" target="_blank" rel="noopener noreferrer" title="打开论文原文 PDF"><i class="far fa-file-pdf" aria-hidden="true"></i>打开原文 PDF</a>{% endif %}
             {% if catalog_ready %}<form class="report-delete-form report-action-delete" action="/reports/delete" method="post"><input type="hidden" name="delete_tokens" value="{{ report.delete_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="mark" value="{{ mark }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>删除报告</button></form>{% endif %}

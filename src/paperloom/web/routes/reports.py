@@ -8,8 +8,6 @@ from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from pathlib import Path
 from typing import Any, Callable
-from threading import Lock
-from subprocess import TimeoutExpired
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
@@ -18,7 +16,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from ...papers.library import PaperLibraryStore
 from ...papers.paper_data import base_id
 from ...papers.reading_state import _locked
-from ...reports.mobile_publish import publish_mobile
 from ...reports.report_marks import READING_MARKS, ReportMarkStore
 from ...reports.report_visits import report_visit_key
 from ...reports.report_store import delete_selected_reports, find_report_by_id, iter_report_records
@@ -54,7 +51,6 @@ def register_routes(
         reports = report_library(output_root, records=visible)
         return grouped_report_library(reports, profile_names, incomplete_attempts=incomplete)
 
-    publish_lock = Lock()
     marks = ReportMarkStore(output_root)
 
     @app.post("/api/reports/reading-record")
@@ -69,20 +65,6 @@ def register_routes(
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         raise HTTPException(404, "该报告已移出报告库，请刷新列表")
-
-    @app.post("/reports/publish-mobile")
-    def publish_mobile_catalog() -> dict[str, int]:
-        host = current_config().mobile_reports_host
-        if not host:
-            raise HTTPException(409, "尚未配置手机报告库")
-        if not publish_lock.acquire(blocking=False):
-            raise HTTPException(409, "手机报告库正在更新")
-        try:
-            return publish_mobile(host, visible_catalog(profiles.deleted_ids()))
-        except (OSError, ValueError, TimeoutExpired) as exc:
-            raise HTTPException(502, f"发布失败，请重试。{exc}") from exc
-        finally:
-            publish_lock.release()
 
     @app.get("/api/reports", response_class=JSONResponse)
     def report_catalog() -> JSONResponse:
@@ -132,7 +114,7 @@ def register_routes(
             "reports.html",
             context(request, "reports", reports=items, query=q, direction=direction,
                     mark=mark, reading_marks=READING_MARKS,
-                    directions=directions, mobile_enabled=bool(current.mobile_reports_host), catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
+                    directions=directions, catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
         )
 
     def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None) -> str:

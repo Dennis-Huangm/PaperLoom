@@ -10,7 +10,6 @@ from ..config import AppConfig
 from .report_store import ReportLookup, iter_report_records
 from .report_excerpts import weekly_excerpt
 from ..runtime.research_clients import ResearchClients
-from ..integrations.obsidian import ObsidianExporter
 from .render import render_report
 from ..papers.storage import read_recommendations
 from ..utils import read_json, write_json
@@ -97,25 +96,6 @@ class WeeklySynthesizer:
             for e in activity["events"]]}
         write_json(destination / "activity.json", public_activity)
         write_json(destination / "sources.json", {"papers": papers, "report_excerpts": sources})
-        if (
-            self.config.obsidian.enabled
-            and self.config.obsidian.auto_sync
-            and self.config.obsidian.sync_weekly
-        ):
-            try:
-                task_progress("正在同步研究周报到 Obsidian…", 92)
-                ObsidianExporter(self.config, self.project_root, clients=self.clients).sync_weekly(
-                    metadata_payload, report_path
-                )
-            except Exception as exc:
-                task_warning(
-                    "Obsidian 同步",
-                    f"周报同步失败：{type(exc).__name__}: {exc}",
-                )
-                (destination / "obsidian-sync-error.txt").write_text(
-                    f"Obsidian 周报同步失败：{type(exc).__name__}: {exc}",
-                    encoding="utf-8",
-                )
         task_checkpoint()
         return html_path
 

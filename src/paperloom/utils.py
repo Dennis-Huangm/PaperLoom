@@ -43,7 +43,7 @@ def write_json(path: Path, payload: Any) -> None:
 def atomic_write_text(path: Path, content: str) -> None:
     """Atomically replace a UTF-8 text file without exposing partial content."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the temporary basename short: Obsidian paper paths can already be
+    # Keep the temporary basename short: deep report paths can already be
     # close to Windows' legacy path-length boundary.
     temporary = path.with_name(f".~{uuid.uuid4().hex[:12]}.tmp")
     try:

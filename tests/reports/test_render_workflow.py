@@ -189,7 +189,6 @@ def test_pipeline_automatically_renders_model_lists_and_stops_on_structure_loss(
         pdf.new_page().insert_text((50, 50), 'A local test paper for rendering.')
         pdf.save(source)
     config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='render-test')
-    config.obsidian.enabled = False
     config.pdf = PDFConfig(parser='pymupdf', max_pages=1, use_docling_if_available=False)
     llm = SimpleNamespace(enabled=True, chat=Mock(return_value=r'''# Test
 ## 核心方法

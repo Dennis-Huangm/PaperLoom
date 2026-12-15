@@ -23,7 +23,6 @@ from .recent_interest import (
 )
 from ..papers.models import Paper, VerifiedMetadata
 from ..papers.reading_state import _locked
-from ..integrations.obsidian import ObsidianExporter
 from .ranker import count_matched_concept_groups, rank_papers, finish_explanation
 from .plan_selection import evaluate_plan, selectable
 from ..reports.render import render_recommendations
@@ -481,24 +480,6 @@ class DailyPipeline:
     ) -> None:
         if demo:
             return
-        if (
-            self.config.obsidian.enabled
-            and self.config.obsidian.auto_sync
-            and self.config.obsidian.sync_daily
-        ):
-            try:
-                ObsidianExporter(self.config, self.project_root, clients=self.clients).sync_daily(
-                    date_label, recommendations
-                )
-            except Exception as exc:
-                task_warning(
-                    "Obsidian 同步",
-                    f"每日推荐同步失败：{type(exc).__name__}: {exc}",
-                )
-                (run_dir / "obsidian-sync-error.txt").write_text(
-                    f"Obsidian 每日推荐同步失败：{type(exc).__name__}: {exc}",
-                    encoding="utf-8",
-                )
         if (
             self.config.weekly.enabled
             and self.config.weekly.auto_generate

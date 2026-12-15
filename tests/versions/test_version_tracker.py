@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from paperloom.config import AppConfig, VersionTrackingConfig, ZoteroConfig
+from paperloom.config import AppConfig, VersionTrackingConfig
 from paperloom.papers.models import Author, Paper
 from paperloom.utils import read_json, write_json
 from paperloom.versions.version_tracker import VersionTracker
@@ -35,11 +35,9 @@ def _tracker(tmp_path: Path) -> VersionTracker:
         output_dir=str(output),
         profile_id="agentict2i",
         profile_name="AgenticT2I",
-        zotero=ZoteroConfig(enabled=False),
         version_tracking=VersionTrackingConfig(
             include_reports=True,
             include_feedback=False,
-            include_zotero=False,
         ),
     )
     return VersionTracker(config, tmp_path)

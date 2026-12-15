@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, fields, is_dataclass
+from dataclasses import asdict
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from ...config import AppConfig
+from ...config import config_from_snapshot
 from ..model_access.model_connection import bind_report_connection, connection_address, figure_address, report_connections
 from ..model_access.model_presets import resolve_figure_endpoint
 
@@ -76,12 +76,7 @@ def capture_request(kind, config, project_root, **parameters):
 def restore_config(request, output_root):
     if request.get("version") != 1 or request.get("kind") not in RECOVERABLE:
         raise ValueError("此任务不支持恢复，请从原功能入口重新提交")
-    config = AppConfig()
-    for field in fields(config):
-        if field.name in request["config"]:
-            value = deepcopy(request["config"][field.name])
-            previous = getattr(config, field.name)
-            setattr(config, field.name, type(previous)(**value) if is_dataclass(previous) else value)
+    config = config_from_snapshot(request["config"])
     config.output_dir = str(output_root.resolve())
     return config
 

@@ -10,12 +10,10 @@ import pymupdf as fitz
 
 from ..config import AppConfig
 from ..discovery.arxiv_client import ArxivUnavailable
-from ..papers.feedback import FeedbackStore
 from ..papers.reading_state import _locked
 from ..runtime.research_clients import ResearchClients
 from ..runtime.task_result import render_task_result
 from ..utils import read_json, write_json
-from ..integrations.zotero import ZoteroClient
 from ..runtime.jobs.task_runtime import task_progress, task_warning, task_subtask
 
 
@@ -40,49 +38,15 @@ class VersionTracker:
 
     def tracked_sources(self) -> dict[str, dict[str, Any]]:
         from .version_scope import local_sources
-        sources = local_sources(self.output_root, self.config.profile_id)
-        previous = (read_json(self.state_path, {}) or {}).get("items", {})
-        dismissed = FeedbackStore(self.output_root, self.config.profile_id).all()
-        self.source_status = {"status": "disabled", "detail": "Zotero 追踪来源未启用，保留上次确认的来源；可在配置页启用"}
-        zotero_items = []
-        if self.config.version_tracking.include_zotero and self.config.zotero.enabled:
-            try:
-                zotero = ZoteroClient(self.config.zotero, timeout=3.0)
-                try:
-                    zotero_items = zotero.list_trackable_papers()
-                finally:
-                    zotero.client.close()
-                self.source_status = {"status": "ready", "detail": "Zotero 来源已刷新"}
-                for item in zotero_items:
-                    item["zotero_checked_at"] = datetime.now(ZoneInfo(self.config.timezone)).isoformat()
-            except Exception as exc:
-                self.source_status = {"status": "stale", "detail": f"Zotero 来源未刷新：{type(exc).__name__}: {exc}"}
-                task_warning("Zotero 版本来源", self.source_status["detail"])
-        if self.source_status["status"] != "ready":
-            zotero_items = [{**item, "zotero_stale": True} for item in previous.values()
-                            if "Zotero" in item.get("sources", [])]
-        for paper in zotero_items:
-            aid = re.sub(r"v\d+$", "", paper["arxiv_id"], flags=re.I)
-            if aid in dismissed:
-                continue
-            item = sources.setdefault(aid, {"arxiv_id": aid, "title": paper.get("title") or aid, "sources": []})
-            item["sources"].append("Zotero")
-            item.update({key: value for key, value in paper.items() if key.startswith("zotero_")})
-            item.setdefault("zotero_version", None)
-            item.setdefault("zotero_keys", [])
-            item.setdefault("zotero_library", "")
-            item.setdefault("zotero_stale", False)
-        return sources
+        return local_sources(self.output_root, self.config.profile_id)
 
-    def check(self, now: datetime | None = None, *, scope: str = "all", auto_sync: bool = True) -> Path:
+    def check(self, now: datetime | None = None, *, auto_sync: bool = True) -> Path:
         with _locked(self.state_path.with_suffix(".lock")):
-            return self._check(now, scope=scope, auto_sync=auto_sync)
+            return self._check(now, auto_sync=auto_sync)
 
-    def _check(self, now: datetime | None = None, *, scope: str = "all", auto_sync: bool = True) -> Path:
+    def _check(self, now: datetime | None = None, *, auto_sync: bool = True) -> Path:
         task_progress("正在汇总需要追踪的论文…", 8)
         now = now or datetime.now(ZoneInfo(self.config.timezone))
-        from .version_scope import in_scope, validate_scope
-        validate_scope(scope)
         sources = self.tracked_sources()
         payload = read_json(self.state_path, {}) or {}
         state = payload.get("items", {}) if isinstance(payload.get("items", {}), dict) else {}
@@ -92,18 +56,17 @@ class VersionTracker:
             item["sources"] = sources.get(aid, {}).get("sources", [])
         for aid, source in sources.items():
             state[aid] = {**state.get(aid, {}), **source, "tracked": True}
-        selected = {aid: item for aid, item in sources.items() if in_scope(item, scope)}
-        batch = sorted(selected, key=lambda aid: (int(state[aid].get("attempt_number") or 0), aid))[
+        batch = sorted(sources, key=lambda aid: (int(state[aid].get("attempt_number") or 0), aid))[
             :max(1, self.config.version_tracking.max_tracked)]
 
         def persist():
             write_json(self.state_path, {"version": 1, "checked_at": now.isoformat(),
-                       "check_number": sequence, "source_status": self.source_status,
-                       "coverage": {"scope": scope, "ids": list(selected), "checked_ids": batch,
-                                    "total": len(selected), "checked": len(batch), "pending": len(selected) - len(batch)}, "items": state})
+                       "check_number": sequence,
+                       "coverage": {"ids": list(sources), "checked_ids": batch,
+                                    "total": len(sources), "checked": len(batch), "pending": len(sources) - len(batch)}, "items": state})
 
         persist()
-        task_progress(f"正在查询本轮 {len(batch)}/{len(selected)} 篇论文的最新版本…", 24)
+        task_progress(f"正在查询本轮 {len(batch)}/{len(sources)} 篇论文的最新版本…", 24)
         failures = {}
         try:
             current = {paper.arxiv_id: paper for paper in self.clients.arxiv.get_many(batch)} if batch else {}
@@ -175,9 +138,9 @@ class VersionTracker:
         if auto_sync:
             with task_subtask("自动版本同步", 91, 99):
                 self.auto_sync_result = AutomaticVersionSync(self.config, self.project_root).run(
-                    {aid: item for aid, item in state.items() if aid in selected}, clients=self.clients)
-        return self._render_overview({aid: state[aid] for aid in selected}, new_events, now,
-                                     scope=scope, checked=len(batch))
+                    {aid: item for aid, item in state.items() if aid in sources}, clients=self.clients)
+        return self._render_overview({aid: state[aid] for aid in sources}, new_events, now,
+                                     checked=len(batch))
 
     def _version_event(self, paper, old_version: int, now: datetime) -> dict[str, Any]:
         folder = self.output_root / "versions" / (self.config.profile_id or "default") / paper.arxiv_id.replace("/", "-") / f"v{old_version}-to-v{paper.version}"
@@ -291,16 +254,16 @@ class VersionTracker:
 
     def _render_overview(
         self, state: dict[str, Any], events: list[dict[str, Any]], now: datetime,
-        *, scope: str = 'all', checked: int = 0,
+        *, checked: int = 0,
     ) -> Path:
-        from .version_scope import MATERIALS, SCOPES, STATUS_LABELS, material_status
+        from .version_scope import REPORT_SOURCE, STATUS_LABELS, report_status
         folder = self.output_root / "versions"
         folder.mkdir(parents=True, exist_ok=True)
         lines = [
             f"# {self.config.profile_name} · arXiv 版本追踪",
             "",
             f"最近检查：{now:%Y-%m-%d %H:%M}；追踪 {sum(bool(item.get('tracked')) for item in state.values())} 篇论文。",
-            f"检查范围：{SCOPES[scope]} · 本轮查询 {checked}/{len(state)} 篇。",
+            f"本轮查询 {checked}/{len(state)} 篇。",
             "",
             "## 本次发现",
             "",
@@ -329,10 +292,9 @@ class VersionTracker:
                 continue
             latest = f"v{item['latest_version']}" if item.get('latest_version') else '版本待核实'
             materials = []
-            for target, label in MATERIALS.items():
-                if label in item.get('sources', []):
-                    version = item.get(target + '_version')
-                    materials.append(f"{label} {('v' + str(version)) if version else '版本待核实'}（{STATUS_LABELS[material_status(item, target)]}）")
+            if REPORT_SOURCE in item.get('sources', []):
+                version = item.get('report_version')
+                materials.append(f"{REPORT_SOURCE} {('v' + str(version)) if version else '版本待核实'}（{STATUS_LABELS[report_status(item)]}）")
             title = str(item.get('title') or item.get('arxiv_id')).replace('[', '\\[').replace(']', '\\]').replace('\n', ' ')
             lines.append(f"- [{title}]({item.get('abs_url') or 'https://arxiv.org/abs/' + item['arxiv_id']}) · arXiv:{item['arxiv_id']} · {latest} · {'；'.join(materials)}")
         markdown = "\n".join(lines) + "\n"

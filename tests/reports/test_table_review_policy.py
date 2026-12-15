@@ -32,7 +32,6 @@ def test_pipeline_does_not_report_component_failure_for_uncited_table(tmp_path):
     from paperloom.runtime.jobs.task_runtime import TaskHooks, bind_task_hooks
 
     config = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='test')
-    config.obsidian.enabled = False
     report = '# Paper\n\n## 关键结果\n\n| Model | Score |\n|---|---|\n| Alpha 5 | 91.2 |'
     clients = SimpleNamespace(
         llm=SimpleNamespace(enabled=True),

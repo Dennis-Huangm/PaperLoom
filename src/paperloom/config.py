@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import InitVar, dataclass, field, replace
+import copy
+from dataclasses import InitVar, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 import math
 import os
@@ -143,44 +144,6 @@ class DeliveryConfig:
 
 
 @dataclass(slots=True)
-class ZoteroConfig:
-    enabled: bool = True
-    mode: str = "local"
-    base_url: str = "http://127.0.0.1:23119/api"
-    api_key_env: str = "ZOTERO_LOCAL_API_KEY"
-    # Explicit collection names override the default for new configurations.
-    collection_name: str = "PaperLoom"
-    attach_pdf: bool = True
-    pdf_attachment_mode: str = "imported_file"
-    attach_report: bool = True
-    add_profile_tag: bool = True
-
-
-@dataclass(slots=True)
-class ObsidianConfig:
-    enabled: bool = False
-    vault_path: str = ""
-    # Existing explicit folders are preserved; omitted folders use this default.
-    root_folder: str = "PaperLoom"
-    home_folder: str = "Home"
-    daily_folder: str = "Daily"
-    papers_folder: str = "Papers"
-    concepts_folder: str = "Topics"
-    weekly_folder: str = "Reviews/Weekly"
-    attachments_folder: str = "Attachments"
-    profiles_folder: str = "System/Profiles"
-    indexes_folder: str = "System/Indexes"
-    auto_sync: bool = True
-    sync_daily: bool = True
-    sync_reports: bool = True
-    sync_weekly: bool = True
-    sync_feedback: bool = True
-    copy_figures: bool = True
-    copy_pdf: bool = False
-    generate_concepts: bool = True
-
-
-@dataclass(slots=True)
 class JobsConfig:
     max_parallel: int = 3
 
@@ -203,7 +166,6 @@ class VersionTrackingConfig:
     include_reports: bool = True
     include_feedback: bool = False  # Legacy setting; negative feedback is never a watch source.
     include_library: bool = True
-    include_zotero: bool = True
     analyze_pdf_diff: bool = True
 
 
@@ -214,15 +176,13 @@ class VersionSyncConfig:
     max_model_papers: int = 2
     max_model_calls: int = 20
     report: bool = False
-    zotero: bool = False
-    obsidian: bool = False
 
     def validate(self) -> None:
         for name, maximum in (("max_papers", 200), ("max_model_papers", 200), ("max_model_calls", 1000)):
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError(f"{name} 必须在 1 到 {maximum} 之间")
-        for name in ("enabled", "report", "zotero", "obsidian"):
+        for name in ("enabled", "report"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} 必须是布尔值")
 
@@ -274,19 +234,50 @@ class AppConfig:
     metadata: MetadataConfig = field(default_factory=MetadataConfig)
     pdf: PDFConfig = field(default_factory=PDFConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
-    zotero: ZoteroConfig = field(default_factory=ZoteroConfig)
-    obsidian: ObsidianConfig = field(default_factory=ObsidianConfig)
     jobs: JobsConfig = field(default_factory=JobsConfig)
     weekly: WeeklyConfig = field(default_factory=WeeklyConfig)
     version_tracking: VersionTrackingConfig = field(default_factory=VersionTrackingConfig)
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
     citations: CitationConfig = field(default_factory=CitationConfig)
     network: NetworkConfig = field(default_factory=NetworkConfig)
-    mobile_reports_host: str = ""
+
+
+# Settings of removed features (Zotero, Obsidian, mobile report publishing) that
+# older config files, research-direction profiles and saved task snapshots may
+# still contain: whole top-level keys, and fields inside surviving sections.
+_RETIRED_KEYS = ("zotero", "obsidian", "mobile_reports_host")
+_RETIRED_FIELDS: dict[str, frozenset[str]] = {
+    "version_tracking": frozenset({"include_zotero"}),
+    "version_sync": frozenset({"zotero", "obsidian"}),
+}
 
 
 def _section(cls: type, data: dict[str, Any], name: str):
-    return cls(**(data.get(name) or {}))
+    retired = _RETIRED_FIELDS.get(name, frozenset())
+    return cls(**{key: value for key, value in (data.get(name) or {}).items() if key not in retired})
+
+
+def without_retired_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop settings of removed features before a config file is rewritten."""
+    for key in _RETIRED_KEYS:
+        payload.pop(key, None)
+    for name, retired in _RETIRED_FIELDS.items():
+        if isinstance(payload.get(name), dict):
+            for key in retired:
+                payload[name].pop(key, None)
+    return payload
+
+
+def config_from_snapshot(snapshot: dict[str, Any]) -> AppConfig:
+    """Rebuild a configuration saved with a task, ignoring settings of removed features."""
+    config = AppConfig()
+    for item in fields(config):
+        if item.name in snapshot:
+            value = copy.deepcopy(snapshot[item.name])
+            previous = getattr(config, item.name)
+            setattr(config, item.name, _section(type(previous), {item.name: value}, item.name)
+                    if is_dataclass(previous) else value)
+    return config
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -373,7 +364,6 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
             profile_id = ""
     return AppConfig(
         timezone=data.get("timezone", "Asia/Shanghai"),
-        mobile_reports_host=str(data.get("mobile_reports_host") or ""),
         output_dir=data.get("output_dir", "run"),
         profile_id=profile_id,
         profile_name=profile_name,
@@ -383,8 +373,6 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
         metadata=_section(MetadataConfig, data, "metadata"),
         pdf=_section(PDFConfig, data, "pdf"),
         delivery=_section(DeliveryConfig, data, "delivery"),
-        zotero=_section(ZoteroConfig, data, "zotero"),
-        obsidian=_section(ObsidianConfig, data, "obsidian"),
         jobs=_section(JobsConfig, data, "jobs"),
         weekly=_section(WeeklyConfig, data, "weekly"),
         version_tracking=_section(VersionTrackingConfig, data, "version_tracking"),

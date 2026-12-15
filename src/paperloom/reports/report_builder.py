@@ -15,7 +15,6 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from ..config import AppConfig, runtime_workers
-from ..integrations.obsidian import ObsidianExporter
 from ..papers.models import FigureCandidate, Paper, ReportArtifact, VerifiedMetadata
 from ..papers.paper_data import PaperResolver, local_paper_item
 from ..runtime.jobs.task_runtime import (
@@ -23,7 +22,6 @@ from ..runtime.jobs.task_runtime import (
     task_checkpoint,
     task_checkpoint_data,
     task_progress,
-    task_progress_span,
     task_warning,
 )
 from ..runtime.model_access.llm import ReportOutputError
@@ -84,7 +82,6 @@ class PaperReportBuilder:
         snapshot: Paper | None = None,
         local_pdf: Path | None = None,
         resume: dict | None = None,
-        auto_sync_obsidian: bool | None = None,
     ) -> Path:
         task_progress(f"正在获取 arXiv:{arxiv_id} 的论文信息…", 5)
         now = datetime.now(ZoneInfo(self.config.timezone))
@@ -112,7 +109,6 @@ class PaperReportBuilder:
                 run_dir,
                 demo=False,
                 local_pdf=local_pdf,
-                auto_sync_obsidian=auto_sync_obsidian,
             )
         return artifact.report_path
 
@@ -123,7 +119,6 @@ class PaperReportBuilder:
         demo: bool,
         *,
         local_pdf: Path | None = None,
-        auto_sync_obsidian: bool | None = None,
     ) -> ReportArtifact:
         revision = f"v{paper.version}" if paper.version else ""
         profile = getattr(self.config, "profile_id", "") or "default"
@@ -306,29 +301,5 @@ class PaperReportBuilder:
                 checkpoint.publish(resumable=False, fact_draft=True)
             else:
                 checkpoint.publish(resumable=report_quality != "full")
-        should_sync_obsidian = (
-            self.config.obsidian.auto_sync if auto_sync_obsidian is None else auto_sync_obsidian
-        )
-        if self.config.obsidian.enabled and should_sync_obsidian and self.config.obsidian.sync_reports:
-            task_checkpoint_data("report_saved", {"path": str(report_path)})
-            task_progress("本地阅读报告已保存", 90)
-            try:
-                task_progress("正在准备 Obsidian 笔记…", 92)
-                with task_progress_span(92, 99):
-                    ObsidianExporter(self.config, self.project_root, clients=self.clients).sync_report(
-                        paper.to_dict(), metadata.to_dict(), report_path
-                    )
-            except Exception as exc:
-                task_warning(
-                    "Obsidian 同步",
-                    f"阅读报告同步失败：{type(exc).__name__}: {exc}",
-                )
-                (paper_dir / "obsidian-sync-error.txt").write_text(
-                    f"Obsidian 阅读报告同步失败：{type(exc).__name__}: {exc}",
-                    encoding="utf-8",
-                )
-            else:
-                if checkpoint:
-                    checkpoint.publish(obsidian_synced=True)
         task_checkpoint()
         return ReportArtifact(paper, report_path, main_figure, metadata, report)

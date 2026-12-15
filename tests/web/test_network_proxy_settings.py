@@ -29,7 +29,8 @@ def test_settings_toggle_routes_new_requests_through_the_proxy(tmp_path: Path, e
     with TestClient(app) as client:
         page = BeautifulSoup(client.get("/settings").text, "html.parser")
         assert not page.select_one('input[name="proxy_enabled"]').has_attr("checked")
-        assert "直接连接" in page.select_one("#proxy").get_text()
+        assert page.select_one("#proxy .proxy-route")["data-route"] == "direct"
+        assert page.select_one("#proxy .proxy-route").get_text(strip=True) == "直连"
 
         response = client.post("/settings/config", data={**form, "proxy_enabled": "true", "proxy_url": f" {PROXY}/ "},
                                follow_redirects=False)
@@ -41,6 +42,14 @@ def test_settings_toggle_routes_new_requests_through_the_proxy(tmp_path: Path, e
         page = BeautifulSoup(client.get("/settings").text, "html.parser")
         assert page.select_one('input[name="proxy_enabled"]').has_attr("checked")
         assert page.select_one('input[name="proxy_url"]')["value"] == PROXY
+        assert page.select_one('input[name="proxy_url"]').has_attr("required")
+        assert page.select_one("#proxy")["data-enabled"] == "true"
+        assert page.select_one("#proxy .proxy-route")["data-route"] == "proxy"
+        assert PROXY in page.select_one("#proxy .proxy-route").get_text()
+
+        saved = client.post("/settings/config", data={**form, "proxy_enabled": "true", "proxy_url": "SOCKS5H://127.0.0.1:7891/"},
+                            headers={"Accept": "application/json"})
+        assert saved.json()["network"] == {"proxy_enabled": True, "proxy_url": "socks5h://127.0.0.1:7891"}
 
         response = client.post("/settings/config", data={**form, "proxy_url": PROXY}, follow_redirects=False)
         assert response.status_code == 303
@@ -65,9 +74,10 @@ def test_environment_proxy_is_described_when_the_toggle_is_off(tmp_path: Path, e
     config_path = tmp_path / "config.yaml"
     _write_config(config_path)
     with TestClient(create_app(config_path)) as client:
-        text = BeautifulSoup(client.get("/settings").text, "html.parser").select_one("#proxy").get_text()
-    assert "环境变量" in text
-    assert "env-proxy" not in text
+        section = BeautifulSoup(client.get("/settings").text, "html.parser").select_one("#proxy")
+    assert section.select_one(".proxy-route")["data-route"] == "environment"
+    assert "环境变量" in section.get_text()
+    assert "env-proxy" not in str(section)
 
 
 @pytest.mark.parametrize("fields, message", [

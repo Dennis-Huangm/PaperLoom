@@ -1,10 +1,10 @@
 /* Dashboard page controller: recommendations filter, inspector, calendar, batch actions, split resizer. */
 (() => {
-  const {scopedFetch, requestJson, readJson, toast, renderSummaryMath, installResizer} = window.PaperLoom;
+  const {requestJson, toast, renderSummaryMath, installResizer} = window.PaperLoom;
 
   document.querySelector('.recommendations-clear-form')?.addEventListener('submit', (event) => {
     const day = event.currentTarget.dataset.date;
-    if (!window.confirm(`清除当前研究方向 ${day} 的推荐记录？此操作不可撤销。当日论文的历史去重记录会一并撤销，允许重新推荐；其他日期仍有推荐记录的论文继续去重。收藏、阅读报告与阅读进度会保留。已导出的 Obsidian/Zotero 内容不会删除。`)) {
+    if (!window.confirm(`清除当前研究方向 ${day} 的推荐记录？此操作不可撤销。当日论文的历史去重记录会一并撤销，允许重新推荐；其他日期仍有推荐记录的论文继续去重。收藏、阅读报告与阅读进度会保留。`)) {
       event.preventDefault();
     }
   });
@@ -337,30 +337,6 @@
       if (reportOpen) {
         reportOpen.hidden = !item.report_url;
         reportOpen.href = item.report_url || '#';
-      }
-      const collectionLink = document.querySelector('#inspector-collection');
-      if (collectionLink) {
-        const query = new URLSearchParams(new URL(collectionLink.href).search);
-        query.set('arxiv_id', selectedId);
-        collectionLink.href = '/collection?' + query.toString();
-        const links = document.querySelector('#inspector-collection-links');
-        links?.replaceChildren();
-        scopedFetch('/api/collection?' + new URLSearchParams({arxiv_id: selectedId}))
-          .then((response) => readJson(response))
-          .then((state) => {
-            if (!links || new URL(collectionLink.href).searchParams.get('arxiv_id') !== selectedId) return;
-            for (const [target, url] of Object.entries(state.links || {})) {
-              if (target === 'obsidian' && !item.has_report) continue;
-              const link = document.createElement('a');
-              link.className = 'button secondary';
-              link.href = url;
-              const icon = document.createElement('i');
-              icon.className = target === 'obsidian' ? 'fas fa-gem' : 'fas fa-book';
-              icon.setAttribute('aria-hidden', 'true');
-              link.append(icon, document.createTextNode(`打开 ${target === 'obsidian' ? 'Obsidian' : 'Zotero'}`));
-              links.append(link);
-            }
-          }).catch(() => {});
       }
       setFeedbackUI(item.feedback);
       setLibraryUI(item.in_library);

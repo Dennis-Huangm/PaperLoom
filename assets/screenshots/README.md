@@ -20,7 +20,6 @@
 | 阅读报告 | `report.jpg` | 中文解读、方法图或表格、原文定位 |
 | 跨论文比较 | `comparison.jpg` | 多篇论文版本选择、关注问题或比较结果 |
 | 相关工作地图 | `graph-placeholder.svg` | 地图、关系详情、关联依据与来源状态 |
-| Zotero / Obsidian 收录 | `collection-placeholder.svg` | 目标工具、保存位置、材料与完成回执 |
 | 本地搜索 | `search-placeholder.svg` | 查询词、匹配片段、来源链接与索引状态 |
 | 版本追踪 | `versions-placeholder.svg` | 待同步清单、修订版、预览与执行结果 |
 | 研究周报 | `weekly-placeholder.svg` | 活动概览、生成入口与周报归档 |

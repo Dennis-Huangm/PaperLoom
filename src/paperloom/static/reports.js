@@ -5,25 +5,6 @@
   const decodeJson = (response, fallback) => readJson
     ? readJson(response, fallback)
     : response.json().catch(() => ({detail: fallback}));
-  const publish = document.querySelector('#publish-mobile');
-  publish?.addEventListener('click', async () => {
-    const status = document.querySelector('#publish-mobile-status');
-    publish.disabled = true;
-    status.hidden = false;
-    status.textContent = '正在准备报告并同步到手机报告库…';
-    try {
-      const response = await fetch('/reports/publish-mobile', {method: 'POST'});
-      const result = await decodeJson(response, '发布失败，请重试。');
-      if (!response.ok) throw new Error(result.detail || '发布失败，请重试。');
-      status.textContent = result.files
-        ? `手机报告库已有 ${result.reports} 篇，已更新 ${result.files} 个文件。`
-        : `手机报告库已是最新，共 ${result.reports} 篇。`;
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      publish.disabled = false;
-    }
-  });
   const revision = document.querySelector('#report-revision-dialog');
   if (revision) {
     const form = revision.querySelector('form');

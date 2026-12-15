@@ -51,7 +51,6 @@
       <button class="filter-clear" type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>清除当日推荐</button>
     </form>
     {% endif %}
-    <form class="zotero-form batch-zotero-form" action="/api/zotero/save-today" method="post"><input type="hidden" name="profile_id" value="{{ config.profile_id }}"><input type="hidden" name="date_label" value="{{ selected_date }}"><button class="filter-clear" type="submit"><i class="fas fa-book" aria-hidden="true"></i>{% if is_latest %}今日{% else %}当日{% endif %}推荐存入 Zotero</button></form>
     <button class="filter-clear" type="button" id="clear-paper-filters"><i class="fas fa-undo-alt" aria-hidden="true"></i>重置筛选</button>
   </section>
 
@@ -207,9 +206,7 @@
           <button class="button primary" type="submit"><i class="far fa-file-alt" aria-hidden="true"></i><span>生成完整报告</span></button>
         </form>
         <a id="inspector-report-open" class="button secondary" href="{{ selected.report_url or '#' }}" {% if not selected.has_report %}hidden{% endif %} target="_blank" rel="noopener noreferrer"><i class="far fa-folder-open" aria-hidden="true"></i>打开报告</a>
-        <a id="inspector-collection" class="button secondary" href="/collection?arxiv_id={{ (selected.paper.arxiv_id ~ ('v' ~ selected.paper.version if selected.paper.version else ''))|urlencode }}&amp;origin=recommendation&amp;source_date={{ selected_date }}"><i class="fas fa-exchange-alt" aria-hidden="true"></i>收录与同步</a>
         <a id="inspector-reading" class="button secondary" {% if selected.has_report %}href="/reading?arxiv_id={{ (selected.paper.arxiv_id ~ ('v' ~ selected.paper.version if selected.paper.version else ''))|urlencode }}&amp;origin=recommendation&amp;source_date={{ selected_date }}"{% else %}aria-disabled="true" title="生成报告后可阅读对话"{% endif %}><i class="far fa-comments" aria-hidden="true"></i>阅读对话</a>
-        <span id="inspector-collection-links">{% for target, url in collection_links(selected.paper.arxiv_id).items() if target != 'obsidian' or selected.has_report %}<a class="button secondary" href="{{ url }}"><i class="{{ 'fas fa-gem' if target == 'obsidian' else 'fas fa-book' }}" aria-hidden="true"></i>打开 {{ 'Obsidian' if target == 'obsidian' else 'Zotero' }}</a>{% endfor %}</span>
         <a id="inspector-pdf" class="button secondary" href="{{ selected.paper.pdf_url }}" target="_blank" rel="noopener noreferrer"><i class="far fa-file-pdf" aria-hidden="true"></i>打开 PDF</a>
       </footer>
     </article>

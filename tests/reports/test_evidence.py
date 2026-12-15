@@ -121,7 +121,6 @@ def test_real_pdf_parser_and_pipeline_store_validated_evidence(tmp_path):
         pdf.new_page().insert_text((50, 50), QUOTE, fontsize=9)
         pdf.save(source)
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="a")
-    config.obsidian.enabled = False
     config.pdf = PDFConfig(parser="pymupdf", max_pages=2, use_docling_if_available=False)
     llm = SimpleNamespace(enabled=True, chat=Mock(return_value=f"# Test\n\n## 关键结果\n结果。[[证据:{QUOTE}]]"))
     parser = PDFParser(config.pdf)

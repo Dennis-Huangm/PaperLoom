@@ -278,7 +278,6 @@ def test_rewrite_stage_is_checkpointed_and_resumes_after_rewrite_truncation(tmp_
 @pytest.mark.parametrize("fallback, delivery", [(False, "readable"), (True, "fact_draft")])
 def test_paper_report_builder_persists_both_fact_draft_and_rewritten_draft(tmp_path: Path, fallback, delivery) -> None:
     config = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
-    config.obsidian.enabled = False
     fact_draft = _sample_fact_draft()
     rewritten_draft = _sample_rewritten_draft()
     catalogue = ReportTables(())

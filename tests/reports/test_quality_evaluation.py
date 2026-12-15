@@ -166,7 +166,6 @@ def test_comparison_persists_rejection_reasons_and_exact_support(tmp_path):
 
 def test_report_warning_persistence_and_comparison_uses_fixed_revision(tmp_path):
     cfg = AppConfig(output_dir=str(tmp_path / "run"), profile_id="alpha")
-    cfg.obsidian.enabled = False
     quote = "The evaluated system obtains 87.5% accuracy on Dataset-A."
     llm = SimpleNamespace(enabled=True, chat=Mock(return_value=f"# Fixture\n\n## 关键结果\n准确率为 91.2%。[[证据:{quote}]]"))
     clients = SimpleNamespace(llm=llm, reporter=ReportGenerator(llm, cfg.llm),

@@ -12,6 +12,15 @@
           <label class="clear-option"><input type="checkbox" name="clear_{{ item.field }}" value="true"> 清除此项</label>
         </div>
 {% endmacro %}
+{% macro section_heading(icon, title, description='', scope='', heading_id='') %}
+      <header class="settings-card-heading">
+        <div class="settings-card-title"><span class="settings-card-icon"><i class="{{ icon }}" aria-hidden="true"></i></span><div><h2{% if heading_id %} id="{{ heading_id }}"{% endif %}>{{ title }}</h2>{% if description %}<p>{{ description }}</p>{% endif %}</div></div>
+        {% if scope == 'profile' %}<span class="settings-scope profile-scope"><i class="fas fa-layer-group" aria-hidden="true"></i>当前方向 · {{ config.profile_name }}</span>{% elif scope == 'global' %}<span class="settings-scope"><i class="fas fa-globe" aria-hidden="true"></i>所有研究方向共用</span>{% endif %}
+      </header>
+{% endmacro %}
+{% macro switch(name, label, checked, help='') %}
+          <label class="toggle-field"><input class="switch" type="checkbox" role="switch" name="{{ name }}" value="true" {% if checked %}checked{% endif %}><span><strong>{{ label }}</strong>{% if help %}<small>{{ help }}</small>{% endif %}</span></label>
+{% endmacro %}
 {% block content %}
   <nav class="system-subnav" aria-label="系统管理分区">
     <a href="/settings" aria-current="page"><i class="fas fa-sliders-h" aria-hidden="true"></i>系统设置</a>
@@ -49,8 +58,6 @@
       <a href="#llm"><i class="fas fa-microchip" aria-hidden="true"></i>模型高级参数</a>
       <a href="#metadata"><i class="fas fa-database" aria-hidden="true"></i>元数据</a>
       <a href="#pdf"><i class="far fa-file-pdf" aria-hidden="true"></i>PDF</a>
-      <a href="#zotero"><i class="fas fa-book" aria-hidden="true"></i>Zotero</a>
-      <a href="#obsidian"><i class="fas fa-gem" aria-hidden="true"></i>Obsidian</a>
       <a href="#delivery"><i class="far fa-envelope" aria-hidden="true"></i>邮件</a>
       <a href="#weekly-config"><i class="fas fa-chart-line" aria-hidden="true"></i>周报</a>
       <a href="#research-tracking"><i class="fas fa-code-branch" aria-hidden="true"></i>追踪</a>
@@ -60,10 +67,7 @@
     <div class="settings-content">
 
   <section class="form-section credential-section" id="credentials">
-    <header class="settings-card-heading">
-      <div class="settings-card-title"><span class="settings-card-icon"><i class="fas fa-plug" aria-hidden="true"></i></span><div><h2>模型与 API</h2><p>连接远程服务或本地模型，随时切换常用配置。</p></div></div>
-      <span class="settings-scope"><i class="fas fa-globe" aria-hidden="true"></i>所有研究方向共用</span>
-    </header>
+{{ section_heading('fas fa-plug', '模型与 API', '连接远程服务或本地模型，随时切换常用配置。', 'global') }}
     <div class="model-preset-panel">
       <div class="model-preset-heading"><label for="model-preset-select"><i class="far fa-bookmark" aria-hidden="true"></i>快捷切换</label><span>{{ model_presets|length }} 个已保存配置</span></div>
       <form id="model-preset-switcher" class="model-preset-controls" method="post" action="/settings/model-presets/activate">
@@ -152,28 +156,45 @@
     <small>arXiv 只发起一次动态检索，超时 45 秒。超过 10 秒后成功会显示“响应较慢”。缓存响应无法确认是否限流。PDF 仅读取文件开头，alphaXiv 只检查连接和工具列表。最近成功时间由本机共用，切换节点后请重新检测。</small>
   </section>
 
-  <section class="form-section" id="appearance">
-    <h2>外观</h2>
-    <div class="interface-font-preference" data-font-preference="interface" hidden>
-      <label for="interface-font-size">界面字号</label>
-      <select id="interface-font-size" aria-describedby="interface-font-help"></select>
-      <button class="button secondary" type="button" aria-label="恢复默认界面字号">恢复默认</button>
+  <section class="form-section" id="appearance" aria-labelledby="appearance-heading">
+{{ section_heading('fas fa-text-height', '外观', '调整当前浏览器中的界面显示。', heading_id='appearance-heading') }}
+    <div class="setting-row">
+      <div class="setting-row-copy"><label for="interface-font-size">界面字号</label><small id="interface-font-help">即时应用到当前浏览器中的 PaperLoom 界面，不影响其他设备。</small></div>
+      <div class="interface-font-preference" data-font-preference="interface" hidden>
+        <select id="interface-font-size" aria-describedby="interface-font-help"></select>
+        <button class="button secondary" type="button" aria-label="恢复默认界面字号">恢复默认</button>
+      </div>
     </div>
-    <p id="interface-font-help">即时应用到当前浏览器中的 PaperLoom 界面。</p>
   </section>
 
   <form id="runtime-settings-form" class="settings-form" method="post" action="/settings/config"><input type="hidden" name="profile_id" value="{{ config.profile_id }}">
-    <section class="form-section" id="proxy" aria-labelledby="proxy-heading">
-      <p class="section-kicker">NETWORK</p><h2 id="proxy-heading">网络代理</h2>
-      <label class="toggle-field"><span>通过代理发送网络请求</span><input type="checkbox" name="proxy_enabled" value="true" aria-describedby="proxy-help" {% if config.network.proxy_enabled %}checked{% endif %}></label>
-      <div class="form-columns">
-        <label>代理地址<input name="proxy_url" value="{{ config.network.proxy_url }}" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"><small>支持 http、https、socks5、socks5h，不含用户名和密码。</small></label>
+    {% set proxy_on = config.network.proxy_enabled %}
+    {% set proxy_route = 'proxy' if proxy_on else ('environment' if inherited_proxy else 'direct') %}
+    <section class="form-section proxy-section" id="proxy" aria-labelledby="proxy-heading" data-enabled="{{ 'true' if proxy_on else 'false' }}" data-inherited="{{ 'true' if inherited_proxy else 'false' }}">
+{{ section_heading('fas fa-route', '网络代理', '选择访问 arXiv、元数据和模型服务时的网络出口。', 'global', 'proxy-heading') }}
+      <div class="proxy-panel">
+        <div class="proxy-switch-row">
+          <label class="proxy-switch">
+            <input id="proxy-enabled" class="switch" type="checkbox" role="switch" name="proxy_enabled" value="true" aria-describedby="proxy-switch-help" {% if proxy_on %}checked{% endif %}>
+            <span class="proxy-switch-copy"><strong>通过代理发送网络请求</strong><small id="proxy-switch-help">arXiv、元数据、alphaXiv、模型服务和网络诊断改走下方代理。</small></span>
+          </label>
+          <span class="proxy-route" data-route="{{ proxy_route }}" title="当前生效的网络出口"><span data-route-label>{% if proxy_route == 'proxy' %}经代理 · {{ config.network.proxy_url }}{% elif proxy_route == 'environment' %}沿用环境变量代理{% else %}直连{% endif %}</span></span>
+        </div>
+        <div class="connection-field proxy-address">
+          <label for="proxy-url">代理地址</label>
+          <input id="proxy-url" name="proxy_url" value="{{ config.network.proxy_url }}" placeholder="http://127.0.0.1:7890" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="proxy-url-help" {% if proxy_on %}required{% endif %}>
+          <small id="proxy-url-help">支持 http、https、socks5、socks5h。只填协议、主机和端口，不含用户名和密码。</small>
+        </div>
       </div>
-      <p class="draft-help" id="proxy-help">勾选后，arXiv、元数据、alphaXiv、模型服务和网络诊断的请求经此代理发送。保存后新提交的任务和检测立即生效，运行中的任务沿用原设置；本机地址仍直连。未勾选时{% if inherited_proxy %}沿用启动环境变量中的代理（HTTP_PROXY / HTTPS_PROXY）{% else %}直接连接{% endif %}。邮件发送和 curl-direct 的 PDF 下载始终直连。</p>
+      <ul class="proxy-notes">
+        <li><i class="fas fa-laptop-house" aria-hidden="true"></i>本机地址始终直连</li>
+        <li><i class="fas fa-bolt" aria-hidden="true"></i>保存后对新任务和检测立即生效，运行中的任务沿用原设置</li>
+        <li><i class="far fa-envelope" aria-hidden="true"></i>邮件和 curl-direct 的 PDF 下载始终直连</li>
+      </ul>
     </section>
 
     <section class="form-section" id="general">
-      <p class="section-kicker">APPLICATION</p><h2>常规设置</h2>
+{{ section_heading('fas fa-cog', '常规设置', '时区与本地输出位置。', 'global') }}
       <div class="form-columns">
         <label>时区<input name="timezone" value="{{ config.timezone }}" required><small>IANA 时区，例如 Asia/Shanghai。</small></label>
         <label>输出目录<input name="output_dir" value="{{ config.output_dir }}" required><small>修改后需重启 GUI，才能重新挂载报告浏览目录。</small></label>
@@ -181,10 +202,7 @@
     </section>
 
     <section class="form-section" id="discovery">
-      <header class="settings-card-heading">
-        <div class="settings-card-title"><span class="settings-card-icon"><i class="fas fa-search" aria-hidden="true"></i></span><h2>文献检索</h2></div>
-        <span class="discovery-profile">当前方向 · {{ config.profile_name }}</span>
-      </header>
+{{ section_heading('fas fa-search', '文献检索', '论文来源、检索预算与研究兴趣。', 'profile') }}
       <div class="discovery-pair">
         <div class="discovery-pane">
           <label for="discovery-mode">论文发现模式</label>
@@ -218,7 +236,9 @@
       <details class="discovery-details">
         <summary>alphaXiv 服务与检索参数</summary>
         <div class="discovery-detail-body">
-          <label class="toggle-field"><span>启用 alphaXiv 检索</span><input type="checkbox" name="alphaxiv_fallback_enabled" value="true" {% if config.discovery.alphaxiv_fallback_enabled %}checked{% endif %}></label>
+          <div class="switch-panel">
+{{ switch('alphaxiv_fallback_enabled', '启用 alphaXiv 检索', config.discovery.alphaxiv_fallback_enabled) }}
+          </div>
           <div class="form-columns"><label>alphaXiv MCP 地址<input type="url" name="alphaxiv_endpoint" value="{{ config.discovery.alphaxiv_endpoint }}" required><small>固定使用 api.alphaxiv.org。</small></label></div>
           <div class="config-grid six">
             <label>alphaXiv 检索难度<input type="number" name="alphaxiv_difficulty" min="1" max="10" value="{{ config.discovery.alphaxiv_difficulty }}"><small>数值越高，检索投入更多轮次，耗时也可能增加。</small></label>
@@ -245,7 +265,7 @@
         {% if config.discovery.search_plan %}<p class="draft-help">主题与检索词来自已确认的计划。<a href="/profiles/{{ config.profile_id }}/edit">编辑研究方向</a></p>{% endif %}
         <label>研究主题描述<textarea name="interest_description" {% if config.discovery.search_plan %}readonly{% endif %} rows="3">{{ config.discovery.interest_description }}</textarea><small>用于 LLM 判断论文是否真正符合研究方向。</small></label>
         <label class="interest-toggle">
-          <input type="checkbox" name="recent_library_enabled" value="true" {% if config.discovery.recent_library_enabled %}checked{% endif %}>
+          <input class="switch" type="checkbox" role="switch" name="recent_library_enabled" value="true" {% if config.discovery.recent_library_enabled %}checked{% endif %}>
           <span><strong>根据最近 5 篇收藏微调推荐</strong><small>下次推荐时，系统会参考收藏论文的标题和摘要，增加定向检索并调整排序。</small></span>
         </label>
         <details class="discovery-details">
@@ -263,19 +283,21 @@
     </section>
 
     <section class="form-section" id="ranking">
-      <p class="section-kicker">RANKING</p><h2>排序权重</h2>
+{{ section_heading('fas fa-sort-amount-down', '排序权重', '调整各项信号在推荐总分中的占比。', 'profile') }}
+      <div class="switch-panel">
+{{ switch('llm_rerank', '启用 LLM 精排', config.ranking.llm_rerank) }}
+      </div>
       <div class="config-grid six">
         <label>类别权重<input type="number" name="category_weight" min="0" max="100" step="0.1" value="{{ config.ranking.category_weight }}"></label>
         <label>关键词权重<input type="number" name="keyword_weight" min="0" max="100" step="0.1" value="{{ config.ranking.keyword_weight }}"></label>
         <label>负向词权重<input type="number" name="negative_weight" min="0" max="100" step="0.1" value="{{ config.ranking.negative_weight }}"></label>
         <label>时效权重<input type="number" name="recency_weight" min="0" max="100" step="0.1" value="{{ config.ranking.recency_weight }}"></label>
         <label>LLM 最低分<input type="number" name="llm_min_score" min="0" max="10" step="0.1" value="{{ config.ranking.llm_min_score }}"></label>
-        <label class="toggle-field"><span>启用 LLM 精排</span><input type="checkbox" name="llm_rerank" value="true" {% if config.ranking.llm_rerank %}checked{% endif %}></label>
       </div>
     </section>
 
     <section class="form-section" id="llm">
-      <p class="section-kicker">LLM</p><h2>模型高级参数</h2>
+{{ section_heading('fas fa-microchip', '模型高级参数', '生成温度、正文分片与并发数。', 'global') }}
       <details class="settings-advanced"><summary>调节生成参数（通常无需修改）</summary>
       <div class="form-columns">
         <label>Temperature<input type="number" name="llm_temperature" min="0" max="2" step="0.01" value="{{ config.llm.temperature }}"></label>
@@ -301,136 +323,96 @@
     </section>
 
     <section class="form-section" id="metadata">
-      <p class="section-kicker">METADATA</p><h2>学术元数据</h2>
-      <div class="form-columns">
+{{ section_heading('fas fa-database', '学术元数据', '通过 OpenAlex 与 Semantic Scholar 核验出版信息。', 'global') }}
+      <div class="switch-panel">
+{{ switch('verify_venue', '核验会议/期刊信息', config.metadata.verify_venue) }}
+      </div>
+      <div class="config-grid six">
         <label>OpenAlex 联系邮箱<input type="email" name="openalex_email" value="{{ config.metadata.openalex_email }}"></label>
         <input type="hidden" name="openalex_api_key_env" value="{{ config.metadata.openalex_api_key_env }}">
         <input type="hidden" name="semantic_scholar_api_key_env" value="{{ config.metadata.semantic_scholar_api_key_env }}">
         <label>Semantic Scholar 最小请求间隔（秒）<input type="number" name="semantic_scholar_min_interval" min="0" max="60" step="0.1" value="{{ config.metadata.semantic_scholar_min_interval }}"><small>免费 API 建议保持 1.1 秒。</small></label>
         <label>Semantic Scholar 临时故障重试次数<input type="number" name="semantic_scholar_max_retries" min="0" max="10" value="{{ config.metadata.semantic_scholar_max_retries }}"></label>
-        <label class="toggle-field"><span>核验会议/期刊信息</span><input type="checkbox" name="verify_venue" value="true" {% if config.metadata.verify_venue %}checked{% endif %}></label>
       </div>
     </section>
 
     <section class="form-section" id="pdf">
-      <p class="section-kicker">PDF PIPELINE</p><h2>PDF 与主图</h2>
-      <div class="config-grid four">
+{{ section_heading('far fa-file-pdf', 'PDF 与主图', '全文解析器、页数上限与图片分辨率。', 'global') }}
+      <div class="switch-panel">
+{{ switch('use_docling_if_available', '扫描页或紧排表格需要时使用 Docling', config.pdf.use_docling_if_available) }}
+      </div>
+      <div class="config-grid six">
         <label>解析器<select name="pdf_parser" required><option value="pymupdf" {% if config.pdf.parser == 'pymupdf' %}selected{% endif %}>PyMuPDF（快速文本解析）</option><option value="docling" {% if config.pdf.parser == 'docling' %}selected{% endif %}>Docling（结构化版面解析）</option></select></label>
         <label>最大页数<input type="number" name="max_pages" min="1" max="500" value="{{ config.pdf.max_pages }}"></label>
         <label>图片 DPI<input type="number" name="figure_dpi" min="72" max="600" value="{{ config.pdf.figure_dpi }}"></label>
-        <label class="toggle-field"><span>扫描页或紧排表格需要时使用 Docling</span><input type="checkbox" name="use_docling_if_available" value="true" {% if config.pdf.use_docling_if_available %}checked{% endif %}></label>
       </div>
-    </section>
-
-    <section class="form-section" id="zotero">
-      <p class="section-kicker">ZOTERO LOCAL API</p><h2>Zotero 文献库联动</h2>
-      <div class="zotero-connect-panel">
-        <div role="status"><strong>正在检查 Zotero 连接…</strong><p></p></div>
-        <button class="button secondary" id="zotero-connect" type="button" data-action="/api/zotero/authorize" disabled><i class="fas fa-link" aria-hidden="true"></i><span>连接并授权</span></button>
-      </div>
-      <div class="form-columns">
-        <label>本地 API 地址<input name="zotero_base_url" value="{{ config.zotero.base_url }}" required></label>
-        <label>工作模式<select name="zotero_mode"><option value="local" selected>本地 API（推荐）</option></select></label>
-        <input type="hidden" name="zotero_api_key_env" value="{{ config.zotero.api_key_env }}">
-        <label>目标分类名称<input name="zotero_collection_name" value="{{ config.zotero.collection_name }}" placeholder="PaperLoom"></label>
-        <label>PDF 附件方式<select name="zotero_pdf_attachment_mode"><option value="imported_file" {% if config.zotero.pdf_attachment_mode == 'imported_file' %}selected{% endif %}>导入 Zotero 存储（可同步）</option><option value="linked_file" {% if config.zotero.pdf_attachment_mode == 'linked_file' %}selected{% endif %}>链接本地文件</option></select></label>
-      </div>
-      <div class="config-grid four">
-        <label class="toggle-field"><span>启用 Zotero 联动</span><input type="checkbox" name="zotero_enabled" value="true" {% if config.zotero.enabled %}checked{% endif %}></label>
-        <label class="toggle-field"><span>保存论文 PDF</span><input type="checkbox" name="zotero_attach_pdf" value="true" {% if config.zotero.attach_pdf %}checked{% endif %}></label>
-        <label class="toggle-field"><span>附加本地阅读报告</span><input type="checkbox" name="zotero_attach_report" value="true" {% if config.zotero.attach_report %}checked{% endif %}></label>
-        <label class="toggle-field"><span>添加研究方向标签</span><input type="checkbox" name="zotero_add_profile_tag" value="true" {% if config.zotero.add_profile_tag %}checked{% endif %}></label>
-      </div>
-      <small>单篇和批量保存都按 DOI、arXiv ID 去重。PDF 默认导入 Zotero 存储；阅读报告以本地链接附件保存。</small>
-    </section>
-
-    <section class="form-section" id="obsidian">
-      <p class="section-kicker">OBSIDIAN KNOWLEDGE BASE</p><h2>Obsidian 知识库联动</h2>
-      <div class="zotero-connect-panel">
-        <div><strong>{% if obsidian_connection.ready %}Obsidian vault 已就绪{% else %}尚未配置 Obsidian{% endif %}</strong><p>{% if obsidian_connection.ready %}同步目录：{{ obsidian_connection.detail }}{% else %}选择本机 vault 后，应用会按配置的资料目录同步研究成果。{% endif %}</p></div>
-        <div class="obsidian-actions"><a class="button secondary" href="/generate"><i class="fas fa-sync-alt" aria-hidden="true"></i>前往同步</a>{% if obsidian_open_url %}<a class="button primary" href="{{ obsidian_open_url }}"><i class="fas fa-external-link-alt" aria-hidden="true"></i>在 Obsidian 打开</a>{% endif %}</div>
-      </div>
-      <div class="form-columns">
-        <label>Vault 路径<input name="obsidian_vault_path" list="obsidian-vaults" value="{{ config.obsidian.vault_path }}" placeholder="例如 D:\ObsidianVault"><small>必须是已存在的 Obsidian vault 绝对路径。</small></label>
-        <datalist id="obsidian-vaults">{% for vault in obsidian_vaults %}{% if vault.exists %}<option value="{{ vault.path }}">{{ vault.name }}{% if vault.open %}（当前打开）{% endif %}</option>{% endif %}{% endfor %}</datalist>
-        <label>专用根目录<input name="obsidian_root_folder" value="{{ config.obsidian.root_folder }}" required></label>
-        <label>知识库首页目录<input name="obsidian_home_folder" value="{{ config.obsidian.home_folder }}" required></label>
-        <label>每日推荐目录<input name="obsidian_daily_folder" value="{{ config.obsidian.daily_folder }}" required></label>
-        <label>论文笔记目录<input name="obsidian_papers_folder" value="{{ config.obsidian.papers_folder }}" required></label>
-        <label>研究周报目录<input name="obsidian_weekly_folder" value="{{ config.obsidian.weekly_folder }}" required></label>
-        <label>研究方向目录<input name="obsidian_profiles_folder" value="{{ config.obsidian.profiles_folder }}" required></label>
-        <label>概念库目录<input name="obsidian_concepts_folder" value="{{ config.obsidian.concepts_folder }}" required></label>
-        <label>附件目录<input name="obsidian_attachments_folder" value="{{ config.obsidian.attachments_folder }}" required></label>
-        <label>系统索引目录<input name="obsidian_indexes_folder" value="{{ config.obsidian.indexes_folder }}" required></label>
-      </div>
-      <div class="config-grid four">
-        <label class="toggle-field"><span>启用 Obsidian 联动</span><input type="checkbox" name="obsidian_enabled" value="true" {% if config.obsidian.enabled %}checked{% endif %}></label>
-        <label class="toggle-field"><span>任务完成后自动同步</span><input type="checkbox" name="obsidian_auto_sync" value="true" {% if config.obsidian.auto_sync %}checked{% endif %}></label>
-        <label class="toggle-field"><span>同步每日推荐</span><input type="checkbox" name="obsidian_sync_daily" value="true" {% if config.obsidian.sync_daily %}checked{% endif %}></label>
-        <label class="toggle-field"><span>同步完整报告</span><input type="checkbox" name="obsidian_sync_reports" value="true" {% if config.obsidian.sync_reports %}checked{% endif %}></label>
-        <label class="toggle-field"><span>同步研究周报</span><input type="checkbox" name="obsidian_sync_weekly" value="true" {% if config.obsidian.sync_weekly %}checked{% endif %}></label>
-        <label class="toggle-field"><span>同步阅读反馈</span><input type="checkbox" name="obsidian_sync_feedback" value="true" {% if config.obsidian.sync_feedback %}checked{% endif %}></label>
-        <label class="toggle-field"><span>复制报告图片</span><input type="checkbox" name="obsidian_copy_figures" value="true" {% if config.obsidian.copy_figures %}checked{% endif %}></label>
-        <label class="toggle-field"><span>复制论文 PDF</span><input type="checkbox" name="obsidian_copy_pdf" value="true" {% if config.obsidian.copy_pdf %}checked{% endif %}></label>
-        <label class="toggle-field"><span>生成概念与 MOC 索引</span><input type="checkbox" name="obsidian_generate_concepts" value="true" {% if config.obsidian.generate_concepts %}checked{% endif %}></label>
-      </div>
-      <small>应用仅更新托管标记内的内容；“我的笔记/我的周总结”区域不会被覆盖，也不会自动执行 git commit 或 push。</small>
     </section>
 
     <section class="form-section" id="delivery">
-      <p class="section-kicker">EMAIL DELIVERY</p><h2>每日推荐邮件</h2>
-      <div class="config-grid four">
+{{ section_heading('far fa-envelope', '每日推荐邮件', '通过 SMTP 发送每日推荐。', 'global') }}
+      <div class="switch-panel">
+{{ switch('email_enabled', '启用邮件发送', config.delivery.email_enabled) }}
+{{ switch('smtp_ssl', '使用 SMTP SSL', config.delivery.smtp_ssl) }}
+      </div>
+      <div class="form-columns">
         <label>SMTP 主机<input name="smtp_host" value="{{ config.delivery.smtp_host }}"></label>
         <label>SMTP 端口<input type="number" name="smtp_port" min="1" max="65535" value="{{ config.delivery.smtp_port }}"></label>
         <input type="hidden" name="email_address_env" value="{{ config.delivery.email_address_env }}">
         <input type="hidden" name="smtp_password_env" value="{{ config.delivery.password_env }}">
         <label>显式 SMTP 用户名<input name="smtp_username" value="{{ config.delivery.username }}" placeholder="留空则使用 .env 邮箱"></label>
         <label>显式发件地址<input name="from_address" value="{{ config.delivery.from_address }}" placeholder="留空则使用 .env 邮箱"></label>
+      </div>
+      <div class="form-columns">
         <label>收件地址<textarea name="to_addresses" rows="4">{{ config.delivery.to_addresses|join('\n') }}</textarea><small>每行一个；留空则发送给自己。</small></label>
-        <div class="toggle-stack">
-          <label class="toggle-field"><span>启用邮件发送</span><input type="checkbox" name="email_enabled" value="true" {% if config.delivery.email_enabled %}checked{% endif %}></label>
-          <label class="toggle-field"><span>使用 SMTP SSL</span><input type="checkbox" name="smtp_ssl" value="true" {% if config.delivery.smtp_ssl %}checked{% endif %}></label>
-        </div>
       </div>
     </section>
 
     <section class="form-section" id="weekly-config">
-      <p class="section-kicker">WEEKLY SYNTHESIS</p><h2>每周研究综述</h2>
-      <div class="config-grid four">
+{{ section_heading('fas fa-chart-line', '每周研究综述', '按周汇总阅读与推荐，生成研究周报。', 'global') }}
+      <div class="switch-panel">
+{{ switch('weekly_enabled', '启用研究周报', config.weekly.enabled) }}
+{{ switch('weekly_auto_generate', '每周自动生成', config.weekly.auto_generate) }}
+{{ switch('weekly_include_deep_reports', '纳入完整阅读报告', config.weekly.include_deep_reports) }}
+      </div>
+      <div class="config-grid six">
         <label>汇总天数<input type="number" name="weekly_days" min="1" max="31" value="{{ config.weekly.days }}"></label>
         <label>最多纳入论文<input type="number" name="weekly_max_papers" min="1" max="200" value="{{ config.weekly.max_papers }}"></label>
         <label>自动生成日<select name="weekly_weekday"><option value="0" {% if config.weekly.weekday == 0 %}selected{% endif %}>周一</option><option value="1" {% if config.weekly.weekday == 1 %}selected{% endif %}>周二</option><option value="2" {% if config.weekly.weekday == 2 %}selected{% endif %}>周三</option><option value="3" {% if config.weekly.weekday == 3 %}selected{% endif %}>周四</option><option value="4" {% if config.weekly.weekday == 4 %}selected{% endif %}>周五</option><option value="5" {% if config.weekly.weekday == 5 %}selected{% endif %}>周六</option><option value="6" {% if config.weekly.weekday == 6 %}selected{% endif %}>周日</option></select></label>
-        <label class="toggle-field"><span>启用研究周报</span><input type="checkbox" name="weekly_enabled" value="true" {% if config.weekly.enabled %}checked{% endif %}></label>
-        <label class="toggle-field"><span>每周自动生成</span><input type="checkbox" name="weekly_auto_generate" value="true" {% if config.weekly.auto_generate %}checked{% endif %}></label>
-        <label class="toggle-field"><span>纳入完整阅读报告</span><input type="checkbox" name="weekly_include_deep_reports" value="true" {% if config.weekly.include_deep_reports %}checked{% endif %}></label>
       </div>
-      <small>自动周报由每日定时任务在指定星期运行；也可以随时在“任务”或“周报”页面手动生成。</small>
+      <p class="settings-note">自动周报由每日定时任务在指定星期运行；也可以随时在“任务”或“周报”页面手动生成。</p>
     </section>
 
     <section class="form-section" id="research-tracking">
-      <p class="section-kicker">VERSION & CITATION GRAPH</p><h2>版本追踪与相关工作</h2>
-      <h3>arXiv 版本追踪</h3>
-      <p>检查完成后的自动下载、报告与外部同步策略，请到<a href="/versions">追踪页</a>按研究方向单独设置。</p>
-      <div class="config-grid four">
-        <label>每轮检查篇数<input type="number" name="version_tracking_max_tracked" min="1" max="500" value="{{ config.version_tracking.max_tracked }}"></label>
-        <label class="toggle-field"><span>启用版本追踪</span><input type="checkbox" name="version_tracking_enabled" value="true" {% if config.version_tracking.enabled %}checked{% endif %}></label>
-        <label class="toggle-field"><span>每日任务自动检查</span><input type="checkbox" name="version_tracking_auto_check" value="true" {% if config.version_tracking.auto_check %}checked{% endif %}></label>
-        <p>版本追踪仅包含已有本地报告与已启用 Zotero 中的 arXiv 论文；收藏与下载本身不构成追踪来源。请在追踪页切换查看范围。</p>
+{{ section_heading('fas fa-code-branch', '版本追踪与相关工作', 'arXiv 新版本检查与 Semantic Scholar 引用地图。', 'global') }}
+      <div class="settings-block">
+        <h3>arXiv 版本追踪</h3>
+        <p>检查完成后的自动下载与新版报告策略，请到<a href="/versions">追踪页</a>按研究方向单独设置。</p>
+        <div class="switch-panel">
+{{ switch('version_tracking_enabled', '启用版本追踪', config.version_tracking.enabled) }}
+{{ switch('version_tracking_auto_check', '每日任务自动检查', config.version_tracking.auto_check) }}
+{{ switch('version_tracking_analyze_pdf_diff', '生成 PDF 差异报告', config.version_tracking.analyze_pdf_diff) }}
+        </div>
         <input type="hidden" name="version_tracking_include_reports" value="true">
-        <label class="toggle-field"><span>读取 Zotero 追踪来源</span><input type="checkbox" name="version_tracking_include_zotero" value="true" {% if config.version_tracking.include_zotero %}checked{% endif %}></label>
-        <label class="toggle-field"><span>生成 PDF 差异报告</span><input type="checkbox" name="version_tracking_analyze_pdf_diff" value="true" {% if config.version_tracking.analyze_pdf_diff %}checked{% endif %}></label>
+        <div class="config-grid six">
+          <label>每轮检查篇数<input type="number" name="version_tracking_max_tracked" min="1" max="500" value="{{ config.version_tracking.max_tracked }}"></label>
+        </div>
+        <p class="settings-note">版本追踪只包含已有本地报告的 arXiv 论文；收藏与下载本身不构成追踪来源。</p>
       </div>
-      <h3>Semantic Scholar 相关工作地图</h3>
-      <div class="config-grid four">
-        <label>参考文献候选上限<input type="number" name="citations_max_references" min="1" max="500" value="{{ config.citations.max_references }}"></label>
-        <label>引用论文候选上限<input type="number" name="citations_max_citations" min="1" max="500" value="{{ config.citations.max_citations }}"></label>
-        <label>近期推荐候选上限<input type="number" name="citations_max_similar" min="1" max="500" value="{{ config.citations.max_similar }}"></label>
-        <label>总候选额度<input type="number" name="citations_max_candidates" min="1" max="500" value="{{ config.citations.max_candidates }}"></label>
-        <label>展示节点（含起点）<input type="number" name="citations_max_nodes" min="1" max="150" value="{{ config.citations.max_nodes }}"></label>
-        <label>单次请求额度（含重试）<input type="number" name="citations_max_requests" min="5" max="100" value="{{ config.citations.max_requests }}"></label>
-        <label>请求间隔（秒）<input type="number" name="citations_min_interval" min="0" max="60" step="0.1" value="{{ config.citations.min_interval }}"></label>
-        <label>临时故障重试次数<input type="number" name="citations_max_retries" min="0" max="10" value="{{ config.citations.max_retries }}"></label>
-        <label class="toggle-field"><span>启用相关工作地图</span><input type="checkbox" name="citations_enabled" value="true" {% if config.citations.enabled %}checked{% endif %}></label>
+      <div class="settings-block">
+        <h3>Semantic Scholar 相关工作地图</h3>
+        <div class="switch-panel">
+{{ switch('citations_enabled', '启用相关工作地图', config.citations.enabled) }}
+        </div>
+        <div class="config-grid four">
+          <label>参考文献候选上限<input type="number" name="citations_max_references" min="1" max="500" value="{{ config.citations.max_references }}"></label>
+          <label>引用论文候选上限<input type="number" name="citations_max_citations" min="1" max="500" value="{{ config.citations.max_citations }}"></label>
+          <label>近期推荐候选上限<input type="number" name="citations_max_similar" min="1" max="500" value="{{ config.citations.max_similar }}"></label>
+          <label>总候选额度<input type="number" name="citations_max_candidates" min="1" max="500" value="{{ config.citations.max_candidates }}"></label>
+          <label>展示节点（含起点）<input type="number" name="citations_max_nodes" min="1" max="150" value="{{ config.citations.max_nodes }}"></label>
+          <label>单次请求额度（含重试）<input type="number" name="citations_max_requests" min="5" max="100" value="{{ config.citations.max_requests }}"></label>
+          <label>请求间隔（秒）<input type="number" name="citations_min_interval" min="0" max="60" step="0.1" value="{{ config.citations.min_interval }}"></label>
+          <label>临时故障重试次数<input type="number" name="citations_max_retries" min="0" max="10" value="{{ config.citations.max_retries }}"></label>
+        </div>
       </div>
     </section>
 

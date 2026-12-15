@@ -1,10 +1,8 @@
-"""Durable, revision-pinned synchronization of one paper and its optional exports."""
+"""Durable, revision-pinned synchronization of one paper and its optional report."""
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import datetime, timezone
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,11 +18,10 @@ from ..runtime.task_result import render_task_result
 from ..runtime.research_clients import ResearchClients
 from ..runtime.jobs.task_runtime import TaskCancelled, task_checkpoint, task_progress, task_warning
 from ..utils import read_json, write_json
-from ..integrations.zotero import ZoteroClient
+from .version_scope import active_steps
 
 
-STEP_LABELS = {"download": "元数据与 PDF", "library": "文献库", "report": "阅读报告",
-               "zotero": "Zotero", "obsidian": "Obsidian"}
+STEP_LABELS = {"download": "元数据与 PDF", "library": "文献库", "report": "阅读报告"}
 STATUS_LABELS = {"succeeded": "已完成", "failed": "失败，可重试", "degraded": "部分完成，可重试",
                  "running": "处理中", "interrupted": "已中断，可重试", "skipped": "无需更新",
                  "partial": "部分完成，可重试"}
@@ -48,8 +45,7 @@ class PaperVersionSync:
             self.clients.close()
 
     def sync(self, arxiv_id: str, *, target_version: int | None = None, retry: bool = False,
-             report: bool = False, zotero: bool = False, obsidian: bool = False,
-             exact_options: bool = False, existing_zotero: dict | None = None) -> Path:
+             report: bool = False, exact_options: bool = False) -> Path:
         if not BASE_ARXIV_ID_RE.fullmatch(arxiv_id):
             raise ValueError("同步需要不带版本后缀的 arXiv ID")
         if target_version is not None and target_version < 1:
@@ -96,11 +92,9 @@ class PaperVersionSync:
                 raise ValueError("没有该版本的同步记录")
             self.operation = self.state["operations"].setdefault(key, {"steps": {}, "options": {}})
             if not retry:
-                self.operation["existing_zotero"] = existing_zotero
                 if exact_options:
                     self.operation["options"] = {}
-                for name, enabled in (("report", report), ("zotero", zotero), ("obsidian", obsidian)):
-                    self.operation["options"][name] = self.operation["options"].get(name, False) or enabled
+                self.operation["options"]["report"] = self.operation["options"].get("report", False) or report
             self.operation.update(status="running", updated_at=self._now())
             self._save()
             folder = self.root / f"v{target_version}"
@@ -118,23 +112,9 @@ class PaperVersionSync:
                     task_progress("正在生成当前修订版的阅读报告…", 35)
                     self._step("report", lambda: self._report(paper, folder),
                                lambda step: self._report_path(step) is not None)
-                report_step = self.operation["steps"].get("report") or {}
-                report_path = self._report_path(report_step)
-                signature = hashlib.sha256((folder / "paper.pdf").read_bytes() +
-                            (report_path.read_bytes() if report_path else b"")).hexdigest()
-                if options.get("zotero"):
-                    zotero_signature = self._export_signature(signature, self.config.zotero)
-                    task_progress("正在同步 Zotero…", 85)
-                    self._step("zotero", lambda: self._zotero(paper, folder, report_path, zotero_signature),
-                               lambda step: False)
-                if options.get("obsidian"):
-                    obsidian_signature = self._export_signature(signature, self.config.obsidian)
-                    task_progress("正在同步 Obsidian…", 92)
-                    self._step("obsidian", lambda: self._obsidian(paper, folder, report_path, obsidian_signature),
-                               lambda step: False)
-                active_steps = {"download", "library"} | {name for name, enabled in options.items() if enabled}
+                active = active_steps(options)
                 self.operation["status"] = ("partial" if any(s["status"] in {"failed", "degraded", "interrupted"}
-                    for name, s in self.operation["steps"].items() if name in active_steps) else "succeeded")
+                    for name, s in self.operation["steps"].items() if name in active) else "succeeded")
                 self._save()
                 return self._render()
             except TaskCancelled:
@@ -149,10 +129,6 @@ class PaperVersionSync:
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat()
-
-    @staticmethod
-    def _export_signature(content_signature, settings):
-        return hashlib.sha256((content_signature + json.dumps(asdict(settings), sort_keys=True)).encode()).hexdigest()
 
     def _save(self):
         write_json(self.state_path, self.state)
@@ -231,7 +207,6 @@ class PaperVersionSync:
                 f"{paper.arxiv_id}v{paper.version}",
                 snapshot=paper,
                 local_pdf=folder / "paper.pdf",
-                auto_sync_obsidian=False,  # Exports have their own durable stages.
             )
         metadata = read_json(path.with_name("metadata.json"), {})
         result = {"path": path.relative_to(self.output_root).as_posix(), "status": "succeeded"}
@@ -249,54 +224,13 @@ class PaperVersionSync:
             return path
         return None
 
-    def _collect(self, paper, folder, report_path, signature, target, *, pinned_zotero=None):
-        from ..integrations.collaboration import PaperCollection
-        metadata = read_json(report_path.with_name("metadata.json"), {}) if report_path else {}
-        operation = PaperCollection(self.config, self.project_root, clients=self.clients).collect(
-            {"paper": paper.to_dict(), "verified": metadata.get("verified") or {}},
-            zotero=target == "zotero", obsidian=target == "obsidian", report_path=report_path,
-            pdf_path=folder / "paper.pdf", zotero_factory=ZoteroClient,
-            pinned_zotero=pinned_zotero)
-        step = operation['targets'][target]
-        if step['status'] != 'succeeded':
-            raise ValueError(step.get('error') or '收录未完成，请查看收录回执')
-        result = {"signature": signature, "operation_id": operation['operation_id']}
-        if target == 'zotero':
-            result['item_key'] = step['item_key']
-            result['version'] = paper.version
-            if step.get('library_id'):
-                result['library'] = step['library_id']
-            result['verified_at'] = self._now()
-        else:
-            result['path'] = str(Path(self.config.obsidian.vault_path) / step['path'])
-        return result
-
-    def _zotero(self, paper, folder, report_path, signature):
-        if not self.config.zotero.attach_pdf:
-            raise ValueError("请先在 Zotero 设置中启用 PDF 附件同步")
-        existing = self.operation.get("existing_zotero")
-        pinned = None
-        if existing is not None:
-            keys = existing.get("keys", [])
-            if len(keys) != 1 or not existing.get("library"):
-                raise ValueError("Zotero 关联未明确，请重新检查来源后预览")
-            pinned = {"library": existing["library"], "item_key": keys[0]}
-        # ADR 0006: pinned Zotero updates only replace/add PDF attachments, never reports or Obsidian links.
-        effective_report = None if pinned is not None else report_path
-        return self._collect(paper, folder, effective_report, signature, 'zotero', pinned_zotero=pinned)
-
-    def _obsidian(self, paper, folder, report_path, signature):
-        return self._collect(paper, folder, report_path, signature, 'obsidian')
-
     def _render(self):
         lines = [f"# {self.state.get('title') or self.state['arxiv_id']} · 版本同步", ""]
-        from urllib.parse import urlencode
-        lines += ["[查看收录回执](/collection?" + urlencode({'arxiv_id': self.state['arxiv_id']}) + ")", ""]
         if self.state.get("latest_error"):
             lines += ["未确认最新版本：" + self.state["latest_error"], ""]
         for version, operation in sorted(self.state["operations"].items(), key=lambda item: int(item[0]), reverse=True):
             lines += [f"## v{version} · {STATUS_LABELS.get(operation.get('status'), '待处理')}", ""]
-            active = {"download", "library"} | {name for name, enabled in operation.get("options", {}).items() if enabled}
+            active = active_steps(operation.get("options", {}))
             for name, step in operation["steps"].items():
                 if name not in active:
                     continue

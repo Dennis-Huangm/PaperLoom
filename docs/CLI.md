@@ -85,8 +85,8 @@ bash start.sh --low-memory
 ### 从 Windows 迁移
 
 1. 等待任务结束，暂停调度和写入。保留原件，通过 SSH 复制 `.env`、`config.yaml`、`profiles/` 和完整输出目录（默认 `run/`），包含隐藏子目录。跳过 Windows 的 `.venv/`、`run/.desktop-gui/`、临时下载和锁文件。可执行 `chmod 600 .env config.yaml` 限制凭据文件的访问。
-2. 检查 `output_dir`。使用相对路径 `run` 最方便。请把 Windows 绝对路径改为服务器上的路径。检查 `.env` 的代理地址、模型地址和证书路径。服务器能直连时，移除指向旧电脑的 `HTTP_PROXY`、`HTTPS_PROXY`，设 `ARXIV_PDF_BACKEND=httpx`；需要代理时可在设置页“网络代理”中填写服务器上的代理地址。若 `config.yaml` 已启用网络代理，同样改为服务器可用的地址或取消勾选。按需关闭 Zotero 和 Obsidian。
-3. 执行 `bash setup.sh`。若 `config.yaml` 使用默认输出目录 `run` 且该目录已存在，脚本会自动修正可定位的版本差异报告、队列项目根目录和同步请求中的 Windows 路径，原 JSON 保存到 `backups/windows-paths-*/`；若配置了自定义输出目录（包括项目外路径），脚本只执行只读预览并提示手动应用命令。迁移会跳过损坏的旧记录且不中断安装，拒绝符号链接，并保留找不到的目标、历史报告内容和桌面应用的验证状态检查。自定义目录、旧输出目录已改名、存在多个历史来源路径或安装后才复制数据时，停服运行 `.venv-linux/bin/python scripts/linux/migrate.py` 只读预览（必要时追加 `--source-project`、`--source-output` 指定原 Windows 路径前缀），确认后追加 `--apply` 应用。重复运行不会重复改写已经迁移的路径。
+2. 检查 `output_dir`。使用相对路径 `run` 最方便。请把 Windows 绝对路径改为服务器上的路径。检查 `.env` 的代理地址、模型地址和证书路径。服务器能直连时，移除指向旧电脑的 `HTTP_PROXY`、`HTTPS_PROXY`，设 `ARXIV_PDF_BACKEND=httpx`；需要代理时可在设置页“网络代理”中填写服务器上的代理地址。若 `config.yaml` 已启用网络代理，同样改为服务器可用的地址或取消勾选。
+3. 执行 `bash setup.sh`。若 `config.yaml` 使用默认输出目录 `run` 且该目录已存在，脚本会自动修正可定位的版本差异报告和队列项目根目录中的 Windows 路径，原 JSON 保存到 `backups/windows-paths-*/`；若配置了自定义输出目录（包括项目外路径），脚本只执行只读预览并提示手动应用命令。迁移会跳过损坏的旧记录且不中断安装，拒绝符号链接，并保留找不到的目标、历史报告内容和桌面应用的验证状态检查。自定义目录、旧输出目录已改名、存在多个历史来源路径或安装后才复制数据时，停服运行 `.venv-linux/bin/python scripts/linux/migrate.py` 只读预览（必要时追加 `--source-project`、`--source-output` 指定原 Windows 路径前缀），确认后追加 `--apply` 应用。重复运行不会重复改写已经迁移的路径。
 4. 核对方向、报告、PDF 和阅读会话，再决定在哪台设备启用调度。迁移是一次性复制，两个资料库后续独立写入。
 
 ### systemd 常驻与 SSH 访问
@@ -145,9 +145,7 @@ PAPERLOOM_PUBLIC_HOST=papers.example.org
 
 建议新建虚拟环境，再按上面的步骤安装当前源码；现有 `config.yaml`、`.env`、`profiles/` 和 `run/` 可继续使用。安装新发行包不会自动卸载旧发行包或清除旧命令；复用环境时应先确认并卸载旧发行包，再重新安装当前项目。
 
-新配置的 Zotero 默认分类和 Obsidian 默认根目录均为 `PaperLoom`；显式保存的自定义配置继续生效。本次命名调整不改写已有 Zotero 分类、Obsidian 笔记或 Windows 已注册任务。
-
-Obsidian 新同步使用 `PAPERLOOM_MANAGED_START` / `PAPERLOOM_MANAGED_END` 托管标记、`.paperloom-manifest.json` 清单及 `.paperloom-summary-cache.json` 缓存。已有托管资料需要单独迁移目录、清单路径、标记和内部链接；迁移前请备份知识库并暂停自动同步，避免在新目录重建资料或生成替代笔记。个人笔记内容应原样保留。
+Zotero、Obsidian 联动与手机报告库发布已移除。旧 `config.yaml` 中的相关设置会被忽略，下次在设置页保存时自动清理；方向档案里的旧同步选项同样被忽略。`paperloom obsidian-sync` 和 `sync --zotero/--obsidian` 不再可用。已经导出到 Zotero 或 Obsidian 的资料、`run/` 下的收录记录及服务器上已发布的手机报告库都原样保留，应用不再读写它们。
 
 Windows 已有任务不会随源码改名；重新注册前应在任务计划程序中核对并停用旧任务，再注册下面的 `PaperLoom` 任务，避免重复执行。
 
@@ -169,7 +167,6 @@ Windows 已有任务不会随源码改名；重新注册前应在任务计划程
 | 比较指定版本的本地论文 | `paperloom compare 2407.05600v1 2407.05601v2 --question "实验条件与复现成本"` |
 | 检查已追踪论文的新版本 | `paperloom versions` |
 | 生成相关工作地图 | `paperloom citation 2506.15903v1` |
-| 同步 Obsidian | `paperloom obsidian-sync` |
 | 列出和切换方向 | `paperloom profiles`、`paperloom activate your-profile-id` |
 | 离线生成演示日报 | `paperloom demo` |
 | 测试邮件投递 | `paperloom test-email` |
@@ -184,11 +181,11 @@ Windows 已有任务不会随源码改名；重新注册前应在任务计划程
 
 ```bash
 paperloom sync 2407.05600
-paperloom sync 2407.05600 --report --zotero --obsidian
+paperloom sync 2407.05600 --report
 paperloom sync 2407.05600 --target-version 3 --retry
 ```
 
-默认先查询最新版本并固定本次目标。`--target-version` 显式指定目标，`--retry` 继续该版本上次选择但未完成的步骤。旧版材料保留；外部同步和报告生成遵循配置，可能访问外部服务及模型。
+默认先查询最新版本并固定本次目标。`--target-version` 显式指定目标，`--retry` 继续该版本上次选择但未完成的步骤。旧版材料保留；`--report` 会调用配置的模型生成新版报告。
 
 ## 备份与独立目录恢复
 
@@ -237,7 +234,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_windows_task
 
 仓库提供 [手动日报工作流](../.github/workflows/daily.yml)，默认不定时运行。需要时在自己的仓库通过 **Actions → PaperLoom research digest → Run workflow** 执行。
 
-在 **Settings → Secrets and variables → Actions** 设置 `PAPERLOOM_CONFIG_YAML`，内容为完整个人配置 YAML，保留 `output_dir: run`。按功能添加 `LLM_API_KEY`、`LLM_BASE_URL`、`ALPHAXIV_API_KEY`、`OPENALEX_API_KEY`、`SEMANTIC_SCHOLAR_API_KEY`、`QQ_EMAIL` 和 `SMTP_PASSWORD`。云端不会读取本机研究方向，Zotero 与 Obsidian 应关闭。
+在 **Settings → Secrets and variables → Actions** 设置 `PAPERLOOM_CONFIG_YAML`，内容为完整个人配置 YAML，保留 `output_dir: run`。按功能添加 `LLM_API_KEY`、`LLM_BASE_URL`、`ALPHAXIV_API_KEY`、`OPENALEX_API_KEY`、`SEMANTIC_SCHOLAR_API_KEY`、`QQ_EMAIL` 和 `SMTP_PASSWORD`。云端不会读取本机研究方向。
 
 工作流缓存去重状态、推荐和元数据；公开仓库缓存不能视为私有存储，个人研究数据建议在本地或私有仓库运行。报告 artifact 默认不上传，只有手动勾选上传选项时才保存，访问权限由仓库规则决定。
 

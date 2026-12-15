@@ -230,9 +230,6 @@ const renderJob = (job) => {
   const detail = document.createElement('p');
   detail.className = 'job-detail';
   detail.textContent = job.progress == null ? job.detail : `${job.progress}% · ${job.detail}`;
-  if (job.progress === 100 && job.report_progress?.obsidian_synced) {
-    detail.append(' · Obsidian 同步完成');
-  }
   const requests = job.status === 'running' ? Object.values(job.model_requests || {}) : [];
   if (job.status === 'running' && job.step_started_at && !requests.length) {
     detail.append(' · ', liveTimer(job.step_started_at, '本步用时'));
@@ -514,82 +511,6 @@ document.querySelectorAll('.job-form:not(.conference-search-form)').forEach((for
     () => { if (form.id === 'comparison-form') validateComparison(); },
     form.id === 'comparison-form' ? validateComparison : null,
   );
-});
-
-const zoteroLocationDialog = document.querySelector('#zotero-location-dialog');
-const zoteroLocationSelect = document.querySelector('#zotero-location-select');
-let pendingZoteroForm = null;
-
-const submitZoteroForm = async (form, collectionKey) => {
-  const button = form.querySelector('button[type="submit"]');
-  const original = button?.innerHTML;
-  if (button) {
-    button.disabled = true;
-    button.textContent = '正在保存…';
-  }
-  try {
-    const formData = new FormData(form);
-    formData.set('collection_key', collectionKey);
-    const response = await scopedFetch(form.action, {method: 'POST', body: formData});
-    const payload = await readJson(response, 'Zotero 保存失败');
-    if (payload.receipt_url) {
-      let receiptLink = form.querySelector('.collection-receipt');
-      if (!receiptLink) { receiptLink = document.createElement('a'); receiptLink.className = 'collection-receipt'; form.append(receiptLink); }
-      receiptLink.href = payload.receipt_url;
-      receiptLink.textContent = '查看收录回执';
-    }
-    if (!response.ok) throw new Error(payload.detail || 'Zotero 保存失败');
-    toast(payload.message || '已保存到 Zotero');
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.innerHTML = original;
-    }
-  }
-};
-
-document.querySelectorAll('.zotero-form').forEach((form) => {
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    try {
-      const payload = await requestJson('/api/zotero/collections', {}, '无法读取 Zotero 分类');
-      zoteroLocationSelect.replaceChildren();
-      const defaultOption = document.createElement('option');
-      defaultOption.value = '';
-      defaultOption.textContent = `默认分类：${payload.default_name || 'PaperLoom'}`;
-      zoteroLocationSelect.append(defaultOption);
-      const rootOption = document.createElement('option');
-      rootOption.value = '__root__';
-      rootOption.textContent = '我的文库（不新增分类）';
-      zoteroLocationSelect.append(rootOption);
-      (payload.collections || []).forEach((collection) => {
-        const option = document.createElement('option');
-        option.value = collection.key;
-        option.textContent = collection.label;
-        zoteroLocationSelect.append(option);
-      });
-      pendingZoteroForm = form;
-      zoteroLocationDialog.showModal();
-      zoteroLocationSelect.focus();
-    } catch (error) {
-      toast(error.message);
-    }
-  });
-});
-
-document.querySelector('#zotero-location-cancel')?.addEventListener('click', () => {
-  pendingZoteroForm = null;
-  zoteroLocationDialog.close();
-});
-
-document.querySelector('#zotero-location-confirm')?.addEventListener('click', () => {
-  const form = pendingZoteroForm;
-  const collectionKey = zoteroLocationSelect.value;
-  pendingZoteroForm = null;
-  zoteroLocationDialog.close();
-  if (form) submitZoteroForm(form, collectionKey);
 });
 
 document.querySelectorAll('[data-job-id]').forEach((node) => {

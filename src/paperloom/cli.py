@@ -19,7 +19,6 @@ from .reports.comparison import ComparisonService
 from .versions.version_tracker import VersionTracker
 from .versions.version_sync import PaperVersionSync
 from .related_work.citation_graph import CitationExplorer
-from .integrations.obsidian import ObsidianExporter
 
 
 def _load_dotenv(path: Path) -> None:
@@ -44,7 +43,7 @@ def build_parser(prog: str = "paperloom") -> argparse.ArgumentParser:
     sub.add_parser("test-email", help="发送一封 QQ SMTP 配置测试邮件")
     sub.add_parser("doctor", help="检查配置与可选组件")
     weekly = sub.add_parser("weekly", help="生成当前研究方向的研究活动周报")
-    weekly.add_argument("--include-notes", action="store_true", help="将本期个人笔记附入周报，不发送给模型；启用自动同步时也会写入 Obsidian")
+    weekly.add_argument("--include-notes", action="store_true", help="将本期个人笔记附入周报，不发送给模型")
     compare = sub.add_parser("compare", help="比较 2–5 篇不同论文的本地指定版本")
     compare.add_argument("papers", nargs="+", help="本地已收藏、推荐或生成报告的 arXiv ID，必须带 v 后缀")
     compare.add_argument("--question", default="", help="比较关注点，最多 1000 字")
@@ -54,11 +53,8 @@ def build_parser(prog: str = "paperloom") -> argparse.ArgumentParser:
     sync.add_argument("--target-version", type=int, help="固定目标修订版；省略时查询最新")
     sync.add_argument("--retry", action="store_true", help="继续指定版本上次选择但未完成的步骤")
     sync.add_argument("--report", action="store_true", help="生成该版本的阅读报告")
-    sync.add_argument("--zotero", action="store_true", help="同步该版本的 Zotero 附件")
-    sync.add_argument("--obsidian", action="store_true", help="同步该版本的 Obsidian 笔记")
     citation = sub.add_parser("citation", help="为指定论文生成相关工作地图")
     citation.add_argument("arxiv_id")
-    sub.add_parser("obsidian-sync", help="同步推荐、报告和周报到 Obsidian vault")
     sub.add_parser("profiles", help="列出研究方向档案")
     activate = sub.add_parser("activate", help="切换当前研究方向")
     activate.add_argument("profile_id")
@@ -286,12 +282,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "sync":
         with PaperVersionSync(config, config_path.parent) as synchronizer:
             path = synchronizer.sync(args.arxiv_id, target_version=args.target_version, retry=args.retry,
-                                     report=args.report, zotero=args.zotero, obsidian=args.obsidian)
-        print(path.resolve())
-        return
-    if args.command == "obsidian-sync":
-        with ObsidianExporter(config, config_path.parent) as exporter:
-            path = exporter.sync_all()
+                                     report=args.report)
         print(path.resolve())
         return
     if args.command == "report":

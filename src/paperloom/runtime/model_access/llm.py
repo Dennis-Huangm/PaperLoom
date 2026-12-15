@@ -138,15 +138,12 @@ def _request_timeout(read_seconds: float) -> httpx.Timeout:
 
 
 def _read_timeout(config: LLMConfig, role: ModelRole, stage: str) -> float:
-    if (role in {"vision", "table_org"} or stage == "obsidian-summary"
-            or re.fullmatch(r"figure-\d+-text", stage)):
+    if role in {"vision", "table_org"} or re.fullmatch(r"figure-\d+-text", stage):
         return min(config.short_request_timeout_seconds, config.request_timeout_seconds)
     return config.request_timeout_seconds
 
 
 def _stage_label(role: ModelRole, stage: str) -> str:
-    if stage == "obsidian-summary":
-        return "Obsidian 精炼摘要"
     if stage == "overview-editor":
         return "方向小综述编辑"
     if match := re.fullmatch(r"figure-(\d+)(-text)?", stage):

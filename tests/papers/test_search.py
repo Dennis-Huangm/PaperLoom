@@ -269,9 +269,6 @@ def test_search_navigation_during_index_update(tmp_path, mode):
     with (
         TestClient(app) as client,
         patch.object(SearchIndex, "_documents", paused_documents),
-        # Settings probes Zotero independently of jobs; keep network latency out
-        # of the assertion about background-task lock contention.
-        patch("paperloom.integrations.zotero.ZoteroClient.status", return_value={"ready": False}),
     ):
         with ThreadPoolExecutor(max_workers=1) as requests:
             try:

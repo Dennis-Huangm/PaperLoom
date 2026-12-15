@@ -19,7 +19,7 @@
   <form class="job-form" action="/api/jobs/weekly" method="post">
     <input type="hidden" name="profile_id" value="{{ config.profile_id }}">
     <label class="notes-option"><input type="checkbox" name="include_notes" value="true">附入本期个人笔记与结论</label>
-    <p>个人笔记在模型生成后原样附入，不发送给模型。{% if config.obsidian.enabled and config.obsidian.auto_sync and config.obsidian.sync_weekly %}已启用自动同步，勾选后这些笔记也会写入当前 Obsidian 周报。{% endif %}</p>
+    <p>个人笔记在模型生成后原样附入，不发送给模型。</p>
     <button class="button primary" type="submit"><i class="fas fa-plus" aria-hidden="true"></i>生成研究活动周报</button>
   </form>
 </section>

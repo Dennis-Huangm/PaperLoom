@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from ...config import AppConfig, CitationConfig, DiscoveryConfig
+from ...config import AppConfig, CitationConfig, DiscoveryConfig, without_retired_settings
 from ...discovery.conference_scope import scope_from_form
 from ...papers.reading_state import _locked
 from ...utils import atomic_write_text
@@ -111,48 +111,10 @@ def build_config_update(form: Any) -> dict[str, Any]:
     recommendation_count = _int_value(form, "recommendation_count", 1, prefilter_count)
     concept_groups = _concept_groups_field(str(form.get("concept_groups", "")))
     minimum_concept_groups = _int_value(form, "minimum_concept_groups", 0, len(concept_groups))
-    zotero_mode = str(form.get("zotero_mode", "local")).strip()
-    if zotero_mode != "local":
-        raise ValueError("当前版本仅支持 Zotero local 模式")
-    zotero_base_url = str(form.get("zotero_base_url", "")).strip().rstrip("/")
-    zotero_url = urlparse(zotero_base_url)
-    if (
-        zotero_url.scheme != "http"
-        or zotero_url.hostname not in {"127.0.0.1", "localhost", "::1"}
-        or zotero_url.username
-        or zotero_url.password
-    ):
-        raise ValueError("Zotero 本地 API 必须使用 127.0.0.1 或 localhost")
-    pdf_attachment_mode = str(form.get("zotero_pdf_attachment_mode", "imported_file")).strip()
-    if pdf_attachment_mode not in {"imported_file", "linked_file"}:
-        raise ValueError("无效的 Zotero PDF 附件模式")
     proxy_enabled = "proxy_enabled" in form
     proxy_url = normalize_proxy_url(str(form.get("proxy_url", "")))
     if proxy_enabled and not proxy_url:
         raise ValueError("启用网络代理时需要填写代理地址")
-    obsidian_enabled = "obsidian_enabled" in form
-    obsidian_vault_path = str(form.get("obsidian_vault_path", "")).strip()
-    if obsidian_enabled:
-        vault = Path(obsidian_vault_path).expanduser()
-        if not vault.is_absolute() or not vault.is_dir():
-            raise ValueError("启用 Obsidian 时 vault 必须是存在的绝对目录")
-    obsidian_folders: dict[str, str] = {}
-    for field in (
-        "root_folder",
-        "home_folder",
-        "daily_folder",
-        "papers_folder",
-        "weekly_folder",
-        "profiles_folder",
-        "concepts_folder",
-        "attachments_folder",
-        "indexes_folder",
-    ):
-        value = str(form.get(f"obsidian_{field}", "")).strip()
-        path = Path(value)
-        if not value or path.is_absolute() or path.anchor or value.startswith(("/", "\\")) or ".." in path.parts:
-            raise ValueError(f"obsidian_{field} 必须是安全的相对目录")
-        obsidian_folders[field] = value
     return {
         "timezone": timezone,
         "output_dir": output_dir,
@@ -248,30 +210,6 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "from_address": str(form.get("from_address", "")).strip(),
             "to_addresses": _list_field(str(form.get("to_addresses", ""))),
         },
-        "zotero": {
-            "enabled": "zotero_enabled" in form,
-            "mode": zotero_mode,
-            "base_url": zotero_base_url,
-            "api_key_env": _env_name(form, "zotero_api_key_env"),
-            "collection_name": str(form.get("zotero_collection_name", "")).strip(),
-            "attach_pdf": "zotero_attach_pdf" in form,
-            "pdf_attachment_mode": pdf_attachment_mode,
-            "attach_report": "zotero_attach_report" in form,
-            "add_profile_tag": "zotero_add_profile_tag" in form,
-        },
-        "obsidian": {
-            "enabled": obsidian_enabled,
-            "vault_path": obsidian_vault_path,
-            **obsidian_folders,
-            "auto_sync": "obsidian_auto_sync" in form,
-            "sync_daily": "obsidian_sync_daily" in form,
-            "sync_reports": "obsidian_sync_reports" in form,
-            "sync_weekly": "obsidian_sync_weekly" in form,
-            "sync_feedback": "obsidian_sync_feedback" in form,
-            "copy_figures": "obsidian_copy_figures" in form,
-            "copy_pdf": "obsidian_copy_pdf" in form,
-            "generate_concepts": "obsidian_generate_concepts" in form,
-        },
         "weekly": {
             "enabled": "weekly_enabled" in form,
             "days": _int_value(form, "weekly_days", 1, 31),
@@ -287,7 +225,6 @@ def build_config_update(form: Any) -> dict[str, Any]:
             "include_reports": "version_tracking_include_reports" in form,
             "include_feedback": False,
             "include_library": "version_tracking_include_library" in form,
-            "include_zotero": "version_tracking_include_zotero" in form,
             "analyze_pdf_diff": "version_tracking_analyze_pdf_diff" in form,
         },
         "citations": {
@@ -347,7 +284,7 @@ def load_dotenv(path: Path) -> None:
 
 def save_config_settings(config_path: Path, values: dict[str, Any]) -> None:
     with settings_transaction(config_path.parent):
-        payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        payload = without_retired_settings(yaml.safe_load(config_path.read_text(encoding="utf-8")) or {})
         for key, value in values.items():
             if isinstance(value, dict):
                 payload.setdefault(key, {}).update(value)
@@ -408,7 +345,6 @@ def credential_specs(config: AppConfig) -> list[dict[str, Any]]:
         ("alphaxiv_api_key", "alphaXiv API Key", config.discovery.alphaxiv_api_key_env, True, "主动语义发现与备用检索；在 alphaXiv Settings → API Keys 创建"),
         ("email_address", "QQ 邮箱地址", config.delivery.email_address_env, False, "SMTP 登录、默认发件人与收件地址"),
         ("smtp_password", "QQ SMTP 授权码", config.delivery.password_env, True, "QQ 邮箱生成的 SMTP 授权码，不是登录密码"),
-        ("zotero_api_key", "Zotero 本地写入授权", config.zotero.api_key_env, True, "由 Zotero 授权窗口自动生成，通常无需手工填写"),
     ]
     return [
         {

@@ -393,7 +393,6 @@ def test_method_figure_preview_does_not_override_a_specific_reference() -> None:
 
 def test_legacy_gallery_reflows_without_leaking_into_short_summaries() -> None:
     from paperloom.discovery.abstracts import _extract_section
-    from paperloom.integrations.obsidian import ObsidianExporter
     from paperloom.reports.report_excerpts import report_excerpt, weekly_excerpt
 
     report = """# Paper
@@ -424,7 +423,6 @@ def test_legacy_gallery_reflows_without_leaking_into_short_summaries() -> None:
     assert "旧图块" not in final
     assert final.count("![论文方法图") == 3
     assert _extract_section(final, "一句话总结") == "论文提出新方法。"
-    assert ObsidianExporter._report_summary(final) == "论文提出新方法。"
     for excerpt in (report_excerpt(final), weekly_excerpt(final, 500)):
         assert "最后输出。" in excerpt and "详细图解" not in excerpt
 

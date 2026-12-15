@@ -11,12 +11,10 @@ from datetime import datetime
 from typing import Any
 from fastapi import Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from starlette.concurrency import run_in_threadpool
 from ...papers.feedback import FeedbackStore, VERDICTS
 from ...papers.library import PaperLibraryStore
 from ...papers.reading_state import ReadingConflict
 from ...papers.paper_data import base_id, daily_search_summary
-from ...integrations.obsidian import ObsidianError, ObsidianExporter
 from ...utils import read_json
 
 from ..validation import ARXIV_ID_RE
@@ -49,24 +47,6 @@ def register_routes(
                               terms=re.split(r"[,，\n]+", terms))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        obsidian_synced = False
-        obsidian_warning = ""
-        if (
-            current.obsidian.enabled
-            and current.obsidian.auto_sync
-            and current.obsidian.sync_feedback
-        ):
-            try:
-                with ObsidianExporter(current, project_root) as exporter:
-                    await run_in_threadpool(
-                        exporter.sync_feedback,
-                        item.get("paper") or {},
-                        entry,
-                        item.get("verified") or {},
-                    )
-                obsidian_synced = True
-            except ObsidianError as exc:
-                obsidian_warning = str(exc)
         return JSONResponse(
             {
                 "feedback": entry,
@@ -77,8 +57,6 @@ def register_routes(
                     )
                 ),
                 "message": "已排除此论文，并屏蔽命中所填主题词的论文，可在反馈记录中撤销",
-                "obsidian_synced": obsidian_synced,
-                "obsidian_warning": obsidian_warning,
             }
         )
 

@@ -772,7 +772,6 @@ def test_unrelated_rejection_keeps_system_role(offline_llm):
     ("extraction", "chunk-1", 300), ("review", "overview-review", 300),
     ("vision", "figure-1", 180),
     ("extraction", "figure-1-text", 180), ("table_org", "table-organization-v2", 180),
-    ("general", "obsidian-summary", 180),
 ])
 def test_stage_timeout_only_affects_this_request(offline_llm, role, stage, seconds):
     from paperloom.runtime.model_access.llm import ModelRequest

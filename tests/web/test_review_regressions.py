@@ -174,24 +174,10 @@ def test_report_artifact_has_csp_and_regeneration_keeps_selected_version(web_con
     assert captured == [1]
 
 
-def test_zotero_trackable_papers_are_parsed_in_adapter(monkeypatch):
-    from paperloom.integrations.zotero import ZoteroClient
-    from paperloom.config import ZoteroConfig
-    adapter = ZoteroClient(ZoteroConfig(), client=SimpleNamespace())
-    monkeypatch.setattr(adapter, 'status', lambda: {'ready': True, 'server_id': 'TEST-LIBRARY'})
-    monkeypatch.setattr(adapter, '_get_items', lambda *a: [
-        {'data': {'url': 'https://arxiv.org/abs/2407.05600v3', 'title': 'A'}},
-        {'data': {'archiveID': '2407.05600v2', 'title': 'A'}},
-        {'data': {'extra': 'arXiv: math.GT/0309136v1', 'title': 'B'}},
-        {'data': {'url': 'https://other.example/1234.56789', 'title': 'Other'}}])
-    assert {value['arxiv_id'] for value in adapter.list_trackable_papers()} == {'2407.05600', 'math.GT/0309136'}
-
-
 def test_failed_regeneration_retains_previous_full_artifact_and_evidence(tmp_path):
     from paperloom.reports.report_store import matching_report
     from paperloom.web.web_catalog import preferred_report_index, report_library
     cfg = AppConfig(output_dir=str(tmp_path / 'run'), profile_id='alpha')
-    cfg.obsidian.enabled = False
     llm = SimpleNamespace(enabled=True, chat=Mock(return_value='# Successful full report\n\n## 核心方法\nSource evidence'))
     clients = SimpleNamespace(
         llm=llm, reporter=ReportGenerator(llm, cfg.llm),

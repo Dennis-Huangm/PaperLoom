@@ -9,13 +9,11 @@ from typing import Any, Callable
 import os
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 from fastapi import Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from ...runtime.model_access.model_connection import connection_values, context_window_tokens, probe_connection, report_output_limit
 from ...runtime.model_access.model_presets import ModelPresets
-from ...integrations.obsidian import ObsidianExporter, discover_obsidian_vaults
 from ...discovery.conference_scope import scope_from_form
 from ...discovery import network_diagnostics
 from ...runtime.network_proxy import apply_proxy, inherited_proxy
@@ -56,21 +54,10 @@ def register_routes(
         restart()
         return {"instance": instance}
 
-    def _obsidian_open_url(current: AppConfig, obsidian_connection: dict[str, Any]) -> str:
-        if not obsidian_connection.get("ready"):
-            return ""
-        vault_name = Path(str(obsidian_connection.get("vault") or "")).name
-        root = current.obsidian.root_folder.strip("./\\")
-        home = current.obsidian.home_folder.strip("./\\")
-        file_path = "/".join(part for part in (root, home, "Research Hub") if part)
-        return f"obsidian://open?vault={quote(vault_name)}&file={quote(file_path)}"
-
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request, saved: str = "") -> HTMLResponse:
         current = current_config()
         access = app.state.browser_access
-        obsidian_connection = ObsidianExporter(current, project_root).status()
-        obsidian_open_url = _obsidian_open_url(current, obsidian_connection)
         return templates.TemplateResponse(
             request,
             "settings.html",
@@ -88,9 +75,6 @@ def register_routes(
                 network_services=[{"key": key, "label": label, **network_diagnostics.timing(key)}
                                   for key, label in network_diagnostics.SERVICES.items()],
                 model_presets=ModelPresets(config_path).list(current.llm),
-                obsidian_connection=obsidian_connection,
-                obsidian_vaults=discover_obsidian_vaults(),
-                obsidian_open_url=obsidian_open_url,
             ),
         )
 
@@ -138,16 +122,12 @@ def register_routes(
             save_config_settings(config_path, {"discovery": discovery, "ranking": ranking})
         if wants_json(request):
             updated = load_config(config_path)
-            obsidian_connection = ObsidianExporter(updated, project_root).status()
             return JSONResponse({
                 "ok": True,
                 "saved": "config",
                 "message": "全局设置已写入 config.yaml，检索与排序参数已写入当前研究方向档案。",
-                "obsidian": {
-                    "ready": bool(obsidian_connection.get("ready")),
-                    "detail": str(obsidian_connection.get("detail") or ""),
-                    "open_url": _obsidian_open_url(updated, obsidian_connection),
-                },
+                "network": {"proxy_enabled": updated.network.proxy_enabled,
+                            "proxy_url": updated.network.proxy_url},
             })
         return RedirectResponse("/settings?saved=config", status_code=status.HTTP_303_SEE_OTHER)
 

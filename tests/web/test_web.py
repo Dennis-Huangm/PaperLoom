@@ -96,32 +96,6 @@ def _full_settings_form() -> dict[str, str]:
         "smtp_username": "",
         "from_address": "",
         "to_addresses": "",
-        "zotero_enabled": "true",
-        "zotero_mode": "local",
-        "zotero_base_url": "http://127.0.0.1:23119/api",
-        "zotero_api_key_env": "ZOTERO_LOCAL_API_KEY",
-        "zotero_collection_name": "PaperLoom",
-        "zotero_attach_pdf": "true",
-        "zotero_pdf_attachment_mode": "imported_file",
-        "zotero_attach_report": "true",
-        "zotero_add_profile_tag": "true",
-        "obsidian_vault_path": "",
-        "obsidian_root_folder": "PaperLoom",
-        "obsidian_home_folder": "Home",
-        "obsidian_daily_folder": "Daily",
-        "obsidian_papers_folder": "Papers",
-        "obsidian_concepts_folder": "Topics",
-        "obsidian_weekly_folder": "Reviews/Weekly",
-        "obsidian_attachments_folder": "Attachments",
-        "obsidian_profiles_folder": "System/Profiles",
-        "obsidian_indexes_folder": "System/Indexes",
-        "obsidian_auto_sync": "true",
-        "obsidian_sync_daily": "true",
-        "obsidian_sync_reports": "true",
-        "obsidian_sync_weekly": "true",
-        "obsidian_sync_feedback": "true",
-        "obsidian_copy_figures": "true",
-        "obsidian_generate_concepts": "true",
         "weekly_enabled": "true",
         "weekly_days": "7",
         "weekly_max_papers": "50",
@@ -133,7 +107,6 @@ def _full_settings_form() -> dict[str, str]:
         "version_tracking_max_tracked": "50",
         "version_tracking_include_reports": "true",
         "version_tracking_include_library": "true",
-        "version_tracking_include_zotero": "true",
         "version_tracking_analyze_pdf_diff": "true",
         "citations_enabled": "true",
         "citations_max_references": "15",
@@ -714,10 +687,7 @@ def test_dashboard_marks_existing_report_and_uses_chinese_summary(tmp_path: Path
     assert not dashboard.select_one("#inspector-report-open").has_attr("hidden")
     assert BeautifulSoup(reports_before.text, "html.parser").select_one(".report-action-regenerate")
     for page in (response, reports_before, library):
-        assert not BeautifulSoup(page.text, "html.parser").select(
-            'form[action="/api/zotero/save-paper"], form[action="/api/zotero/save-report"]'
-        )
-    assert dashboard.select_one('form[action="/api/zotero/save-today"]')
+        assert not BeautifulSoup(page.text, "html.parser").select('form[action^="/api/zotero/"], a[href^="/collection"]')
     assert "打开报告" in response.text
     assert "加入文献库" in reports_before.text
     assert added.status_code == 200 and added.json()["saved"] is True
@@ -983,10 +953,7 @@ def test_gui_updates_all_config_sections(tmp_path: Path) -> None:
     assert payload["pdf"]["max_pages"] == 60
     assert payload["delivery"]["smtp_host"] == "smtp.qq.com"
     assert payload["delivery"]["password_env"] == "SMTP_PASSWORD"
-    assert payload["zotero"]["enabled"] is True
-    assert payload["zotero"]["pdf_attachment_mode"] == "imported_file"
-    assert payload["obsidian"]["enabled"] is False
-    assert payload["obsidian"]["root_folder"] == "PaperLoom"
+    assert "zotero" not in payload and "obsidian" not in payload
     assert "jobs" not in payload
     assert app.state.jobs.max_parallel is None
     assert payload["weekly"]["enabled"] is True
@@ -1177,7 +1144,7 @@ def test_all_queued_jobs_keep_submission_profile_and_distinct_identity(tmp_path,
         build_arxiv_id = run = generate = check = sync_all = finish
 
     for module, name in (("discovery.pipeline", "DailyPipeline"), ("reports.report_builder", "PaperReportBuilder"), ("reports.weekly", "WeeklySynthesizer"),
-                         ("web.routes.versions", "VersionTracker"), ("web.routes.related_work", "CitationExplorer"), ("web.routes.jobs", "ObsidianExporter")):
+                         ("web.routes.versions", "VersionTracker"), ("web.routes.related_work", "CitationExplorer")):
         monkeypatch.setattr(f"paperloom.{module}.{name}", Runner)
 
     def block():
@@ -1193,21 +1160,21 @@ def test_all_queued_jobs_keep_submission_profile_and_distinct_identity(tmp_path,
         try:
             original = []
             other = []
-            for kind in ("report", "digest", "weekly", "versions", "citation", "obsidian"):
+            for kind in ("report", "digest", "weekly", "versions", "citation"):
                 response = client.post(f"/api/jobs/{kind}", data={"arxiv_id": "2609.00001"})
                 assert response.status_code == 202
                 original.append(response.json()["id"])
             client.post("/profiles/beta/activate", follow_redirects=False)
-            for kind in ("report", "digest", "weekly", "versions", "citation", "obsidian"):
+            for kind in ("report", "digest", "weekly", "versions", "citation"):
                 response = client.post(f"/api/jobs/{kind}", data={"arxiv_id": "2609.00001"})
                 other.append(response.json()["id"])
             assert not set(original) & set(other)
         finally:
             release.set()
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and len(received) < 12:
+        while time.monotonic() < deadline and len(received) < 10:
             time.sleep(0.01)
-        assert received == ["agentict2i"] * 6 + ["beta"] * 6
+        assert received == ["agentict2i"] * 5 + ["beta"] * 5
 
 
 def test_history_report_captures_selected_day_before_queue_execution(tmp_path, monkeypatch):
@@ -1458,74 +1425,6 @@ def test_gui_rejects_cross_site_mutations(tmp_path: Path) -> None:
     assert response.status_code == 403
     payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert payload["discovery"]["interest_description"] == "AgenticT2I"
-
-
-def test_zotero_save_reports_unavailable_before_downloading_pdf(tmp_path: Path, monkeypatch) -> None:
-    config_path = tmp_path / "config.yaml"
-    _write_config(config_path)
-    date_dir = tmp_path / "run" / "2026-08-19"
-    date_dir.mkdir(parents=True)
-    (date_dir / "recommendations.json").write_text(
-        '[{"paper":{"arxiv_id":"2407.05600","title":"Paper","authors":[],"abstract":"",'
-        '"primary_category":"cs.CV","published":"2024-07-08T00:00:00+00:00",'
-        '"abs_url":"https://arxiv.org/abs/2407.05600","pdf_url":"https://arxiv.org/pdf/2407.05600"},'
-        '"verified":{}}]',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        "paperloom.integrations.zotero.ZoteroClient.status",
-        lambda self: {"ready": False, "authorized": False},
-    )
-    app = create_app(config_path)
-
-    with TestClient(app) as client:
-        response = client.post("/api/zotero/save-paper", data={"arxiv_id": "2407.05600"})
-
-    assert response.status_code == 503
-    assert "Zotero 未运行" in response.json()["detail"]
-    assert not (tmp_path / "run" / "zotero-cache").exists()
-
-
-def test_settings_only_probes_zotero_on_demand(tmp_path: Path, monkeypatch) -> None:
-    config_path = tmp_path / "config.yaml"
-    _write_config(config_path)
-    calls = []
-
-    def offline(client):
-        calls.append(client)
-        return {"ready": False, "authorized": False, "detail": "ConnectTimeout"}
-
-    monkeypatch.setattr("paperloom.integrations.zotero.ZoteroClient.status", offline)
-    with TestClient(create_app(config_path)) as client:
-        assert client.get("/settings").status_code == 200
-        assert not calls
-        response = client.get("/api/zotero/status")
-        assert response.json() == {"ready": False, "authorized": False}
-        assert len(calls) == 1
-
-
-def test_zotero_collections_endpoint_returns_picker_tree(tmp_path: Path, monkeypatch) -> None:
-    config_path = tmp_path / "config.yaml"
-    _write_config(config_path)
-    monkeypatch.setattr(
-        "paperloom.integrations.zotero.ZoteroClient.status",
-        lambda self: {"ready": True, "authorized": True},
-    )
-    monkeypatch.setattr(
-        "paperloom.integrations.zotero.ZoteroClient.list_collections",
-        lambda self: [
-            {"key": "AIROOT01", "name": "AI", "parent_key": "", "label": "AI"},
-            {"key": "AGENTS01", "name": "Agents", "parent_key": "AIROOT01", "label": "AI / Agents"},
-        ],
-    )
-    app = create_app(config_path)
-
-    with TestClient(app) as client:
-        response = client.get("/api/zotero/collections")
-
-    assert response.status_code == 200
-    assert response.json()["default_name"] == "PaperLoom"
-    assert response.json()["collections"][1]["label"] == "AI / Agents"
 
 
 def test_update_dotenv_preserves_unrelated_entries_and_clear_is_explicit(tmp_path: Path, monkeypatch) -> None:

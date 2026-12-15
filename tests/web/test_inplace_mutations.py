@@ -78,7 +78,7 @@ def test_settings_config_and_credentials_return_json(tmp_path):
         payload = resp.json()
         assert payload["ok"] is True
         assert payload["saved"] == "config"
-        assert "obsidian" in payload
+        assert "obsidian" not in payload and payload["network"] == {"proxy_enabled": False, "proxy_url": ""}
 
         cred_resp = client.post(
             "/settings/credentials",

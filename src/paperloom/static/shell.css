@@ -908,7 +908,6 @@ dialog::backdrop {
   backdrop-filter: blur(2px);
 }
 
-.zotero-location-dialog,
 .recommendation-calendar-dialog,
 .recommendation-delete-dialog,
 .batch-preview-dialog,
