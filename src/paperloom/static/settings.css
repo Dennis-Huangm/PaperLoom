@@ -214,6 +214,8 @@
 .page-settings .form-columns>label,.page-settings .config-grid>label{align-content:start}
 .page-settings .form-columns+.form-columns{margin-top:16px}
 .page-settings .switch-panel+.form-columns,.page-settings .switch-panel+.config-grid{margin-top:0}
+.page-settings .form-columns+.switch-panel{margin-top:18px}
+.page-settings .form-section>.switch-panel:last-child{margin-bottom:0}
 .page-settings .config-grid.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .page-settings .settings-scope.profile-scope{color:var(--accent);background:var(--accent-soft);border-color:var(--accent-border)}
 .page-settings .settings-note{margin:16px 0 0;font-size:var(--text-xs);line-height:1.65;color:var(--ink-muted)}

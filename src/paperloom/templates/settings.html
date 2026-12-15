@@ -196,10 +196,10 @@
         <label>时区<input name="timezone" value="{{ config.timezone }}" required><small>IANA 时区，例如 Asia/Shanghai。</small></label>
         <label>输出目录<input name="output_dir" value="{{ config.output_dir }}" required><small>修改后需重启 GUI，才能重新挂载报告浏览目录。</small></label>
       </div>
+      {% if low_memory_forced and config.low_memory %}<input type="hidden" name="low_memory" value="true">{% endif %}
       <div class="switch-panel">
           <label class="toggle-field" id="low-memory"><input class="switch" type="checkbox" role="switch" name="low_memory" value="true" {% if low_memory %}checked{% endif %}{% if low_memory_forced %} disabled{% endif %}><span><strong>低内存模式</strong><small>后台最多同时执行 {{ low_memory_parallel }} 个任务，阅读问答不排队；同一时间只读取一份 PDF，只用 PyMuPDF 解析，停用 Docling。模型请求并发数仍按设置执行。适合内存 2 GB 以下的电脑或服务器，保存后对新任务立即生效。{% if low_memory_forced %}<br>由服务器配置开启（PAPERLOOM_LOW_MEMORY=1），服务的内存上限按此设定，这里不能关闭。{% endif %}</small></span></label>
       </div>
-      {% if low_memory_forced and config.low_memory %}<input type="hidden" name="low_memory" value="true">{% endif %}
     </section>
 
     <section class="form-section" id="discovery">
