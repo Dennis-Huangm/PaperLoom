@@ -163,23 +163,22 @@ class _JobThreads:
 class JobManager:
     """Durable background jobs with explicit recovery requests.
 
-    Normal runs have no concurrency cap. Low-memory deployments run at most
-    LOW_MEMORY_PARALLEL tasks at once; reading answers never wait for that limit.
+    Normal runs have no concurrency cap. In low-memory mode at most
+    LOW_MEMORY_PARALLEL tasks run at once; reading answers never wait for that limit.
+    The mode is read whenever a task is admitted, so switching it in settings needs
+    no restart; tasks already running finish as they are.
     """
 
     def __init__(self, output_root: Path, max_parallel: int | None = None, *,
                  profile_is_deleted: Callable[[str], bool] | None = None) -> None:
         self.output_root = output_root.resolve()
-        self.low_memory = low_memory_mode()
-        if self.low_memory:
-            max_parallel = LOW_MEMORY_PARALLEL
         self.store = JobStore(self.output_root)
         # The limit applies when a job is admitted, so a reading answer can start beside limited tasks.
         self.executor = _JobThreads()
         self.jobs: dict[str, BackgroundJob] = {}
         self.pending: list[tuple[str, Callable[[], Path | None]]] = []
         self.active_count = 0
-        self.limited: set[str] = set()  # Running jobs that count toward max_parallel.
+        self.limited: set[str] = set()  # Running jobs that count toward the limit.
         self.max_parallel = self._bounded_parallelism(max_parallel) if max_parallel is not None else None
         self.lock = threading.RLock()
         self.profile_is_deleted = profile_is_deleted
@@ -387,11 +386,22 @@ class JobManager:
 
     def set_max_parallel(self, value: int) -> None:
         with self.lock:
-            self.max_parallel = LOW_MEMORY_PARALLEL if self.low_memory else self._bounded_parallelism(value)
+            self.max_parallel = self._bounded_parallelism(value)
+            self._dispatch_locked()
+
+    @property
+    def limit(self) -> int | None:
+        """How many limited tasks may run at once now; None for no limit."""
+        return LOW_MEMORY_PARALLEL if low_memory_mode() else self.max_parallel
+
+    def admit_waiting(self) -> None:
+        """Start queued tasks a raised limit now allows, e.g. once low-memory mode is off."""
+        with self.lock:
             self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:
         index = 0
+        limit = self.limit
         while not self.closed and index < len(self.pending):
             job_id, function = self.pending[index]
             cancel_event = self.cancel_events.get(job_id)
@@ -400,7 +410,7 @@ class JobManager:
                 del self.pending[index]
                 continue
             limited = job.kind not in UNLIMITED_KINDS
-            if limited and self.max_parallel is not None and len(self.limited) >= self.max_parallel:
+            if limited and limit is not None and len(self.limited) >= limit:
                 index += 1  # Keeps its place until a limited task finishes.
                 continue
             del self.pending[index]

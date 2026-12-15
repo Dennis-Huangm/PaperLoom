@@ -1,7 +1,7 @@
 """settings page adapters."""
 from __future__ import annotations
 
-from ...config import AppConfig, load_config, low_memory_mode
+from ...config import AppConfig, apply_low_memory, load_config, low_memory_forced, low_memory_mode
 from ...profiles.profiles import ProfileManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
@@ -66,6 +66,7 @@ def register_routes(
                 request,
                 "settings",
                 low_memory=low_memory_mode(),
+                low_memory_forced=low_memory_forced(),
                 low_memory_parallel=LOW_MEMORY_PARALLEL,
                 private_socket=access.private_socket,
                 public_proxy=access.public_proxy,
@@ -109,7 +110,10 @@ def register_routes(
             discovery.update(scope)
             ranking = values.pop("ranking")
             save_config_settings(config_path, values)
-            apply_proxy(load_config(config_path).network)
+            saved = load_config(config_path)
+            apply_proxy(saved.network)
+            apply_low_memory(saved)
+            app.state.jobs.admit_waiting()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if current.discovery.search_plan.get("version") == 2:

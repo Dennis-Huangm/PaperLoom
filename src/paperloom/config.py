@@ -238,6 +238,7 @@ class CloudBackupConfig:
 class AppConfig:
     timezone: str = "Asia/Shanghai"
     output_dir: str = "run"
+    low_memory: bool = False
     profile_id: str = ""
     profile_name: str = "默认方向"
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
@@ -329,8 +330,26 @@ def resolve_browser_access() -> BrowserAccess:
     return BrowserAccess(public_host=domain, private_socket=private_socket)
 
 
-def low_memory_mode() -> bool:
+# The saved setting, followed by this process once apply_low_memory has read it.
+_low_memory_setting = False
+
+
+def low_memory_forced() -> bool:
+    """The deployment turns low-memory mode on (``start.sh --low-memory`` or the systemd unit).
+
+    Such a unit also caps the service's memory, so the setting cannot turn the mode off.
+    """
     return os.environ.get("PAPERLOOM_LOW_MEMORY") == "1"
+
+
+def low_memory_mode() -> bool:
+    return low_memory_forced() or _low_memory_setting
+
+
+def apply_low_memory(config: AppConfig) -> None:
+    """Make this process follow the saved low-memory setting from the next task or PDF on."""
+    global _low_memory_setting
+    _low_memory_setting = config.low_memory is True
 
 
 def runtime_pdf(config: PDFConfig) -> PDFConfig:
@@ -368,6 +387,7 @@ def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:
     return AppConfig(
         timezone=data.get("timezone", "Asia/Shanghai"),
         output_dir=data.get("output_dir", "run"),
+        low_memory=data.get("low_memory") is True,
         profile_id=profile_id,
         profile_name=profile_name,
         discovery=_section(DiscoveryConfig, data, "discovery"),

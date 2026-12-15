@@ -86,11 +86,11 @@ def test_low_memory_limits_pdf_work_not_model_requests(tmp_path, monkeypatch):
         assert clients.reporter.config.analysis_workers == 4
 
     with TestClient(create_app(path)) as client:
-        assert client.app.state.jobs.max_parallel == LOW_MEMORY_PARALLEL
-        client.app.state.jobs.set_max_parallel(4)
-        assert client.app.state.jobs.max_parallel == LOW_MEMORY_PARALLEL
+        assert client.app.state.jobs.limit == LOW_MEMORY_PARALLEL
+        client.app.state.jobs.set_max_parallel(8)
+        assert client.app.state.jobs.limit == LOW_MEMORY_PARALLEL
         page = client.get("/settings")
-        assert "低内存模式已开启" in page.text
+        assert "由服务器配置开启" in page.text
         assert page.context["config"].llm.analysis_workers == 4
         assert page.context["config"].pdf.parser == "docling"
 

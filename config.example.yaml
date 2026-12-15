@@ -1,5 +1,7 @@
 timezone: Asia/Shanghai
 output_dir: run
+# Low-memory mode: at most 4 tasks at once, one PDF read at a time, PyMuPDF only.
+low_memory: false
 
 discovery:
   # hybrid: query both sources and hydrate alphaXiv candidates with arXiv metadata.

@@ -329,7 +329,10 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 
 - The GUI queue starts every admitted job at once and coalesces duplicate active jobs.
   In low-memory mode at most four tasks run at once (`LOW_MEMORY_PARALLEL`); reading
-  answers are short and wait on the model, so they never wait for that limit. A legacy
+  answers are short and wait on the model, so they never wait for that limit. The mode is
+  the saved `low_memory` setting or `PAPERLOOM_LOW_MEMORY=1`, which a deployment that
+  also caps the service's memory sets and the setting cannot override. The queue reads it
+  whenever it admits a task, so switching it needs no restart. A legacy
   `jobs.max_parallel` setting is ignored.
 - Job configuration is copied at submission. Deduplication uses kind, operation
   parameters, project root and configuration, not display text. Historical report

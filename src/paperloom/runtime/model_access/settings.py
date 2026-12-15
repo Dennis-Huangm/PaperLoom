@@ -118,6 +118,7 @@ def build_config_update(form: Any) -> dict[str, Any]:
     return {
         "timezone": timezone,
         "output_dir": output_dir,
+        "low_memory": "low_memory" in form,
         "discovery": {
             **scope_from_form(form),
             "openreview_username_env": _env_name({"name": form.get("openreview_username_env", "OPENREVIEW_USERNAME")}, "name"),
