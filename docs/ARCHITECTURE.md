@@ -339,7 +339,9 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
 - Browser forms and asynchronous requests carry the rendered profile ID. The
   HTTP boundary rejects stale pages and captures one configuration per request,
   including thread-pool work. Legacy API clients without a profile parameter
-  retain active-profile semantics. Collection actions resolve explicit source
+  retain active-profile semantics. Report pages belong to their report's direction
+  rather than the active one: they send it as `X-PaperLoom-Report-Profile`, and their
+  requests run in that direction (the active one if it was deleted or never existed). Collection actions resolve explicit source
   dates/revisions or report artifact IDs; repeated adds never downgrade a saved
   revision.
 - The reading-state document has an optional `reading` map, separate from

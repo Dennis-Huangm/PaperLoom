@@ -60,8 +60,10 @@
   const selectionBox = $('.reading-selection'), history = $('.reading-history');
   let session = null, selection = '', pictures = [], requestToken = null, busy = false, generation = 0, lastRender = '';
   let currentAid = host.dataset.arxivId || '', currentReport = host.dataset.reportId || '';
-  // The page owns its research direction; model settings are optional display data.
+  // The page owns its research direction; model settings are optional display data. An app
+  // page is stale once another direction is active; a report page keeps its report's direction.
   const profile = host.dataset.profileId || document.body.dataset.profileId || '';
+  const profileHeader = reportHistory ? 'x-paperloom-report-profile' : 'x-paperloom-profile';
   let starting = null, retryFresh = false;
   function updateElapsed() {
     for (const node of messages.querySelectorAll('[data-elapsed]')) {
@@ -271,7 +273,7 @@
   input.oninput = () => {requestToken = null; saveDraft();};
   async function api(path, method = 'GET', data, signal) {
     const headers = {'Content-Type': 'application/json'};
-    if (profile) headers['x-paperloom-profile'] = profile;
+    if (profile) headers[profileHeader] = profile;
     const response = await fetch('/api/reading' + path, {method, headers, body: data === undefined ? undefined : JSON.stringify(data), cache: 'no-store', signal});
     const fallback = `请求失败（HTTP ${response.status}），请稍后重试`;
     const value = window.PaperLoom?.readJson

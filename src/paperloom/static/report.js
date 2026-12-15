@@ -259,7 +259,8 @@ const button = document.querySelector('#report-library-add');
 if (button && location.protocol === 'file:') button.remove();
 if (button && location.protocol !== 'file:') {
   const message = document.querySelector('#report-action-message');
-  const headers = {'X-Paperloom-Profile': button.dataset.profileId};
+  // The report's own direction, which need not be the active one.
+  const headers = {'X-Paperloom-Report-Profile': button.dataset.profileId};
   const markSaved = () => {
     button.classList.add('saved'); button.disabled = true;
     button.querySelector('span').textContent = '已加入文献库（相关）';

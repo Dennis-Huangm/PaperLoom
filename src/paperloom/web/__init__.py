@@ -158,6 +158,14 @@ def create_app(config_path: Path | str) -> FastAPI:
             response = await call_next(request)
         else:
             current = load_config(config_path)
+            report_profile = request.headers.get("x-paperloom-report-profile")
+            if report_profile and supplied_profile is None and report_profile != current.profile_id:
+                # A report page acts in its report's direction, whichever direction is active.
+                # Reports of deleted directions, or from before directions, use the active one.
+                try:
+                    current = load_config(config_path, profile_id=report_profile)
+                except ValueError:
+                    pass
             if request.method == "POST":
                 # Cache the body before parsing so route handlers can read it again.
                 await request.body()
