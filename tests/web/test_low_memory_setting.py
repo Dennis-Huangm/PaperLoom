@@ -6,8 +6,8 @@ import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
-from paperloom import config as config_module
-from paperloom.config import load_config, low_memory_mode
+from paperloom.config import AppConfig, load_config
+from paperloom.runtime import process_settings
 from paperloom.runtime.jobs.manager import LOW_MEMORY_PARALLEL
 from paperloom.web import create_app
 from tests.web.test_web import _full_settings_form, _write_config
@@ -16,8 +16,9 @@ from tests.web.test_web import _full_settings_form, _write_config
 @pytest.fixture
 def unforced(monkeypatch):
     monkeypatch.delenv("PAPERLOOM_LOW_MEMORY", raising=False)
-    monkeypatch.setattr(config_module, "_low_memory_setting", False)
-    return monkeypatch
+    process_settings.apply(AppConfig())
+    yield monkeypatch
+    process_settings.apply(AppConfig())
 
 
 def _switch(client):
@@ -45,7 +46,7 @@ def test_the_switch_turns_low_memory_mode_on_and_off_without_a_restart(tmp_path:
 
         response = client.post("/settings/config", data={**form, "low_memory": "true"}, follow_redirects=False)
         assert response.status_code == 303
-        assert load_config(config_path).low_memory and low_memory_mode()
+        assert load_config(config_path).low_memory and process_settings.low_memory_mode()
         assert jobs.limit == LOW_MEMORY_PARALLEL
         assert _switch(client).has_attr("checked")
         try:
@@ -59,7 +60,7 @@ def test_the_switch_turns_low_memory_mode_on_and_off_without_a_restart(tmp_path:
 
             # Turning the mode off starts the queued task at once.
             client.post("/settings/config", data=form, follow_redirects=False)
-            assert not load_config(config_path).low_memory and not low_memory_mode()
+            assert not load_config(config_path).low_memory and not process_settings.low_memory_mode()
             assert jobs.limit is None
             deadline = time.monotonic() + 5
             while len(started) < LOW_MEMORY_PARALLEL + 1 and time.monotonic() < deadline:
@@ -83,7 +84,7 @@ def test_a_deployment_that_forces_low_memory_mode_locks_the_switch(tmp_path: Pat
 
         # A disabled switch is not submitted; saving still leaves the mode on.
         client.post("/settings/config", data=form, follow_redirects=False)
-        assert low_memory_mode() and client.app.state.jobs.limit == LOW_MEMORY_PARALLEL
+        assert process_settings.low_memory_mode() and client.app.state.jobs.limit == LOW_MEMORY_PARALLEL
 
         # The saved choice is kept for when the deployment stops forcing the mode.
         client.post("/settings/config", data={**form, "low_memory": "true"}, follow_redirects=False)

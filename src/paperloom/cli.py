@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from . import __version__
-from .config import apply_low_memory, load_config
+from .config import load_config
 from .integrations.emailer import send_test_email
 from .discovery.pipeline import DailyPipeline
 from .profiles.profiles import ProfileManager
@@ -157,11 +157,10 @@ def main(argv: list[str] | None = None) -> None:
         _load_dotenv(config_path.parent / ".env")
         if config_path.exists():
             # The GUI child applies these settings itself when it builds the app.
-            from .runtime.network_proxy import apply_proxy
+            from .runtime import process_settings
             config = load_config(config_path)
-            apply_low_memory(config)
             try:
-                apply_proxy(config.network)
+                process_settings.apply(config)
             except ValueError as exc:
                 raise SystemExit(f"网络代理配置无效：{exc}") from exc
     if args.command == "doctor":

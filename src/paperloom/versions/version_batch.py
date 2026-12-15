@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 
-from ..config import AppConfig, config_from_snapshot
+from ..config import AppConfig, config_from_snapshot, task_settings
 from ..runtime.model_access.model_budget import model_request_budget
 from ..runtime.model_access.model_route import pin_route
 from ..papers.reading_state import _locked
@@ -73,7 +73,7 @@ class VersionSyncBatch:
             per_item[aid] = options
         now = self._now()
         # The plan runs later on its frozen configuration: keep the preset it was planned with.
-        frozen = asdict(self.config)
+        frozen = task_settings(self.config)
         frozen["llm"] = asdict(pin_route(self.config.llm, self.project_root))
         state = {"version": 1, "id": uuid.uuid4().hex, "profile_id": self.config.profile_id,
                  "profile_name": self.config.profile_name, "created_at": now, "updated_at": now,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import InitVar, dataclass, field, fields, is_dataclass, replace
+from dataclasses import InitVar, asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 import math
 import os
@@ -68,22 +68,34 @@ class RankingConfig:
     llm_min_score: float = 6.5
 
 
+# What a model setting means to saved work. "route": the connection and its limits, which a
+# retried task takes from the current settings. "work": what completed model work depends on,
+# so a resumed report reuses that work only while these are unchanged. A setting with neither
+# role keeps the value its task was submitted with and never discards work.
+LLM_ROLES = ("route", "work")
+
+
+def _model_setting(default: Any, *roles: str) -> Any:
+    return field(default=default, metadata={"roles": frozenset(roles)})
+
+
 @dataclass(slots=True)
 class LLMConfig:
-    model: str = "gpt-5-mini"
-    api_key_env: str = "LLM_API_KEY"
-    base_url_env: str = "LLM_BASE_URL"
-    temperature: float = 0.1
-    max_chunk_chars: int = 100000
-    request_timeout_seconds: float = 300.0
-    short_request_timeout_seconds: float = 180.0
-    analysis_workers: int = 4
-    scoring_workers: int = 5
-    report_output_limit: int | None = None
-    figure_model_preset_id: str = ""
-    overview_text_chars: int = 30000
-    context_window_tokens: int | None = None
-    shard_mode: str = "economy"
+    """Model settings; each names its roles (``LLM_ROLES``), even none, where it is declared."""
+    model: str = _model_setting("gpt-5-mini", "route", "work")
+    api_key_env: str = _model_setting("LLM_API_KEY", "route")
+    base_url_env: str = _model_setting("LLM_BASE_URL", "route")
+    temperature: float = _model_setting(0.1, "work")
+    max_chunk_chars: int = _model_setting(100000, "work")
+    request_timeout_seconds: float = _model_setting(300.0, "route")
+    short_request_timeout_seconds: float = _model_setting(180.0, "route")
+    analysis_workers: int = _model_setting(4, "route")
+    scoring_workers: int = _model_setting(5)
+    report_output_limit: int | None = _model_setting(None, "route")
+    figure_model_preset_id: str = _model_setting("", "route")
+    overview_text_chars: int = _model_setting(30000)  # Only direction overviews read it.
+    context_window_tokens: int | None = _model_setting(None, "route")
+    shard_mode: str = _model_setting("economy")
     # Accept old settings and job snapshots without persisting the retired options.
     compact_writing: InitVar[bool | None] = None
     report_review: InitVar[bool | None] = None
@@ -109,6 +121,13 @@ class LLMConfig:
         if type(self.analysis_workers) is not int or self.analysis_workers < 1:
             raise ValueError("报告分析并发数必须是正整数")
         self.figure_model_preset_id = str(self.figure_model_preset_id or "").strip()
+
+
+def llm_settings(role: str) -> tuple[str, ...]:
+    """Names of the model settings with this role, in declaration order."""
+    if role not in LLM_ROLES:
+        raise ValueError(f"unknown model setting role: {role}")
+    return tuple(item.name for item in fields(LLMConfig) if role in item.metadata.get("roles", ()))
 
 
 @dataclass(slots=True)
@@ -234,11 +253,17 @@ class CloudBackupConfig:
     keep: int = 14
 
 
+# Settings of this computer rather than of research work: the running process follows them
+# (runtime/process_settings.py), tasks do not record them, and an import from another
+# computer keeps this computer's own.
+_INSTALLATION = {"installation": True}
+
+
 @dataclass(slots=True)
 class AppConfig:
     timezone: str = "Asia/Shanghai"
     output_dir: str = "run"
-    low_memory: bool = False
+    low_memory: bool = field(default=False, metadata=_INSTALLATION)
     profile_id: str = ""
     profile_name: str = "默认方向"
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
@@ -251,8 +276,19 @@ class AppConfig:
     version_tracking: VersionTrackingConfig = field(default_factory=VersionTrackingConfig)
     version_sync: VersionSyncConfig = field(default_factory=VersionSyncConfig)
     citations: CitationConfig = field(default_factory=CitationConfig)
-    network: NetworkConfig = field(default_factory=NetworkConfig)
-    cloud_backup: CloudBackupConfig = field(default_factory=CloudBackupConfig)
+    network: NetworkConfig = field(default_factory=NetworkConfig, metadata=_INSTALLATION)
+    cloud_backup: CloudBackupConfig = field(default_factory=CloudBackupConfig, metadata=_INSTALLATION)
+
+
+INSTALLATION_SETTINGS = tuple(item.name for item in fields(AppConfig) if item.metadata.get("installation"))
+
+
+def task_settings(config: AppConfig) -> dict[str, Any]:
+    """The configuration a task records and is identified by: all but the installation settings."""
+    snapshot = asdict(config)
+    for name in INSTALLATION_SETTINGS:
+        del snapshot[name]
+    return snapshot
 
 
 # Retired settings that older config files, research-direction profiles and saved
@@ -283,10 +319,14 @@ def without_retired_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def config_from_snapshot(snapshot: dict[str, Any]) -> AppConfig:
-    """Rebuild a configuration saved with a task, ignoring settings of removed features."""
+    """Rebuild a configuration saved with a task, ignoring settings of removed features.
+
+    Installation settings an older snapshot recorded are ignored too: tasks always followed
+    the running process's own.
+    """
     config = AppConfig()
     for item in fields(config):
-        if item.name in snapshot:
+        if item.name in snapshot and item.name not in INSTALLATION_SETTINGS:
             value = copy.deepcopy(snapshot[item.name])
             previous = getattr(config, item.name)
             setattr(config, item.name, _section(type(previous), {item.name: value}, item.name)
@@ -328,35 +368,6 @@ def resolve_browser_access() -> BrowserAccess:
     if private_socket and domain:
         raise ValueError("Choose either a private SSH socket or a public HTTPS host")
     return BrowserAccess(public_host=domain, private_socket=private_socket)
-
-
-# The saved setting, followed by this process once apply_low_memory has read it.
-_low_memory_setting = False
-
-
-def low_memory_forced() -> bool:
-    """The deployment turns low-memory mode on (``start.sh --low-memory`` or the systemd unit).
-
-    Such a unit also caps the service's memory, so the setting cannot turn the mode off.
-    """
-    return os.environ.get("PAPERLOOM_LOW_MEMORY") == "1"
-
-
-def low_memory_mode() -> bool:
-    return low_memory_forced() or _low_memory_setting
-
-
-def apply_low_memory(config: AppConfig) -> None:
-    """Make this process follow the saved low-memory setting from the next task or PDF on."""
-    global _low_memory_setting
-    _low_memory_setting = config.low_memory is True
-
-
-def runtime_pdf(config: PDFConfig) -> PDFConfig:
-    """Limit execution without changing settings or persisted job and batch snapshots."""
-    if not low_memory_mode():
-        return config
-    return replace(config, parser="pymupdf", use_docling_if_available=False)
 
 
 def load_config(path: Path, *, profile_id: str | None = None) -> AppConfig:

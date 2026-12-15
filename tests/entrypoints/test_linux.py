@@ -5,7 +5,8 @@ import runpy
 from fastapi.testclient import TestClient
 import pytest
 
-from paperloom.config import load_config, runtime_pdf
+from paperloom.config import load_config
+from paperloom.runtime.process_settings import runtime_pdf
 from paperloom.papers.models import Author, Paper
 from paperloom.profiles.overview_downloads import OverviewDownloads
 from paperloom.reports.report import ReportGenerator

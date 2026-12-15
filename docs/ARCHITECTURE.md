@@ -334,6 +334,20 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   also caps the service's memory sets and the setting cannot override. The queue reads it
   whenever it admits a task, so switching it needs no restart. A legacy
   `jobs.max_parallel` setting is ignored.
+- `runtime/process_settings.py` owns this computer's own settings: the outbound proxy,
+  low-memory mode and cloud backup, the `AppConfig` fields marked as installation
+  settings (`INSTALLATION_SETTINGS`). The CLI, the web app and a saved settings form call
+  `apply`, after which new requests, tasks and PDF reads follow them; `low_memory_mode` and
+  `runtime_pdf` answer for the running process. Tasks record `task_settings`, the
+  configuration without these fields, so they never make two requests different tasks,
+  and snapshots that recorded them are read without them. A cloud import keeps this
+  computer's installation settings (`keep_local`) and the `.env` variables that describe it
+  (`local_variables`: the WebDAV account, proxy and deployment variables).
+- Every `LLMConfig` field names its roles where it is declared, and `llm_settings` derives
+  the lists from them: `route` settings (the connection and its limits) are what a retry
+  takes from the current configuration, `work` settings identify completed model work in
+  a report checkpoint. A setting with neither keeps its submitted value and never discards
+  work; a test fails when a new field names no roles.
 - Job configuration is copied at submission. Deduplication uses kind, operation
   parameters, project root and configuration, not display text. Historical report
   jobs capture their selected snapshot before queuing. Shutdown leaves recoverable
@@ -549,7 +563,7 @@ quota from the frozen policy; cumulative and per-execution counts are recorded.
   identities of the main and figure connections, and a model client opened for the
   task refuses to start if that connection itself changed meanwhile. A retry keeps the
   recorded connection while it still opens; reports, and tasks whose connection no
-  longer opens, move to the current one (`ROUTE_FIELDS`), a full report after a
+  longer opens, move to the current one (`llm_settings("route")`), a full report after a
   preview. Older report records keep their identity under `report_connection`.
 - Web and scheduled recoverable tasks use `JobManager.submit_request`: the saved
   request determines task kind, profile and execution, so callers do not maintain

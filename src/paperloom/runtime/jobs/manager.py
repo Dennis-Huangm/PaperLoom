@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Callable
 
 from ..artifacts import result_artifact_url
-from ...config import AppConfig, low_memory_mode
+from ...config import AppConfig, llm_settings, task_settings
+from .. import process_settings
 from ..memory import return_free_memory
 from .task_runtime import TaskCancelled, TaskHooks, bind_task_hooks
 from .job_store import JobStore
@@ -30,7 +31,7 @@ from .job_requests import (
     restore_config,
     uses_model,
 )
-from ..model_access.model_route import ROUTE_FIELDS, capture_route, pin_route
+from ..model_access.model_route import capture_route, pin_route
 from ...papers.paper_data import base_id
 
 
@@ -49,7 +50,8 @@ class JobContext:
         return cls(config, project_root.resolve())
 
     def identity(self, kind: str, **parameters: object) -> str:
-        payload = {"kind": kind, "parameters": parameters, "config": asdict(self.config),
+        # This computer's proxy, memory and backup settings never make two requests different.
+        payload = {"kind": kind, "parameters": parameters, "config": task_settings(self.config),
                    "project_root": str(self.project_root)}
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -392,7 +394,7 @@ class JobManager:
     @property
     def limit(self) -> int | None:
         """How many limited tasks may run at once now; None for no limit."""
-        return LOW_MEMORY_PARALLEL if low_memory_mode() else self.max_parallel
+        return LOW_MEMORY_PARALLEL if process_settings.low_memory_mode() else self.max_parallel
 
     def admit_waiting(self) -> None:
         """Start queued tasks a raised limit now allows, e.g. once low-memory mode is off."""
@@ -758,7 +760,7 @@ class JobManager:
                     if preview_token and preview_token != plan["token"]:
                         raise ValueError("模型连接或输出上限已变化，请刷新任务后继续。")
                 current, connection = capture_route(llm, Path(request["project_root"]))
-                request["config"]["llm"].update({name: getattr(current, name) for name in ROUTE_FIELDS})
+                request["config"]["llm"].update({name: getattr(current, name) for name in llm_settings("route")})
                 request.pop("report_connection", None)
                 request.update(connection)
             checkpoint = copy.deepcopy(self.checkpoints[job_id])

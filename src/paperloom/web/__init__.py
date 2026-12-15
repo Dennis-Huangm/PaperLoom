@@ -38,7 +38,7 @@ from ..discovery.arxiv_client import ArxivClient
 from ..profiles.profile_plan import BRANCH_LABELS
 from ..reports.render import summary_html
 from ..reports.summary_cleaning import clean_summary_text
-from ..config import AppConfig, apply_low_memory, load_config
+from ..config import AppConfig, load_config
 from ..papers.feedback import FeedbackStore
 from ..papers.paper_data import local_paper_item, base_id, requested_version
 from ..reports.report_store import explicit_report, StoredReport
@@ -56,7 +56,7 @@ from .web_catalog import (
 )
 from ..runtime.jobs.cloud_backup_runner import CloudBackupRunner
 from ..runtime.jobs.manager import JobManager
-from ..runtime.network_proxy import apply_proxy
+from ..runtime import process_settings
 from .web_artifacts import ReportStaticFiles
 from ..runtime.model_access.settings import save_discovery_settings, update_dotenv
 
@@ -68,8 +68,7 @@ def create_app(config_path: Path | str) -> FastAPI:
     profiles = ProfileManager(project_root)
     profiles.ensure_default(config_path)
     config = load_config(config_path)
-    apply_proxy(config.network)
-    apply_low_memory(config)
+    process_settings.apply(config)
     output_root = output_root_for(config, project_root)
     output_root.mkdir(parents=True, exist_ok=True)
     package_root = PACKAGE_ROOT

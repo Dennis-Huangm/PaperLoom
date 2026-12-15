@@ -14,7 +14,8 @@ import uuid
 from datetime import datetime, timezone
 from threading import Lock
 
-from ..config import LLMConfig, runtime_pdf
+from ..config import LLMConfig, llm_settings
+from ..runtime.process_settings import runtime_pdf
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_checkpoint_data, task_warning, task_progress
 from ..runtime.model_access.llm import (
@@ -250,36 +251,25 @@ class ReportCheckpoint:
         return figures
 
     def configure_model(self, config, llm):
-        # Hash the effective endpoint; never store its credentials or runtime key.
-        model_config = asdict(config)
-        # Request waiting policy does not change already completed model inputs.
-        # Omitting the new field also preserves identities from older versions.
-        model_config.pop("request_timeout_seconds", None)
-        model_config.pop("short_request_timeout_seconds", None)
-        model_config.pop("analysis_workers", None)
-        model_config.pop("scoring_workers", None)
-        model_config.pop("report_output_limit", None)
-        # Shard boundaries and reduced writing inputs already affect each
-        # request's own signature. Do not invalidate independent figure reads.
-        model_config.pop("shard_mode", None)
-        model_config.pop("context_window_tokens", None)
-        model_config.pop("figure_model_preset_id", None)
-        # Only direction overviews read this budget.
-        overview = {"overview_text_chars": model_config.pop("overview_text_chars", None)}
+        # Completed model work is identified by the settings it depends on and the effective
+        # address, never by credentials or the variables holding them: a task pinned to a
+        # preset reads the preset's own variables. Waiting policy, shard planning and request
+        # limits are not part of it; each request's own signature covers what they change.
+        settings = asdict(config)
+        work = {name: settings[name] for name in llm_settings("work")}
         base_url = str(getattr(getattr(llm, "client", None), "base_url", ""))
-        # The model and its address identify the connection, not the variables holding
-        # them: a task pinned to a preset reads the preset's own variables.
-        names = {key: model_config.pop(key) for key in ("api_key_env", "base_url_env")}
-        identity = fingerprint([model_config, base_url, self.source])
+        identity = fingerprint([work, base_url, self.source])
         try:
             previous = read_json(self.root / "model.json", {})
         except (OSError, ValueError):
             previous = {"invalid": True}
-        # Older versions hashed the overview budget, and before that the variable names too
+        # Older versions also hashed the overview budget, and before that the variable names
         # (usually the defaults); a report interrupted under them keeps its completed model work.
         default = LLMConfig()
-        legacy = {fingerprint([{**model_config, **overview, **variables}, base_url, self.source]) for variables in
-                  ({}, names, {"api_key_env": default.api_key_env, "base_url_env": default.base_url_env})}
+        older = {**work, "overview_text_chars": config.overview_text_chars}
+        legacy = {fingerprint([{**older, **variables}, base_url, self.source]) for variables in
+                  ({}, {"api_key_env": config.api_key_env, "base_url_env": config.base_url_env},
+                   {"api_key_env": default.api_key_env, "base_url_env": default.base_url_env})}
         if isinstance(previous, dict) and previous.get("identity") in legacy:
             identity = previous["identity"]
         elif previous and previous != {"identity": identity}:

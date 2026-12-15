@@ -14,7 +14,7 @@ from typing import Iterator
 
 import pymupdf
 
-from ..config import low_memory_mode
+from ..runtime.process_settings import low_memory_mode
 from ..runtime.memory import return_free_memory
 
 _turn = threading.RLock()  # Taken only in low-memory mode.

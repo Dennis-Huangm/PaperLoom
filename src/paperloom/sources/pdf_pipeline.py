@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 
 import pymupdf as fitz
 
-from ..config import PDFConfig, runtime_pdf
+from ..config import PDFConfig
+from ..runtime.process_settings import runtime_pdf
 from ..papers.models import FigureCandidate, ParsedPaper
 from ..runtime.jobs.task_runtime import task_checkpoint, task_progress, task_supports_cancellation, task_warning
 from ..utils import normalize_space, read_json

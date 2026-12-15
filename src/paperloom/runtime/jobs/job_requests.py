@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
-from ...config import AppConfig, config_from_snapshot
+from ...config import AppConfig, config_from_snapshot, task_settings
 from ..model_access.model_connection import bind_connection, connection_address, connection_ids, figure_address
 from ..model_access.model_presets import resolve_figure_endpoint
 from ..model_access.model_route import capture_route, route_ids
@@ -209,7 +209,7 @@ def report_retry_plan(request, llm):
 
 def capture_request(kind, config, project_root, **parameters):
     llm, connection = capture_route(config.llm, project_root)
-    snapshot = asdict(config)
+    snapshot = task_settings(config)
     snapshot["llm"] = asdict(llm)
     return {"version": 1, "kind": kind, "config": snapshot,
             "project_root": str(project_root.resolve()), "parameters": deepcopy(parameters), **connection}

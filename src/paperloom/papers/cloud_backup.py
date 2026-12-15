@@ -52,7 +52,7 @@ from ..config import CloudBackupConfig, load_config
 from ..reading.session_storage import portable_session_chunks
 from ..runtime.jobs.task_runtime import task_progress, task_warning
 from ..runtime.model_access.settings import dotenv_values, save_config_settings, update_dotenv
-from ..runtime.network_proxy import PROXY_VARIABLES
+from ..runtime.process_settings import keep_local, local_variables
 from ..runtime.webdav import WebDav, WebDavError, normalize_url
 from ..utils import read_json, write_json
 from .backup import BackupService, allowed, migrated_payload, needs_migration, rename_directory, sha
@@ -764,16 +764,12 @@ class CloudBackup:
             shutil.copyfile(first, target)
 
     def _keep_local_settings(self, imported: Path) -> None:
-        """This installation keeps its own proxy, low-memory and cloud backup settings."""
+        """The imported configuration keeps this computer's own installation settings."""
         payload = yaml.safe_load(imported.read_text(encoding="utf-8")) or {}
         local = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) if self.config_path.is_file() else {}
         if not isinstance(payload, dict) or not isinstance(local, dict):
             raise CloudBackupError("导入的配置文件格式错误")
-        for section in ("network", "low_memory", "cloud_backup"):
-            if section in local:
-                payload[section] = local[section]
-            else:
-                payload.pop(section, None)
+        keep_local(payload, local)
         imported.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
@@ -824,9 +820,7 @@ def _journal_swap(config_path: Path, marker: dict) -> dict:
     return {**marker, "status": "applying", "before": str(before), "kept_output": kept_output,
             "moves": [[str(source), str(target)] for source, target in moves],
             "env": str(env) if env.is_file() else "",
-            # Proxy variables describe this machine's network, like the proxy setting itself.
-            "keep_env": [imported.cloud_backup.username_env, imported.cloud_backup.password_env,
-                         *PROXY_VARIABLES]}
+            "keep_env": local_variables(imported)}
 
 
 def _put_back(live: Path, saved: Path) -> None:

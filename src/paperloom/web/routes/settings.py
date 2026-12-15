@@ -1,7 +1,7 @@
 """settings page adapters."""
 from __future__ import annotations
 
-from ...config import AppConfig, apply_low_memory, load_config, low_memory_forced, low_memory_mode
+from ...config import AppConfig, load_config
 from ...profiles.profiles import ProfileManager
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
@@ -17,7 +17,8 @@ from ...runtime.model_access.model_presets import ModelPresets
 from ...discovery.conference_scope import scope_from_form
 from ...discovery import network_diagnostics
 from ...runtime.jobs.manager import LOW_MEMORY_PARALLEL
-from ...runtime.network_proxy import apply_proxy, inherited_proxy
+from ...runtime import process_settings
+from ...runtime.network_proxy import inherited_proxy
 from ...runtime.model_access.settings import (
     build_config_update,
     credential_specs,
@@ -65,8 +66,8 @@ def register_routes(
             context(
                 request,
                 "settings",
-                low_memory=low_memory_mode(),
-                low_memory_forced=low_memory_forced(),
+                low_memory=process_settings.low_memory_mode(),
+                low_memory_forced=process_settings.low_memory_forced(),
                 low_memory_parallel=LOW_MEMORY_PARALLEL,
                 private_socket=access.private_socket,
                 public_proxy=access.public_proxy,
@@ -110,9 +111,7 @@ def register_routes(
             discovery.update(scope)
             ranking = values.pop("ranking")
             save_config_settings(config_path, values)
-            saved = load_config(config_path)
-            apply_proxy(saved.network)
-            apply_low_memory(saved)
+            process_settings.apply(load_config(config_path))
             app.state.jobs.admit_waiting()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

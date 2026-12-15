@@ -15,13 +15,6 @@ from ...config import LLMConfig
 from .model_connection import connection_address, connection_ids
 from .model_presets import ModelPresets, resolve_figure_endpoint
 
-# The connection and its limits: what a retry takes from the current settings.
-ROUTE_FIELDS = (
-    "model", "base_url_env", "api_key_env", "report_output_limit", "context_window_tokens",
-    "analysis_workers", "request_timeout_seconds", "short_request_timeout_seconds",
-    "figure_model_preset_id",
-)
-
 
 def pin_route(llm: LLMConfig, project_root: Path | None) -> LLMConfig:
     """The connection settings a task keeps: the active preset's own credentials if any."""
