@@ -104,6 +104,71 @@ def test_reports_page_filters_by_direction_and_deletes_all_attempts(tmp_path):
         assert len(BeautifulSoup(client.get("/reports?direction=").text, "html.parser").select(".report-row")) == 1
 
 
+def test_clearing_history_keeps_the_default_and_what_directions_or_conversations_need(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("output_dir: run\ndiscovery:\n  interest_description: fixture\n", encoding="utf-8")
+    root = tmp_path / "run"
+    oldest = add_report(root, "2026-09-01", "oldest")
+    older = add_report(root, "2026-09-02", "older", quality="full")
+    cited = add_report(root, "2026-09-02", "cited")
+    default = add_report(root, "2026-09-03", "default", version=2, quality="full")
+    beta = add_report(root, "2026-09-01", "beta", profile_id="beta", profile_name="方向 B")
+    unfinished = root / "2026-09-04" / "reports" / "unfinished"
+    write_json(unfinished / "metadata.json", {"profile_id": "alpha", "paper": {"arxiv_id": "2407.05600", "version": 2}})
+    other = add_report(root, "2026-09-02", "other", arxiv_id="2407.05601")
+    # A conversation that asks on needs the report it cites.
+    write_json(root / ".reading" / f"{'a' * 32}.json", {
+        "format": 2, "id": "a" * 32, "mode": "report", "title": "cited", "messages": [],
+        "paper": {"arxiv_id": "2407.05600", "version": 1},
+        "references": [{"report_id": "2026-09-02/reports/cited/report.html",
+                        "paper": {"arxiv_id": "2407.05600", "version": 1}}]})
+    with TestClient(create_app(config)) as client:
+        page = BeautifulSoup(client.get("/reports?direction=").text, "html.parser")
+        [form] = page.select(".report-history-delete-form")
+        assert (form["data-count"], form["data-unfinished"], form["data-kept-others"]) == ("3", "1", "2")
+        assert "删除其余 3 份历史报告" in form.get_text()
+        labels = [item.select_one("strong").get_text() for item in form.find_parent("details").select("li[data-kept]")]
+        assert sorted(labels) == sorted(["默认", "该方向保留", "对话在用"])
+        data = {field["name"]: field["value"] for field in form.select("input[type=hidden]")}
+        assert data["report_id"] == "2026-09-03/reports/default/report.html"
+        # A default that changed meanwhile, or a stale confirmation, deletes nothing.
+        older_default = {**data, "report_id": "2026-09-02/reports/older/report.html"}
+        assert client.post("/reports/delete-history", data=older_default).status_code == 409
+        assert client.post("/reports/delete-history", data={**data, "delete_tokens": "stale"}).status_code == 409
+        # The whole paper's token confirms deleting every report, not only the history.
+        [row] = [item for item in deletion_rows(client) if item["arxiv_id"] == "2407.05600"]
+        whole = {**data, "delete_tokens": row["delete_token"]}
+        assert client.post("/reports/delete-history", data=whole).status_code == 409
+        assert oldest.exists() and older.exists()
+        response = client.post("/reports/delete-history", data=data, headers={"Accept": "application/json"})
+        assert response.status_code == 200, response.text
+        assert response.json()["removed"] == 3
+        assert not oldest.exists() and not older.exists() and not unfinished.exists()
+        assert default.exists() and beta.exists() and cited.exists() and other.exists()
+        page = BeautifulSoup(client.get("/reports?direction=").text, "html.parser")
+        assert not page.select(".report-history-delete-form")
+        # What remains is a new set of reports, confirmed by the token the response returned.
+        token = response.json()["delete_token"]
+        assert token and token != row["delete_token"]
+        [row] = [item for item in deletion_rows(client) if item["arxiv_id"] == "2407.05600"]
+        assert row["delete_token"] == token
+        deleted = client.post("/reports/delete", follow_redirects=False, data={
+            "arxiv_id": "2407.05600", "report_id": data["report_id"], "delete_tokens": token})
+        assert deleted.status_code == 303 and not default.exists() and not beta.exists() and not cited.exists()
+
+
+def test_history_keeps_the_only_full_report_behind_an_abstract_fallback(tmp_path):
+    root = tmp_path / "run"
+    add_report(root, "2026-09-01", "stale")
+    add_report(root, "2026-09-02", "full", quality="full")
+    add_report(root, "2026-09-03", "fallback", version=2)
+    [paper] = grouped_report_library(report_library(root))
+    assert paper["report_id"] == "2026-09-03/reports/fallback/report.html"
+    assert paper["history_ids"] == ["2026-09-01/reports/stale/report.html"]
+    assert {entry["url"].split("/")[-2]: entry["kept"] for entry in paper["history"]} == {
+        "fallback": "default", "full": "complete", "stale": ""}
+
+
 def test_report_delete_rejects_invalid_id(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text("output_dir: run\ndiscovery:\n  interest_description: fixture\n", encoding="utf-8")

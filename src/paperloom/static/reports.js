@@ -337,6 +337,46 @@
     }
   });
 
+  document.querySelector('.report-table')?.addEventListener('submit', async (event) => {
+    const form = event.target;
+    if (!form.matches('.report-history-delete-form')) return;
+    event.preventDefault();
+    const count = Number(form.dataset.count || 0);
+    const unfinished = Number(form.dataset.unfinished || 0);
+    const others = Number(form.dataset.keptOthers || 0);
+    const scope = unfinished > 0 ? `（含 ${unfinished} 份未生成完的残留）` : '';
+    const kept = others > 0 ? `默认报告和列表中注明保留的 ${others} 份不会删除` : '默认报告不会删除';
+    if (!window.confirm(`删除这篇论文的 ${count} 份历史报告${scope}？${kept}，历史报告的 PDF 和图片一并删除，此操作不可撤销。`)) {
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    if (button?.disabled) return;
+    if (button) button.disabled = true;
+    try {
+      const payload = await window.PaperLoom.requestJson(form.action, {method: 'POST', body: new FormData(form)}, '删除历史报告失败');
+      const row = form.closest('.report-row');
+      const history = form.closest('.report-history');
+      history?.querySelectorAll('li:not([data-kept])').forEach((item) => item.remove());
+      const remaining = history ? history.querySelectorAll('li').length : 0;
+      if (remaining <= 1) {
+        history?.remove();
+      } else {
+        const total = history.querySelector('summary span');
+        if (total) total.textContent = `共 ${remaining} 份`;
+        form.remove();
+      }
+      // The paper's remaining reports form a new set: later deletions confirm that one.
+      if (payload.delete_token && row) {
+        row.querySelectorAll('input[name="delete_tokens"]').forEach((input) => { input.value = payload.delete_token; });
+        row.querySelectorAll('.report-selection').forEach((input) => { input.dataset.deleteToken = payload.delete_token; });
+      }
+      window.PaperLoom.toast(payload.message || '已删除历史报告');
+    } catch (error) {
+      if (button) button.disabled = false;
+      window.PaperLoom.toast(error.message);
+    }
+  });
+
   const reportBulkForm = document.querySelector('#report-bulk-delete-form');
   if (reportBulkForm) {
     const getChoices = () => [...document.querySelectorAll('.report-selection')];

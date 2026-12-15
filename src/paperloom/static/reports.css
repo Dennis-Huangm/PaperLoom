@@ -536,3 +536,7 @@ body:has(.revision-dialog[open]) { overflow: hidden; }
 .report-history li a:is(:hover,:focus-visible){border-color:currentColor;text-decoration:underline}
 .report-history li span{display:block;color:var(--muted)}
 .report-history strong{margin-left:4px}
+.report-history-delete-form{margin:8px 0 0}
+.report-history-delete-form button{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--danger);font-size:var(--text-xs);cursor:pointer}
+.report-history-delete-form button:is(:hover,:focus-visible){border-color:currentColor;background:var(--danger-soft)}
+.report-history-delete-form button:disabled{opacity:.6;cursor:default}

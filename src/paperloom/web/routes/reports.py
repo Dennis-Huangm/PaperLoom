@@ -18,7 +18,7 @@ from ...papers.paper_data import base_id
 from ...papers.reading_state import _locked
 from ...reports.report_marks import READING_MARKS, ReportMarkStore
 from ...reports.report_visits import report_visit_key
-from ...reports.report_store import delete_selected_reports, find_report_by_id, iter_report_records
+from ...reports.report_store import delete_selected_reports, find_report_by_id, iter_report_records, reports_in_use
 from ...papers.activity import collect_activity
 from ..web_catalog import artifact_url, report_library, grouped_report_library, weekly_library
 from ..web_catalog import REPORT_SORT_OPTIONS, sort_report_library
@@ -49,7 +49,8 @@ def register_routes(
                 aid = base_id(str(record.paper["arxiv_id"]))
                 incomplete.setdefault(aid, []).append(record.report_id)
         reports = report_library(output_root, records=visible)
-        return grouped_report_library(reports, profile_names, incomplete_attempts=incomplete)
+        return grouped_report_library(reports, profile_names, incomplete_attempts=incomplete,
+                                      in_use=reports_in_use(output_root) if for_deletion else ())
 
     marks = ReportMarkStore(output_root)
 
@@ -117,14 +118,15 @@ def register_routes(
                     directions=directions, catalog_ready=True, sort=sort, sort_options=REPORT_SORT_OPTIONS),
         )
 
-    def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None) -> str:
+    def delete_selection(report_ids, tokens, q, direction, sort, mark, *, expected_paper=None,
+                         history_only=False) -> tuple[str, int, dict[str, str]]:
         # Same lock order as direction deletion. Publishers serialize the final catalog change.
         with jobs.exclusive(), _locked(profiles.root / "profiles.lock"):
             hidden = profiles.deleted_ids()
             try:
-                delete_selected_reports(output_root, report_ids, tokens, expected_paper=expected_paper,
+                removed, remaining = delete_selected_reports(output_root, report_ids, tokens, expected_paper=expected_paper,
                     hidden=hidden, load_catalog=lambda: visible_catalog(hidden, for_deletion=True),
-                    active_report=jobs.active_report_for,
+                    active_report=jobs.active_report_for, history_only=history_only,
                     on_removed=lambda path: jobs.forget_result_urls({artifact_url(path, output_root)}))
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
@@ -132,7 +134,7 @@ def register_routes(
                 raise HTTPException(500, str(exc)) from exc
         query = urlencode({key: value for key, value in {"q": q, "direction": direction, "mark": mark if mark in READING_MARKS else "",
                            "sort": sort if sort in dict(REPORT_SORT_OPTIONS) else ""}.items() if value or key == "direction"})
-        return f"/reports?{query}" if query else "/reports"
+        return (f"/reports?{query}" if query else "/reports"), removed, remaining
 
     @app.post("/reports/delete")
     def delete_report(request: Request, arxiv_id: str = Form(""), report_id: str = Form(...),
@@ -140,16 +142,33 @@ def register_routes(
                       direction: str = Form(""), sort: str = Form(""), mark: str = Form("")):
         if arxiv_id and (not ARXIV_ID_RE.fullmatch(arxiv_id) or base_id(arxiv_id) != arxiv_id):
             raise HTTPException(400, "无效的 arXiv ID")
-        destination = delete_selection([report_id], set(delete_tokens), q, direction, sort, mark, expected_paper=arxiv_id)
+        destination, _, _ = delete_selection([report_id], set(delete_tokens), q, direction, sort, mark,
+                                             expected_paper=arxiv_id)
         if wants_json(request):
             return JSONResponse({"deleted": True, "report_id": report_id, "message": "已删除该论文的本地报告"})
+        return RedirectResponse(destination, status_code=303)
+
+    @app.post("/reports/delete-history")
+    def delete_report_history(request: Request, arxiv_id: str = Form(""), report_id: str = Form(...),
+                              delete_tokens: list[str] = Form(default=[]), q: str = Form(""),
+                              direction: str = Form(""), sort: str = Form(""), mark: str = Form("")):
+        """Remove a paper's ``history_ids``; ``report_id`` must still be its default report."""
+        if arxiv_id and (not ARXIV_ID_RE.fullmatch(arxiv_id) or base_id(arxiv_id) != arxiv_id):
+            raise HTTPException(400, "无效的 arXiv ID")
+        destination, removed, remaining = delete_selection([report_id], set(delete_tokens), q, direction, sort,
+                                                           mark, expected_paper=arxiv_id, history_only=True)
+        if wants_json(request):
+            # The paper's remaining reports form a new set, which a later deletion confirms.
+            return JSONResponse({"deleted": True, "removed": removed, "report_id": report_id,
+                                 "delete_token": remaining[report_id],
+                                 "message": f"已删除 {removed} 份历史报告，默认报告已保留"})
         return RedirectResponse(destination, status_code=303)
 
     @app.post("/reports/delete-batch")
     def delete_reports(report_ids: list[str] = Form(...), delete_tokens: list[str] = Form(default=[]),
                        q: str = Form(""), direction: str = Form(""), sort: str = Form(""),
                        mark: str = Form("")) -> RedirectResponse:
-        destination = delete_selection(report_ids, set(delete_tokens), q, direction, sort, mark)
+        destination, _, _ = delete_selection(report_ids, set(delete_tokens), q, direction, sort, mark)
         return RedirectResponse(destination, status_code=303)
 
     @app.get("/generate", response_class=HTMLResponse)

@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from pathlib import Path
+from collections.abc import Collection
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..runtime.artifacts import artifact_url, result_artifact_url
@@ -233,8 +234,13 @@ def report_library(output_root: Path, *, records=None) -> list[dict[str, Any]]:
 
 def grouped_report_library(reports: list[dict[str, Any]],
                            profile_names: dict[str, str] | None = None, *,
-                           deleted_profiles: set[str] | None = None, incomplete_attempts=None) -> list[dict[str, Any]]:
-    """Show one best available report for each arXiv ID with all known directions."""
+                           deleted_profiles: set[str] | None = None, incomplete_attempts=None,
+                           in_use: Collection[str] = ()) -> list[dict[str, Any]]:
+    """Show one best available report for each arXiv ID with all known directions.
+
+    ``in_use`` holds the report folders a reading session or comparison names (see
+    ``reports_in_use``); clearing a paper's history keeps them.
+    """
     names = profile_names or {}
     hidden = deleted_profiles or set()
     by_id: dict[str, list[dict[str, Any]]] = {}
@@ -277,6 +283,21 @@ def grouped_report_library(reports: list[dict[str, Any]],
             chosen["attempt_ids"].extend(incomplete_attempts.get(arxiv_id, ()))
         chosen["delete_token"] = deletion_token(chosen["attempt_ids"])
         chosen["report_count"] = len(attempts)
+        # Clearing the history keeps what backups keep: per research direction the report
+        # the library shows and its most complete report of any version, so an abstract
+        # fallback never displaces the only full report, plus every report a conversation
+        # still names. Other attempts go, unfinished ones included.
+        kept: dict[str, str] = {}
+        for direction_id in dict.fromkeys(str(item.get("profile_id") or "") for item in attempts):
+            own = [item for item in attempts if str(item.get("profile_id") or "") == direction_id]
+            kept[max(own, key=rank)["report_id"]] = "direction"
+            kept.setdefault(max(own, key=lambda item: (quality_rank(item), rank(item)))["report_id"], "complete")
+        for rid in chosen["attempt_ids"]:
+            if PurePosixPath(rid).parent.as_posix() in in_use:
+                kept.setdefault(rid, "in_use")
+        kept[chosen["report_id"]] = "default"
+        chosen["history_ids"] = [rid for rid in chosen["attempt_ids"] if rid not in kept]
+        chosen["history_token"] = deletion_token(chosen["history_ids"]) if chosen["history_ids"] else ""
         history = []
         for attempt in attempts:
             generated = _catalog_datetime(attempt.get("generated_at"))
@@ -288,6 +309,7 @@ def grouped_report_library(reports: list[dict[str, Any]],
                 "model": attempt.get("model"),
                 "url": attempt["report_url"],
                 "is_default": attempt["report_id"] == chosen["report_id"],
+                "kept": kept.get(attempt["report_id"], ""),
             })
         history.sort(key=lambda entry: entry["generated"] or datetime.min.replace(tzinfo=timezone.utc),
                      reverse=True)

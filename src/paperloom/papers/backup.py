@@ -21,7 +21,7 @@ import yaml
 
 from ..config import load_config
 from ..reading.session_storage import portable_session_chunks
-from ..reports.report_store import StoredReport, iter_report_records, quality_rank
+from ..reports.report_store import StoredReport, iter_report_records, quality_rank, reports_in_use
 from ..runtime.jobs.job_store import JobStore
 from .paper_data import base_id
 from .reading_state import _locked
@@ -128,29 +128,11 @@ def rename_directory(source: Path, target: Path) -> None:
             time.sleep(min(.02 * 2**attempt, .2))
 
 
-_REPORT_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}/reports/[^/\"\\\\]+")
-
-
 def _generated(record: StoredReport) -> float:
     try:
         return datetime.fromisoformat(str(record.metadata.get("generated_at"))).timestamp()
     except ValueError:
         return record.metadata_path.stat().st_mtime
-
-
-def _named_reports(output: Path) -> set[str]:
-    """Report folders a reading session or comparison names; asking on needs the report itself."""
-    named: set[str] = set()
-    for path in (*output.glob(".reading/*.json"), *output.glob("comparisons/**/*.json")):
-        try:
-            with path.open(encoding="utf-8", errors="replace") as source:
-                tail = ""
-                for chunk in iter(lambda: source.read(1024 * 1024), ""):
-                    named.update(_REPORT_FOLDER.findall(tail + chunk))
-                    tail = (tail + chunk)[-512:]
-        except OSError:
-            continue
-    return named
 
 
 def superseded_reports(output: Path) -> set[str]:
@@ -181,7 +163,7 @@ def superseded_reports(output: Path) -> set[str]:
         newest = max((item for item in items if item[0] == latest), key=lambda item: item[1])
         best = max(items, key=lambda item: (item[2], item[0], item[1]))
         superseded.update(item[3] for item in items if item[3] not in {newest[3], best[3]})
-    superseded -= _named_reports(output)
+    superseded -= reports_in_use(output)
     for path in output.glob("direction-overviews/*/state.json"):
         try:
             state = read_json(path, {})

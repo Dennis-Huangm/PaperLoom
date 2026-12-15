@@ -89,20 +89,23 @@
         <p>{{ report.authors[:5]|join(', ') }}{% if report.authors|length > 5 %} et al.{% endif %}</p>
         <p class="report-dates"><span title="arXiv 首次公开日期">发表：{{ report.published_at[:10] if report.published_at else '未知' }}</span></p>
         <p class="report-quality">{% if report.report_delivery == 'fact_draft' %}事实底稿 · 精读改写未完成{% elif report.report_delivery == 'readable' %}完整精读{% elif report.report_quality == 'full' %}全文分析{% elif report.report_quality == 'abstract' %}摘要级回退 · 可补生成{% else %}历史报告 · 质量未记录{% endif %}{% if report.model %} · {{ report.model }}{% endif %}{% if report.parsed_pages is not none %} · 提取 {{ report.parsed_pages }} 页{% endif %}</p>
-        {% if report.history|length > 1 %}
+        {% if report.history|length > 1 or report.history_ids %}
         <details class="report-notes report-history">
           <summary>历史版本 <span>共 {{ report.history|length }} 份</span></summary>
           <ol>
             {% for entry in report.history %}
-            <li>
+            <li{% if entry.kept %} data-kept{% endif %}>
               <a href="{{ entry.url }}" target="_blank" rel="noopener noreferrer">
                 {{ entry.label }}{% if entry.version %} · arXiv v{{ entry.version }}{% endif %}
-                {% if entry.is_default %}<strong>默认</strong>{% endif %}
+                {% if entry.is_default %}<strong>默认</strong>{% elif entry.kept == 'direction' %}<strong>该方向保留</strong>{% elif entry.kept == 'complete' %}<strong title="较新的报告只有摘要级回退，保留内容最完整的这份">最完整</strong>{% elif entry.kept == 'in_use' %}<strong title="阅读对话或跨论文比较仍在使用这份报告，保留">对话在用</strong>{% endif %}
                 <span>{{ entry.direction }}{% if entry.model %} · {{ entry.model }}{% endif %}</span>
               </a>
             </li>
             {% endfor %}
           </ol>
+          {% set finished = report.history|rejectattr('kept')|list|length %}
+          {% set removable = report.history_ids|length %}
+          {% if catalog_ready and removable %}<form class="report-history-delete-form" action="/reports/delete-history" method="post" data-count="{{ removable }}" data-unfinished="{{ removable - finished }}" data-kept-others="{{ (report.history|selectattr('kept')|list|length) - 1 }}"><input type="hidden" name="delete_tokens" value="{{ report.history_token }}"><input type="hidden" name="arxiv_id" value="{{ report.arxiv_id }}"><input type="hidden" name="report_id" value="{{ report.report_id }}"><input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="direction" value="{{ direction }}"><input type="hidden" name="mark" value="{{ mark }}"><input type="hidden" name="sort" value="{{ sort }}"><button type="submit"><i class="far fa-trash-alt" aria-hidden="true"></i>{% if finished %}删除其余 {{ removable }} 份历史报告{% else %}清理 {{ removable }} 份未生成完的残留{% endif %}</button></form>{% endif %}
         </details>
         {% endif %}
         {% if report.errors %}<details class="report-notes"><summary>运行提示 <span>{{ report.errors|length }} 条</span></summary><ul>{% for error in report.errors %}<li>{{ error }}</li>{% endfor %}</ul></details>{% endif %}

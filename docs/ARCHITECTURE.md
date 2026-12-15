@@ -247,7 +247,13 @@ Markdown evidence uses its file modification time; the cross-direction overview
 retains revision/quality/HTML modification-time ranking. Explicit report selection
 never substitutes a preferred report and resolves its metadata in one scan. Records
 are not cached across requests or file transactions. Report publication and deletion
-locking are unchanged.
+locking are unchanged. Deleting a paper's reports (`delete_selected_reports`) confirms
+the default report and a token over all of its attempts. Clearing its history removes
+`history_ids`, confirmed by their own `history_token`: every attempt, unfinished ones
+included, except what backups also keep, which is per research direction the report the
+library shows and its most complete report of any version, and every report that a
+reading session or comparison names (`reports_in_use`). It returns the token of the
+remaining attempts from the same catalog read, under the same locks.
 
 All JSON state writes use atomic same-directory replacement. A result is only
 published after localization is complete, and processed-paper state is committed

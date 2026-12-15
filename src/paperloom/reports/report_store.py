@@ -269,6 +269,28 @@ def deletion_token(report_ids: list[str]) -> str:
     return hashlib.sha256(json.dumps(sorted(report_ids), ensure_ascii=False).encode()).hexdigest()
 
 
+_REPORT_FOLDER = re.compile(r"\d{4}-\d{2}-\d{2}/reports/[^/\"\\\\]+")
+
+
+def reports_in_use(output_root: Path) -> set[str]:
+    """Report folders, relative to `output_root`, that a reading session or comparison names.
+
+    Asking on in such a conversation needs the report itself, so backups and history
+    clearing keep these folders.
+    """
+    named: set[str] = set()
+    for path in (*output_root.glob(".reading/*.json"), *output_root.glob("comparisons/**/*.json")):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as source:
+                tail = ""
+                for chunk in iter(lambda: source.read(1024 * 1024), ""):
+                    named.update(_REPORT_FOLDER.findall(tail + chunk))
+                    tail = (tail + chunk)[-512:]
+        except OSError:
+            continue
+    return named
+
+
 def deletion_folders(root: Path, report_ids: list[str], arxiv_id: str, hidden: set[str]) -> list[Path]:
     """Resolve only validated, visible report attempts before any deletion starts."""
     root = root.resolve()
@@ -305,25 +327,37 @@ def _remove_attempt(folder: Path) -> None:
 
 
 def delete_selected_reports(output_root, report_ids, tokens, *, expected_paper, hidden,
-                            load_catalog, active_report, on_removed):
-    """Validate the entire selection and remove exactly its confirmed directories in order."""
+                            load_catalog, active_report, on_removed,
+                            history_only=False) -> tuple[int, dict[str, str]]:
+    """Validate the entire selection and remove exactly its confirmed directories in order.
+
+    Each report ID must still be its paper's default report, confirmed by the token of the
+    attempts it removes. With ``history_only`` only the paper's ``history_ids`` go, confirmed
+    by ``history_token``. Returns how many attempt folders were removed and, by report ID,
+    the deletion token of each paper's remaining attempts, taken from the same catalog.
+    """
     with catalog_lock(output_root):
         catalog = {item["report_id"]: item for item in load_catalog()}
         plans = []
+        remaining: dict[str, str] = {}
         for rid in dict.fromkeys(report_ids):
             item = catalog.get(rid)
-            if item is None or item["delete_token"] not in tokens:
+            if item is None or item["history_token" if history_only else "delete_token"] not in tokens:
                 raise ValueError("所选论文的报告已变化，请刷新后重新确认，本次未删除")
             aid = item["arxiv_id"]
             if expected_paper is not None and aid != expected_paper:
                 raise ValueError("报告归属已变化，请刷新后重新确认")
             if aid and active_report(aid):
                 raise ValueError(f"论文 {aid} 正在生成报告，请等待任务结束")
+            attempt_ids = item["history_ids"] if history_only else item["attempt_ids"]
+            if not attempt_ids:
+                raise ValueError("这篇论文没有可删除的历史报告")
             try:
-                folders = deletion_folders(output_root, item["attempt_ids"], aid, hidden)
+                folders = deletion_folders(output_root, attempt_ids, aid, hidden)
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 raise ValueError("报告目录或归属已变化，本次未删除") from exc
             plans.append((aid or rid, folders))
+            remaining[rid] = deletion_token([a for a in item["attempt_ids"] if a not in attempt_ids])
 
         completed = []
         for index, (label, folders) in enumerate(plans):
@@ -341,3 +375,4 @@ def delete_selected_reports(output_root, report_ids, tokens, *, expected_paper, 
                     raise OSError(f"已删除：{'、'.join(completed) or '无'}。未删完：{partial}。"
                                   f"未处理：{'、'.join(remaining) or '无'}。错误：{exc}。请刷新后查看。") from exc
             completed.append(label)
+        return sum(len(folders) for _, folders in plans), remaining
