@@ -3,6 +3,25 @@
   if(window.PaperLoomMath)return;
   const selector='.math-inline,.math-block', pending=new Set();
   let scheduled=false;
+  // KaTeX pins an equation number to the right edge of the formula box. Our
+  // display boxes shrink to the formula so they can scroll or sit beside
+  // citations, which puts the number on top of the formula's last symbols.
+  // A three-column grid keeps the formula centred and gives the number its own
+  // column; the empty first column mirrors the number's width.
+  const tagStyle=document.createElement('style');
+  tagStyle.textContent='.katex-display>.katex>.katex-html.math-tagged{display:grid;grid-template-columns:1fr auto 1fr;column-gap:1em;align-items:baseline}'+
+    '.katex-html.math-tagged>.math-tagged-body{display:block;grid-column:2}'+
+    '.katex-display>.katex>.katex-html.math-tagged>.tag{position:static;grid-column:3;justify-self:end}';
+  document.head.append(tagStyle);
+  function separateTag(node) {
+    const formula=node.querySelector('.katex-display>.katex>.katex-html'), tag=formula?.querySelector(':scope>.tag');
+    if(!tag)return;
+    const body=document.createElement('span');
+    body.className='math-tagged-body';
+    body.append(...[...formula.childNodes].filter(child=>child!==tag));
+    formula.prepend(body);
+    formula.classList.add('math-tagged');
+  }
   function schedule() {
     if(scheduled || !window.katex || !pending.size)return;
     scheduled=true;
@@ -27,6 +46,7 @@
           displayMode:node.dataset.display==='true' || node.classList.contains('math-block'),
           throwOnError:false,strict:'ignore',trust:false,
         });
+        separateTag(node);
       } catch (_) {node.classList.add('math-error');}
       // Yield even when many individually inexpensive formulas are queued.
       if(++count>=12 || performance.now()>=deadline)break;

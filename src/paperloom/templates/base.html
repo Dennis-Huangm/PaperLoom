@@ -40,7 +40,7 @@
   {% block head_extra %}{% endblock %}
   <link rel="stylesheet" href="{{ url_for('static', path='/vendor/katex/katex.min.css') }}">
   <script async src="{{ url_for('static', path='/vendor/katex/katex.min.js') }}"></script>
-  <script defer src="{{ url_for('static', path='/math.js') }}?v=20261008-readiness"></script>
+  <script defer src="{{ url_for('static', path='/math.js') }}?v={{ asset_version('math.js') }}"></script>
   <script defer src="{{ url_for('static', path='/app.js') }}?v={{ asset_version('app.js') }}"></script>
   {% if active in ['dashboard', 'profiles', 'library', 'versions', 'conferences', 'settings', 'reports'] %}<script defer src="{{ url_for('static', path='/' + active + '.js') }}?v={{ asset_version(active + '.js') }}"></script>{% endif %}
 </head>
